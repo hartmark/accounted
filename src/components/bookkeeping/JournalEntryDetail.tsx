@@ -46,9 +46,9 @@ import { AttnLine } from '@/components/ui/attn-line'
 import { EmptyState, LoadError, NotFoundState } from '@/components/ui/empty-state'
 import { HelpPopover } from '@/components/ui/help-popover'
 import JournalEntryAttachments from '@/components/bookkeeping/JournalEntryAttachments'
-import JournalEntryStatusBadge, { useSourceTypeLabels } from '@/components/bookkeeping/JournalEntryStatusBadge'
 import JournalEntryTransactionLinks from '@/components/bookkeeping/JournalEntryTransactionLinks'
 import BookingWhy from '@/components/bookkeeping/BookingWhy'
+import JournalEntryStatusBadge, { useSourceTypeLabel } from '@/components/bookkeeping/JournalEntryStatusBadge'
 import CorrectionEntryDialog from '@/components/bookkeeping/CorrectionEntryDialog'
 import CorrectOpeningBalanceDialog from '@/components/bookkeeping/CorrectOpeningBalanceDialog'
 import SplitOpeningBalanceDialog from '@/components/bookkeeping/SplitOpeningBalanceDialog'
@@ -99,7 +99,6 @@ export default function JournalEntryDetail({ id, initialCompanyId, initialData }
 }) {
   const router = useRouter()
   const { canWrite } = useCanWrite()
-  const sourceTypeLabels = useSourceTypeLabels()
   const company = useCompanyOptional()?.company ?? null
   // Back to the verifikat list as it was when this verifikat was opened from
   // it: its filters, search and page (crm#1998).
@@ -111,6 +110,7 @@ export default function JournalEntryDetail({ id, initialCompanyId, initialData }
   const tCorrection = useTranslations('journal_correction')
   const tAccruals = useTranslations('accruals')
   const { format: attribute } = useAttribution()
+  const sourceTypeLabel = useSourceTypeLabel()
   const seed = company?.id === initialCompanyId ? initialData : undefined
   const { data: detail, error: detailError, isLoading, mutate: mutateDetail } = useSWR<JournalEntryDetailRead>(
     company?.id ? ['journal-entry-detail', company.id, id] : null,
@@ -772,7 +772,7 @@ export default function JournalEntryDetail({ id, initialCompanyId, initialData }
                 <DefRow label={t('field_date')}>
                   <span className="tabular-nums">{formatDate(entry.entry_date)}</span>
                 </DefRow>
-                <DefRow label={t('field_type')}>{sourceTypeLabels[entry.source_type] || entry.source_type}</DefRow>
+                <DefRow label={t('field_type')}>{sourceTypeLabel(entry.source_type)}</DefRow>
                 {/* The object the verifikat books, unless Underlag already links it. */}
                 {owner && !references.some((ref) => ref.id === owner.owner_id) && (
                   <DefRow label={t('owned_by_field')}>

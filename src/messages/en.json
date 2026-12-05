@@ -8839,6 +8839,8 @@
     "not_found": "Invoice not found"
   },
   "invoice_credit": {
+    "rows_from": "{count, plural, one {# row} other {# rows}} from {number}",
+    "rows_note": "The whole invoice is credited. The rows come from invoice {number}.",
     "warning_description": "All amounts become negative. The original invoice is marked as credited only when the credit note is sent or marked as sent. Bookkeeping is then handled according to the company's selected accounting method.",
     "customer_label": "Customer",
     "th_description": "Description",
@@ -8874,9 +8876,7 @@
     "to_credit": "To credit",
     "voucher_not_booked": "No voucher: the original invoice is not booked (cash method), so there is nothing to reverse.",
     "confirm_row_original": "Original invoice",
-    "original_booked_first": "Booked first, on its invoice date {date}, because it is not booked yet. Then the credit is booked.",
-    "rows_from": "{count, plural, one {# row} other {# rows}} from {number}",
-    "rows_note": "The whole invoice is credited. The rows come from invoice {number}."
+    "original_booked_first": "Booked first, on its invoice date {date}, because it is not booked yet. Then the credit is booked."
   },
   "rot_rut_overview": {
     "title": "Tax reductions at Skatteverket",
@@ -10329,7 +10329,26 @@
     "source_label_supplier_invoice_cash_payment": "Cash payment",
     "source_label_currency_revaluation": "Currency revaluation",
     "source_label_reminder_fee": "Reminder fee",
-    "source_label_vat_settlement": "VAT settlement"
+    "source_label_vat_settlement": "VAT settlement",
+    "source_label_accrual": "Accrual",
+    "source_label_collection_settlement": "Collection settlement",
+    "source_label_counterparty_setoff": "Set-off",
+    "source_label_customer_loss": "Bad debt",
+    "source_label_expense_claim": "Expense claim",
+    "source_label_expense_payout": "Expense payout",
+    "source_label_inbox_item": "Inbox",
+    "source_label_invoice_cash_payment": "Invoice cash payment",
+    "source_label_pos_daily_sales": "Till sales",
+    "source_label_result_appropriation": "Appropriation of profit",
+    "source_label_rot_rut_payout": "ROT/RUT payout",
+    "source_label_rot_rut_reclaim": "ROT/RUT claim",
+    "source_label_rot_rut_reclassification": "ROT/RUT reclassification",
+    "source_label_stripe_payout": "Stripe payout",
+    "source_label_supplier_credit_note": "Supplier credit note",
+    "source_label_supplier_invoice_privately_paid": "Supplier invoice paid privately",
+    "source_label_tax_account": "Tax account",
+    "source_label_webshop_order": "Webshop order",
+    "source_label_spend_item": "Card spend"
   },
   "journal_correction": {
     "info": "Posted journal entries cannot be edited directly. Instead, a storno entry is created that reverses the original, and a new correction entry with the correct details.",
@@ -11992,6 +12011,8 @@
     "load_failed": "Could not load the brand. Try reloading the page."
   },
   "transactions": {
+    "recon_attn": "{count, plural, one {1 unbooked bank transaction: the bank reconciliation can find automatic matches against existing vouchers.} other {# unbooked bank transactions: the bank reconciliation can find automatic matches against existing vouchers.}}",
+    "recon_attn_action": "Preview matches",
     "bank_file_decimal_mark_placeholder": "Read from the file",
     "bank_file_decimal_mark_undecided": "The amount {cell} can mean {dot} or {comma}, and no other amount in the file settles which. Choose the decimal separator so the file is read correctly.",
     "th_category": "Category",
