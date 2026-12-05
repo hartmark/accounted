@@ -66,7 +66,6 @@ export const avanzaFormat: BankFileFormat = {
     const descIdx = cols.findIndex((c) => c.startsWith('värdepapper'))
     const amountIdx = at('belopp')
     const currencyIdx = cols.findIndex((c) => c === 'transaktionsvaluta' || c === 'valuta')
-    const isinIdx = at('isin')
 
     const transactions: ParsedBankTransaction[] = []
     const issues: BankFileParseIssue[] = []
@@ -103,14 +102,15 @@ export const avanzaFormat: BankFileFormat = {
       const type = (fields[typeIdx] || '').trim()
       const what = descIdx >= 0 ? (fields[descIdx] || '').trim() : ''
       const currency = currencyIdx >= 0 && /^[A-Z]{3}$/.test(fields[currencyIdx] || '') ? fields[currencyIdx] : 'SEK'
-      const isin = isinIdx >= 0 && /^[A-Z]{2}[A-Z0-9]{10}$/.test(fields[isinIdx] || '') ? fields[isinIdx] : null
       transactions.push({
         date,
         description: [type, what && what !== '-' ? what : ''].filter(Boolean).join(': ') || 'Avanza',
         amount,
         currency,
         balance: null,
-        reference: isin,
+        // The ISIN names the security, not a payment: as a reference it read as an OCR/referens
+        // to match invoices against. It stays in raw_line.
+        reference: null,
         counterparty: null,
         raw_line: line,
       })
@@ -122,7 +122,7 @@ export const avanzaFormat: BankFileFormat = {
 
     const dates = transactions.map((t) => t.date).sort()
     const [only] = [...accounts]
-    // A number column, or the name the fetch worker tagged with the depå number: "Hartmark Depå (4544920)".
+    // A number column, or the name the fetch worker tagged with the depå number: "Exempel Depå (3100456)".
     const tagged = only ? /\((\d{4,12})\)\s*$/.exec(only)?.[1] : undefined
     const accountNumber = tagged ?? (only && /^\d+$/.test(only.replace(/\D/g, '')) && !/[A-Za-zÅÄÖåäö]/.test(only) ? only.replace(/\D/g, '') : null)
     return {

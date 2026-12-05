@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { withRouteContext } from '@/lib/api/with-route-context'
 import { bankBrowserOriginAllowed, bankBrowserRequest } from '@/lib/bank-browser/client'
 import { HallonBundleSchema, registerHallonReceipts, type HallonClaimant } from '@/lib/expenses/hallon-receipts'
-import { ownerFallbackName } from '@/lib/expenses/payer'
+import { lastOwnerClaimantName, ownerFallbackName, type ClaimantHistoryRow } from '@/lib/expenses/payer'
 
 const RegisterBody = z.object({
   /** The receipts the person approved in the review. */
@@ -28,8 +28,19 @@ export const POST = withRouteContext<{ params: Promise<{ id: string }> }>('hallo
   if (body.data.employee_id) {
     claimant = { employee_id: body.data.employee_id }
   } else {
-    const { data: company } = await ctx.supabase.from('companies').select('entity_type').eq('id', ctx.companyId).single()
-    claimant = { claimant_name: body.data.claimant_name || ownerFallbackName((company as { entity_type?: string } | null)?.entity_type) }
+    // The owner's name as the company's own claims already carry it, so one person stays one
+    // payout ("Ägare" beside "Anna Andersson" split the owner in two).
+    let name = body.data.claimant_name ?? ''
+    if (!name) {
+      const { data: claims } = await ctx.supabase.from('expense_claims').select('employee_id, claimant_name, created_at')
+        .eq('company_id', ctx.companyId).is('employee_id', null).order('created_at', { ascending: false }).limit(50)
+      name = lastOwnerClaimantName((claims ?? []) as ClaimantHistoryRow[]) ?? ''
+    }
+    if (!name) {
+      const { data: company } = await ctx.supabase.from('companies').select('entity_type').eq('id', ctx.companyId).single()
+      name = ownerFallbackName((company as { entity_type?: string } | null)?.entity_type)
+    }
+    claimant = { claimant_name: name }
   }
 
   const file = await bankBrowserRequest(ctx.companyId, ctx.user.id, `/sessions/${id}/file`)

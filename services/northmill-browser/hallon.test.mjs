@@ -17,8 +17,8 @@ test('only hallon.se https origins are allowed', () => {
 })
 
 test('a receipt yields number, date, total, VAT, phone and period', () => {
-  assert.deepEqual(parseHallonReceipt(receiptText('88099464', '2026-11-16', '4.50', '0.90')), {
-    kind: 'receipt', number: '88099464', date: '2026-11-16', total: 4.5, vat: 0.9, phone: '0700000001',
+  assert.deepEqual(parseHallonReceipt(receiptText('80000001', '2026-11-16', '4.50', '0.90')), {
+    kind: 'receipt', number: '80000001', date: '2026-11-16', total: 4.5, vat: 0.9, phone: '0700000001',
     periodFrom: '2026-11-16', periodTo: '2026-11-30', hasSpecification: true,
   })
 })
@@ -31,8 +31,8 @@ test('larger amounts with spaces and commas parse', () => {
 
 test('other documents and incomplete receipts are refused', () => {
   assert.equal(parseHallonReceipt('Telia kvitto Totalt: 10.00 kr'), null)
-  assert.equal(parseHallonReceipt(receiptText('88099464', '2026-11-16', '4.50', '0.90').replace('Kvittonummer', 'Nummer')), null)
-  assert.equal(parseHallonReceipt(receiptText('88099464', '2026-11-16', '4.50', '4.50')), null, 'VAT must be below the total')
+  assert.equal(parseHallonReceipt(receiptText('80000001', '2026-11-16', '4.50', '0.90').replace('Kvittonummer', 'Nummer')), null)
+  assert.equal(parseHallonReceipt(receiptText('80000001', '2026-11-16', '4.50', '4.50')), null, 'VAT must be below the total')
 })
 
 test('month folders follow the bookkeeping layout', () => {
@@ -85,9 +85,9 @@ test('page controls: footer links are ignored, receipt controls and payment rows
     await page.route('https://www.hallon.se/**', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body: `<html><body>
       <nav><a href="/mina-sidor">Översikt</a><a href="/mina-sidor/betalningar">Betalningar</a><a href="/mina-sidor/installningar">Ändra inställningar</a></nav>
       <main><h1>Betalningar</h1>
-        <h3>2026-12-01</h3><a href="/mina-sidor/betalningar/202611181720361140">Elin 0737-08 00 83 Abonnemang För alla 5GB 88345023 Betald 9,00 kr</a>
-        <h3>2026-11-16</h3><a href="/mina-sidor/betalningar/202611151111111111">Markus 0793-42 21 54 Abonnemang För alla 5GB 88099464 Betald 4,50 kr</a>
-        <a href="/mina-sidor/betalningar/kvitto/88099464">Visa kvitto</a>
+        <h3>2026-12-01</h3><a href="/mina-sidor/betalningar/202611180000000001">Elin 0737-08 00 83 Abonnemang För alla 5GB 80000002 Betald 9,00 kr</a>
+        <h3>2026-11-16</h3><a href="/mina-sidor/betalningar/202611151111111111">Anna 0700-00 00 00 Abonnemang För alla 5GB 80000001 Betald 4,50 kr</a>
+        <a href="/mina-sidor/betalningar/kvitto/80000001">Visa kvitto</a>
         <button>Betala nu</button><button>Visa fler</button>
       </main>
       <footer><a href="https://apps.apple.com/x">Ladda ner för iOS</a><a href="/globalassets/villkor.pdf">Mobilabonnemang (PDF)</a></footer>
@@ -96,9 +96,9 @@ test('page controls: footer links are ignored, receipt controls and payment rows
     const hallon = new HallonPage({ close: async () => {} }, page, {})
     const { receipt, row, more, nav } = await hallon.controls()
     assert.deepEqual(receipt.map(c => c.label), ['Visa kvitto'])
-    assert.deepEqual(row.map(c => [c.date, c.receiptNumber]), [['2026-12-01', '88345023'], ['2026-11-16', '88099464']])
-    assert.deepEqual(rowsToOpen(row, { fromDate: '2026-11-19' }).map(r => r.receiptNumber), ['88345023'])
-    assert.deepEqual(rowsToOpen(row, { fromDate: '2026-12-01', known: new Set(['88345023']) }), [])
+    assert.deepEqual(row.map(c => [c.date, c.receiptNumber]), [['2026-12-01', '80000002'], ['2026-11-16', '80000001']])
+    assert.deepEqual(rowsToOpen(row, { fromDate: '2026-11-19' }).map(r => r.receiptNumber), ['80000002'])
+    assert.deepEqual(rowsToOpen(row, { fromDate: '2026-12-01', known: new Set(['80000002']) }), [])
     assert.deepEqual(more.map(c => c.label), ['Visa fler'])
     assert.ok(nav.some(c => c.label === 'Betalningar') && !nav.some(c => /Ändra/.test(c.label)), 'write-like links are never offered')
     const actions = await hallon.discover()
@@ -109,12 +109,12 @@ test('page controls: footer links are ignored, receipt controls and payment rows
 const specText = (number, date, total) => `Test Person Sida 1 av 2\nKvittonummer ${number}\nDatum ${date}\nDenna specifikation avser trafik för perioden 2026-11-01 - 2026-11-30 och kostnad för ditt abonnemang för efterföljande månad.\nÖversikt\nMoms (25%) 1,80\nTotalt inkl. moms ${total}\nhallon c/o HI3G Access AB , Box 7012, 121 07 Stockholm-Globen\nDetaljer\nFörbrukad surf 3090,84 MB 0,00 0,00`
 
 test('a detailed specification is recognised by its own wording, never as a receipt', () => {
-  assert.deepEqual(parseHallonSpecification(specText('88344198', '2026-12-01', '9,00')), { number: '88344198', date: '2026-12-01', total: 9 })
-  assert.equal(parseHallonReceipt(specText('88344198', '2026-12-01', '9,00')), null)
-  assert.equal(parseHallonSpecification(receiptText('88099464', '2026-11-16', '4.50', '0.90')), null)
+  assert.deepEqual(parseHallonSpecification(specText('80000003', '2026-12-01', '9,00')), { number: '80000003', date: '2026-12-01', total: 9 })
+  assert.equal(parseHallonReceipt(specText('80000003', '2026-12-01', '9,00')), null)
+  assert.equal(parseHallonSpecification(receiptText('80000001', '2026-11-16', '4.50', '0.90')), null)
   // The order unpdf actually extracts from Hallon's PDF.
-  const unpdfOrder = 'Sida 1 av 2\nKvittonummer\nDatum\n88344198\n2026-12-01\nTest Person\nDenna specifikation avser trafik för perioden 2026-11-01 - 2026-11-30.\nMoms (25%) 1,80\nTotalt inkl. moms 9,00\nhallon c/o HI3G Access AB , Box 7012'
-  assert.deepEqual(parseHallonSpecification(unpdfOrder), { number: '88344198', date: '2026-12-01', total: 9 })
+  const unpdfOrder = 'Sida 1 av 2\nKvittonummer\nDatum\n80000003\n2026-12-01\nTest Person\nDenna specifikation avser trafik för perioden 2026-11-01 - 2026-11-30.\nMoms (25%) 1,80\nTotalt inkl. moms 9,00\nhallon c/o HI3G Access AB , Box 7012'
+  assert.deepEqual(parseHallonSpecification(unpdfOrder), { number: '80000003', date: '2026-12-01', total: 9 })
 })
 
 test('the specification is filed next to its receipt, also when the receipt was filed before', async () => {
@@ -138,7 +138,7 @@ test('the specification is filed next to its receipt, also when the receipt was 
 })
 
 test('the receipt number in a payment row is the unbroken digit run, not the spaced phone number', () => {
-  assert.equal(rowReceiptNumber('Elin 0737-08 00 83 Abonnemang För alla 5GB 88345023 Betald 9,00 kr'), '88345023')
+  assert.equal(rowReceiptNumber('Elin 0737-08 00 83 Abonnemang För alla 5GB 80000002 Betald 9,00 kr'), '80000002')
   assert.equal(rowReceiptNumber('Betald 9,00 kr'), null)
 })
 

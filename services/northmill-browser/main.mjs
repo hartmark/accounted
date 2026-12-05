@@ -1,12 +1,10 @@
 import { chmodSync, lstatSync, unlinkSync } from 'node:fs'
-import { chromium } from 'playwright'
-import { NorthmillAdapter } from './northmill.mjs'
-import { AvanzaAdapter } from './avanza.mjs'
-import { HallonAdapter } from './hallon.mjs'
+import { chromium } from '@playwright/test'
+import { adaptersFor } from './connectors.mjs'
 import { Sessions } from './sessions.mjs'
 import { createServer } from './server.mjs'
 
-const sessions = new Sessions({ northmill: new NorthmillAdapter(chromium), avanza: new AvanzaAdapter(chromium), hallon: new HallonAdapter(chromium) })
+const sessions = new Sessions(adaptersFor(chromium))
 const server = createServer(sessions, process.env.NORTHMILL_BROWSER_TOKEN)
 const cleanup = setInterval(() => { void sessions.sweep().catch(() => {}) }, 15_000)
 server.requestTimeout = 30_000
@@ -20,12 +18,12 @@ if (socket) {
   // Created private under any launch umask; chmod stays as the explicit guarantee.
   const previousUmask = process.umask(0o177)
   try {
-    server.listen(socket, () => { chmodSync(socket, 0o600); console.log('Northmill browser service listening on private socket') })
+    server.listen(socket, () => { chmodSync(socket, 0o600); console.log('Bank browser service listening on private socket') })
   } finally {
     process.umask(previousUmask)
   }
 } else {
-  server.listen(Number(process.env.PORT || 3042), '127.0.0.1', () => console.log('Northmill browser service listening on loopback'))
+  server.listen(Number(process.env.PORT || 3042), '127.0.0.1', () => console.log('Bank browser service listening on loopback'))
 }
 async function stop() {
   clearInterval(cleanup)

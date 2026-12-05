@@ -45,12 +45,12 @@ test('sessions route to the requested bank and keep one bank per owner', async (
   const fake = name => ({ open: async (org, options) => { opened.push([name, org, options]); return { close: async () => {} } } })
   const sessions = new Sessions({ northmill: fake('northmill'), avanza: fake('avanza') })
   const owner = '00000000-0000-0000-0000-000000000001:00000000-0000-0000-0000-000000000002'
-  const row = await sessions.create(owner, '5591638076', 'avanza', { accountNumber: '1234567' })
+  const row = await sessions.create(owner, '5560001234', 'avanza', { accountNumber: '1234567' })
   assert.equal(row.bank, 'avanza')
   await sessions.rows.get(row.id).opening
-  assert.deepEqual(opened, [['avanza', '5591638076', { accountNumber: '1234567' }]])
-  await assert.rejects(sessions.create(owner, '5591638076', 'northmill'), { code: 'SESSION_ACTIVE' })
-  await assert.rejects(sessions.create(owner, '5591638076', 'toString'), { code: 'UNKNOWN_BANK' })
+  assert.deepEqual(opened, [['avanza', '5560001234', { accountNumber: '1234567' }]])
+  await assert.rejects(sessions.create(owner, '5560001234', 'northmill'), { code: 'SESSION_ACTIVE' })
+  await assert.rejects(sessions.create(owner, '5560001234', 'toString'), { code: 'UNKNOWN_BANK' })
   await sessions.close()
 })
 
@@ -66,21 +66,21 @@ test('same-device launch URL is rebuilt from the token alone', () => {
 test('rows are matched by the depå name Avanza shows, not other accounts', () => {
   const overview = { categories: [{ accounts: [
     { id: '111', number: '9999999', name: { defaultName: 'Elin KF', userDefinedName: 'Elin KF' } },
-    { id: '222', number: '4544920', name: { defaultName: 'Kapitalförsäkring', userDefinedName: 'Hartmark Depå' } },
+    { id: '222', number: '3100456', name: { defaultName: 'Kapitalförsäkring', userDefinedName: 'Exempel Depå' } },
   ] }] }
-  const names = accountNamesFor(overview, '4544920')
-  assert.deepEqual(names.sort(), ['hartmark depå', 'kapitalförsäkring'])
+  const names = accountNamesFor(overview, '3100456')
+  assert.deepEqual(names.sort(), ['exempel depå', 'kapitalförsäkring'])
   const csv = [header,
-    '2026-11-30;Hartmark Depå;Utlåningsränta;-;-;-;-0,85;-;SEK;-;-',
+    '2026-11-30;Exempel Depå;Utlåningsränta;-;-;-;-0,85;-;SEK;-;-',
     '2026-11-30;Elin KF;Utlåningsränta;-;-;-;-12,20;-;SEK;-;-'].join('\n')
-  const out = filterAvanzaCsv(Buffer.from(csv), '4544920', names).toString()
-  assert.ok(out.includes('Hartmark Depå (4544920)'))
+  const out = filterAvanzaCsv(Buffer.from(csv), '3100456', names).toString()
+  assert.ok(out.includes('Exempel Depå (3100456)'))
   assert.ok(!out.includes('Elin'))
 })
 
 test('without known names only the account number matches', () => {
-  const csv = [header, '2026-11-30;Hartmark Depå;Utlåningsränta;-;-;-;-0,85;-;SEK;-;-'].join('\n')
-  assert.throws(() => filterAvanzaCsv(Buffer.from(csv), '4544920', []), { code: 'COMPANY_MISMATCH' })
+  const csv = [header, '2026-11-30;Exempel Depå;Utlåningsränta;-;-;-;-0,85;-;SEK;-;-'].join('\n')
+  assert.throws(() => filterAvanzaCsv(Buffer.from(csv), '3100456', []), { code: 'COMPANY_MISMATCH' })
 })
 
 test('full history moves only the start date of a dated avanza.se export', () => {
@@ -100,7 +100,7 @@ test('incremental fetch moves the start date to the given day', () => {
 })
 
 test('export log names host, path and parameter keys only', () => {
-  const d = describeExportUrl('https://www.avanza.se/_api/transactions/export/4544920?from=2025-12-01&token=secret')
+  const d = describeExportUrl('https://www.avanza.se/_api/transactions/export/3100456?from=2025-12-01&token=secret')
   assert.deepEqual(d, { kind: 'https', host: 'www.avanza.se', path: '/_api/transactions/export/<n>', params: ['from', 'token'] })
   assert.ok(!JSON.stringify(d).includes('secret'))
   assert.deepEqual(describeExportUrl('blob:https://www.avanza.se/x'), { kind: 'blob' })
@@ -133,4 +133,122 @@ test('a form POST export gets its period moved and logs only field names', () =>
   assert.equal(new URLSearchParams(c.body).get('to'), '2026-12-02')
   assert.equal(new URLSearchParams(c.body).get('accounts'), 'a1')
   assert.deepEqual(bodyKeys(req.body, req.contentType), ['from', 'to', 'accounts'])
+})
+
+test('an incremental fetch keeps rows from its start date on; nothing new is counted as zero', async () => {
+  const { rowsFrom, dataRows } = await import('./avanza.mjs')
+  const csv = Buffer.from(`${header}\n2026-11-30;3100456;Utlåningsränta;-;-;-;-0,85;-;SEK;-;-\n2026-10-30;3100456;Utlåningsränta;-;-;-;-1,7;-;SEK;-;-\n`)
+  assert.equal(dataRows(rowsFrom(csv, '2026-11-29')), 1)
+  assert.equal(dataRows(rowsFrom(csv, '2026-12-01')), 0)
+  assert.equal(dataRows(csv), 2)
+})
+
+test('the balance comes from the overview node of the depå number only', async () => {
+  const { accountBalanceFor } = await import('./avanza.mjs')
+  const overview = { accounts: [
+    { id: 'a1', number: '1111111', name: { defaultName: 'Privat' }, balance: { value: 99, unit: 'SEK' } },
+    { id: 'a2', number: '3100456', name: { defaultName: 'Exempel Depå' }, balance: { value: 1234.5, unit: 'SEK' } },
+  ] }
+  assert.equal(accountBalanceFor(overview, '3100456'), 1234.5)
+  assert.equal(accountBalanceFor({ accounts: [{ number: '3100456', balance: 12 }] }, '3100456'), 12)
+  assert.equal(accountBalanceFor({ accounts: [{ number: '3100456' }] }, '3100456'), null)
+  assert.equal(accountBalanceFor(overview, ''), null)
+})
+
+test('adding an account lists only the overview accounts that name the company', async () => {
+  const { overviewAccounts } = await import('./avanza.mjs')
+  const overview = { categories: [{ accounts: [
+    { id: 'a1', number: '1111111', name: { defaultName: 'ISK', userDefinedName: 'Privat ISK' }, type: 'INVESTERINGSSPARKONTO' },
+    { id: 'a2', number: '3100456', name: { defaultName: 'Kapitalförsäkring', userDefinedName: 'Exempel Depå' }, type: 'KAPITALFORSAKRING',
+      owner: { organizationNumber: '556000-1234' } },
+  ] }] }
+  const accounts = overviewAccounts(overview, '5560001234')
+  assert.deepEqual(accounts.filter(a => a.company).map(a => [a.number, a.name, a.type]), [['3100456', 'Exempel Depå', 'KAPITALFORSAKRING']])
+  assert.equal(accounts.length, 2)
+})
+
+test('the overview shape keeps keys, booleans and codes, never names, numbers or amounts', async () => {
+  const { overviewShape } = await import('./avanza.mjs')
+  const overview = { accounts: [{ id: 'a1', number: '3100456', name: { userDefinedName: 'Exempel Depå' }, type: 'KAPITALFORSAKRING', owner: true,
+    balance: { value: 1234.5, unit: 'SEK' }, holder: '556000-1234' }] }
+  const shape = overviewShape(overview, '5560001234')
+  const text = JSON.stringify(shape)
+  assert.ok(!text.includes('Exempel') && !text.includes('3100456') && !text.includes('1234') && !text.includes('559163'))
+  assert.equal(shape.accounts[0].holdsOrganizationNumber, true)
+  assert.equal(shape.accounts[0].shape.type, 'KAPITALFORSAKRING')
+  assert.equal(shape.accounts[0].shape.owner, true)
+  assert.equal(shape.accounts[0].shape.balance.unit, 'SEK')
+})
+
+test('discover takes no account number', async () => {
+  const { connector } = await import('./avanza.mjs')
+  assert.deepEqual(connector.parseOptions({ discover: true }), { discover: true })
+  assert.throws(() => connector.parseOptions({ discover: true, accountNumber: '3100456' }), /INVALID_ACTION/)
+  assert.throws(() => connector.parseOptions({ discover: false }), /INVALID_ACTION/)
+  assert.deepEqual(connector.parseOptions({ accountNumber: '3100456' }), { accountNumber: '3100456' })
+})
+
+test('a company account is known by its fullmakt line', async () => {
+  const { fullmaktHolder, sameCompanyName } = await import('./avanza.mjs')
+  assert.equal(fullmaktHolder('Behörighet\nFullmakt\nFör Exempel IT AB\nKredit'), 'Exempel IT AB')
+  assert.equal(fullmaktHolder('Behörighet\nFullmakt\tFör Exempel IT AB'), 'Exempel IT AB')
+  assert.equal(fullmaktHolder('Kontotyp\nAktie- & fondkonto\nKategori\nBuffert Exempel IT AB'), null)
+  assert.equal(sameCompanyName('Exempel IT AB', 'exempel it ab'), true)
+  assert.equal(sameCompanyName('Exempel IT AB', 'Exempel IT Aktiebolag'), true)
+  assert.equal(sameCompanyName('Exempel IT AB', 'Exempel Bygg AB'), false)
+  assert.equal(sameCompanyName('AB', 'AB'), false)
+})
+
+test('discover takes the company name', async () => {
+  const { connector } = await import('./avanza.mjs')
+  assert.deepEqual(connector.parseOptions({ discover: true, companyName: ' Exempel IT AB ' }), { discover: true, companyName: 'Exempel IT AB' })
+  assert.throws(() => connector.parseOptions({ discover: true, companyName: '' }), /INVALID_ACTION/)
+  assert.throws(() => connector.parseOptions({ discover: true, companyName: 5 }), /INVALID_ACTION/)
+})
+
+test('a fullmakt name may carry the organisation number', async () => {
+  const { sameCompanyName, textShape } = await import('./avanza.mjs')
+  assert.equal(sameCompanyName('Exempel IT AB (556677-8899)', 'Exempel IT AB'), true)
+  assert.equal(sameCompanyName('Exempel IT AB', 'Exempel IT AB'), true)
+  assert.equal(textShape('Ab 12-3'), 'xx 99-9')
+})
+
+test('accounts the company already has are known, with or without clearing number', async () => {
+  const { knownAccount, connector } = await import('./avanza.mjs')
+  assert.equal(knownAccount('1234567', ['1234567']), true)
+  assert.equal(knownAccount('95531234567', ['1234567']), true)
+  assert.equal(knownAccount('1234567', ['95531234567']), true)
+  assert.equal(knownAccount('7654321', ['1234567']), false)
+  assert.equal(knownAccount('1234567', []), false)
+  assert.deepEqual(connector.parseOptions({ discover: true, knownAccounts: ['1234567'] }), { discover: true, knownAccounts: ['1234567'] })
+  assert.throws(() => connector.parseOptions({ discover: true, knownAccounts: ['12a'] }), /INVALID_ACTION/)
+  assert.throws(() => connector.parseOptions({ discover: true, knownAccounts: '1234567' }), /INVALID_ACTION/)
+})
+
+test('the attorneys answer names the accounts the company owns', async () => {
+  const { attorneyAccounts } = await import('./avanza.mjs')
+  const accounts = [
+    { number: '1111111', id: '101', urlParameterId: 'aaaa1', type: 'AKTIEFONDKONTO' },
+    { number: '2222222', id: '102', urlParameterId: 'bbbb2', type: 'KAPITALFORSAKRING' },
+    { number: '3333333', id: '103', urlParameterId: 'cccc3', type: 'INVESTERINGSSPARKONTO' },
+  ]
+  const json = {
+    accounts: [
+      { id: '101', urlParameterId: 'aaaa1', attorneyInfo: { ownerName: 'Exempel IT AB', isGrantorView: false, hasAttorneys: true } },
+      { id: '102', urlParameterId: 'bbbb2', attorneyInfo: { ownerName: 'EXEMPEL IT AKTIEBOLAG' } },
+      { id: '103', urlParameterId: 'cccc3', attorneyInfo: { ownerName: 'Anna Person' } },
+    ],
+    // A category named like the company must not make its accounts the company's.
+    categories: [{ id: 'c1', name: 'Exempel IT AB', accountIds: ['101', '102', '103'] }],
+  }
+  assert.deepEqual(attorneyAccounts(json, 'Exempel IT AB', accounts).map(a => a.number), ['1111111', '2222222'])
+  assert.deepEqual(attorneyAccounts(json, 'Annat AB', accounts), [])
+  assert.equal(attorneyAccounts({ categories: [] }, 'Exempel IT AB', accounts), null)
+})
+
+test('an account choice names its kind', async () => {
+  const { avanzaTypeLabel } = await import('./avanza.mjs')
+  assert.equal(avanzaTypeLabel('AKTIEFONDKONTO'), 'depå')
+  assert.equal(avanzaTypeLabel('KAPITALFORSAKRING'), 'kapitalförsäkring')
+  assert.equal(avanzaTypeLabel('NYTT'), 'konto')
 })

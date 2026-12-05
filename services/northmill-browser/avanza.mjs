@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto'
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { Refusal, MAX_DOWNLOAD } from './policy.mjs'
+import { openSite, readDownload, SitePage, optionChecks, sameDeviceLaunchUrl } from './site.mjs'
+
+export { sameDeviceLaunchUrl }
 
 export const AVANZA_LOGIN_URL = 'https://www.avanza.se/logga-in.html'
 export const TRANSACTIONS_URL = 'https://www.avanza.se/min-ekonomi/transaktioner.html'
@@ -67,6 +72,187 @@ export function accountNamesFor(json, accountNumber) {
   return [...names]
 }
 
+const ACCOUNT_NUMBER_KEY = /^(?:number|accountNumber|accountId|id)$/i
+const ACCOUNT_NAME_KEYS = ['name', 'accountName', 'displayName', 'alias']
+const accountNumberOf = node => {
+  for (const [key, value] of Object.entries(node)) {
+    if (ACCOUNT_NUMBER_KEY.test(key) && (typeof value === 'string' || typeof value === 'number') && /^\d{5,12}$/.test(String(value))) return String(value)
+  }
+  return null
+}
+const accountNameOf = node => {
+  for (const key of ACCOUNT_NAME_KEYS) {
+    const value = node[key]
+    if (typeof value === 'string' && value.trim()) return value.trim()
+    if (value && typeof value === 'object') {
+      for (const inner of ['userDefinedName', 'defaultName', 'name']) if (typeof value[inner] === 'string' && value[inner].trim()) return value[inner].trim()
+    }
+  }
+  return null
+}
+/** Some field anywhere in the node holds the organisation number (digits, with or without a dash). */
+const holdsOrganizationNumber = (node, organizationNumber) => {
+  let found = false
+  const visit = value => {
+    if (found) return
+    if (Array.isArray(value)) { value.forEach(visit); return }
+    if (value && typeof value === 'object') { Object.values(value).forEach(visit); return }
+    if ((typeof value === 'string' || typeof value === 'number') && String(value).replace(/\D/g, '') === organizationNumber) found = true
+  }
+  visit(node)
+  return found
+}
+
+/**
+ * The accounts of Avanza's account overview JSON: every object with an account number and a
+ * name, once per number, marked with whether it names the company's organisation number.
+ */
+export function overviewAccounts(json, organizationNumber) {
+  const accounts = new Map()
+  const visit = node => {
+    if (Array.isArray(node)) { node.forEach(visit); return }
+    if (!node || typeof node !== 'object') return
+    const number = accountNumberOf(node)
+    const name = accountNameOf(node)
+    if (number && name && !accounts.has(number)) {
+      const type = typeof node.type === 'string' ? node.type : (node.type && typeof node.type === 'object' && typeof node.type.name === 'string' ? node.type.name : null)
+      const urlParameterId = typeof node.urlParameterId === 'string' && /^[A-Za-z0-9_-]{4,64}$/.test(node.urlParameterId) ? node.urlParameterId : null
+      const id = (typeof node.id === 'string' || typeof node.id === 'number') && /^[A-Za-z0-9_-]{1,64}$/.test(String(node.id)) ? String(node.id) : null
+      accounts.set(number, { number, name, type, urlParameterId, id, company: holdsOrganizationNumber(node, organizationNumber) })
+    }
+    Object.values(node).forEach(visit)
+  }
+  visit(json)
+  return [...accounts.values()]
+}
+
+/**
+ * The overview's shape without its data: per account object the keys, value types, booleans and
+ * upper-case code values (ACCOUNT_TYPE-like), plus whether the organisation number occurs. No
+ * names, numbers or amounts. For working out how Avanza marks a company's accounts.
+ */
+/** Whether an account number is one the company already has (with or without the clearing number). */
+export function knownAccount(number, known) {
+  const digits = String(number || '').replace(/\D/g, '')
+  return digits.length >= 4 && known.some(k => k === digits || (k.length >= 5 && digits.endsWith(k)) || (digits.length >= 5 && k.endsWith(digits)))
+}
+
+/**
+ * The company's accounts from Avanza's /accounts/categories/attorneys answer: each entry of
+ * `accounts` names its owner in `attorneyInfo.ownerName` (the company for an account the person
+ * manages by power of attorney). Matched to the overview's accounts by urlParameterId or id.
+ * Null when the answer has no such list.
+ */
+export function attorneyAccounts(json, companyName, accounts) {
+  const list = json && Array.isArray(json.accounts) ? json.accounts : null
+  if (!list || !companyName) return null
+  const owned = list.filter(e => e && typeof e === 'object' && e.attorneyInfo && typeof e.attorneyInfo.ownerName === 'string'
+    && sameCompanyName(e.attorneyInfo.ownerName, companyName))
+  return accounts.filter(a => owned.some(e => (a.urlParameterId && e.urlParameterId === a.urlParameterId) || (a.id && String(e.id) === a.id)))
+}
+
+/** The kind of account in words, for the dialog and the new account's default name. */
+export function avanzaTypeLabel(type) {
+  return { AKTIEFONDKONTO: 'depå', KAPITALFORSAKRING: 'kapitalförsäkring', INVESTERINGSSPARKONTO: 'ISK' }[type] || 'konto'
+}
+
+/** A company name compared loosely: case, punctuation, spacing and "AB"/"aktiebolag" do not matter. */
+export function normalizeCompanyName(name) {
+  return String(name || '').toLowerCase().normalize('NFKC').replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .replace(/\b(?:ab|aktiebolag|publ)\b/g, ' ').replace(/\s+/g, ' ').trim()
+}
+
+export function sameCompanyName(a, b) {
+  // Digits dropped: Avanza may print the organisation number next to the name.
+  const x = normalizeCompanyName(String(a || '').replace(/\d/g, ' ')), y = normalizeCompanyName(String(b || '').replace(/\d/g, ' '))
+  return x.length >= 2 && x === y
+}
+
+/** The form of a text without its content, for the log: letters become x, digits 9. */
+export function textShape(text) {
+  return String(text || '').replace(/\p{L}/gu, 'x').replace(/\d/g, '9').slice(0, 80)
+}
+
+/**
+ * Who the logged-in person holds a power of attorney for on an account page ("Behörighet":
+ * "Fullmakt" then "För <name>"), from the page text. Null when the account has no such line,
+ * which is the case for the person's own accounts.
+ */
+export function fullmaktHolder(text) {
+  const lines = String(text || '').split(/\n/).map(l => l.trim()).filter(Boolean)
+  for (let i = 0; i < lines.length; i++) {
+    const same = /^Fullmakt\s+För\s+(.+)$/i.exec(lines[i])
+    if (same) return same[1].trim()
+    if (/^Fullmakt$/i.test(lines[i])) {
+      const next = /^För\s+(.+)$/i.exec(lines[i + 1] || '')
+      if (next) return next[1].trim()
+    }
+  }
+  return null
+}
+
+export function overviewShape(json, organizationNumber) {
+  const shape = (value, depth) => {
+    if (Array.isArray(value)) return depth > 3 ? 'array' : [value.length ? shape(value[0], depth + 1) : 'empty']
+    if (value === null) return 'null'
+    if (typeof value === 'boolean') return value
+    if (typeof value === 'number') return 'number'
+    if (typeof value === 'string') return /^[A-Z][A-Z0-9_]{1,40}$/.test(value) ? value : `string(${value.length})`
+    if (typeof value === 'object') return depth > 3 ? 'object' : Object.fromEntries(Object.entries(value).slice(0, 60).map(([k, v]) => [k, shape(v, depth + 1)]))
+    return typeof value
+  }
+  const accounts = []
+  const visit = node => {
+    if (Array.isArray(node)) { node.forEach(visit); return }
+    if (!node || typeof node !== 'object') return
+    if (accountNumberOf(node) && accountNameOf(node)) accounts.push({ holdsOrganizationNumber: holdsOrganizationNumber(node, organizationNumber), shape: shape(node, 0) })
+    Object.values(node).forEach(visit)
+  }
+  visit(json)
+  return { topKeys: json && typeof json === 'object' ? Object.keys(json).slice(0, 40) : [], organizationNumberAnywhere: holdsOrganizationNumber(json, organizationNumber), accounts }
+}
+
+/** Data rows of an Avanza CSV (the header line excluded). */
+export function dataRows(buffer) {
+  return buffer.toString('utf8').split(/\r?\n/).slice(1).filter(line => line.trim() !== '').length
+}
+
+/** The CSV with only the rows dated on or after `fromDate` (ISO, first column). */
+export function rowsFrom(buffer, fromDate) {
+  const lines = buffer.toString('utf8').split(/\r?\n/)
+  const kept = lines.slice(1).filter(line => line.trim() !== '' && (line.split(';')[0] || '').trim() >= fromDate)
+  return Buffer.from([lines[0], ...kept].join('\n') + '\n', 'utf8')
+}
+
+/**
+ * The cash balance Avanza reports for the account with this number in its account overview
+ * (`balance`, a number or { value }), or null when the overview has no such field.
+ */
+export function accountBalanceFor(json, accountNumber) {
+  const wanted = String(accountNumber || '').replace(/\D/g, '')
+  if (!wanted) return null
+  let found = null
+  const amount = value => {
+    if (typeof value === 'number' && Number.isFinite(value)) return value
+    if (value && typeof value === 'object' && typeof value.value === 'number' && Number.isFinite(value.value)) return value.value
+    return null
+  }
+  const visit = node => {
+    if (found !== null) return
+    if (Array.isArray(node)) { node.forEach(visit); return }
+    if (!node || typeof node !== 'object') return
+    const own = Object.entries(node).some(([key, value]) =>
+      /number|id$/i.test(key) && (typeof value === 'string' || typeof value === 'number') && String(value).replace(/\D/g, '') === wanted)
+    if (own) {
+      const balance = amount(node.balance)
+      if (balance !== null) { found = balance; return }
+    }
+    Object.values(node).forEach(visit)
+  }
+  visit(json)
+  return found
+}
+
 export function filterAvanzaCsv(buffer, accountNumber, accountNames = []) {
   if (buffer.length > MAX_DOWNLOAD) throw new Refusal('FILE_TOO_LARGE', 413)
   const text = buffer.toString('utf8').replace(/^﻿/, '')
@@ -89,14 +275,6 @@ export function filterAvanzaCsv(buffer, accountNumber, accountNames = []) {
   }
   if (rows.length > 0 && kept.length === 0) throw new Refusal('COMPANY_MISMATCH', 409)
   return Buffer.from([lines[0], ...kept].join('\n') + '\n', 'utf8')
-}
-
-const LAUNCH = /^bankid:\/\/\/\?autostarttoken=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:&|$)/i
-
-/** Rebuild the BankID launch URL from its token alone: nothing else from the page is passed on. */
-export function sameDeviceLaunchUrl(raw) {
-  const match = LAUNCH.exec(String(raw || ''))
-  return match ? `bankid:///?autostarttoken=${match[1].toLowerCase()}&redirect=null` : null
 }
 
 /** Earliest date asked for: before the company existed, so Avanza returns everything it has. */
@@ -197,41 +375,172 @@ export function describeExportUrl(raw) {
 
 export class AvanzaAdapter {
   constructor(chromium) { this.chromium = chromium }
-  async open(organizationNumber, options = {}) {
-    const browser = await this.chromium.launch({ headless: true })
-    let stage = 'context'
-    try {
-      const context = await browser.newContext({ acceptDownloads: true, viewport: { width: 1100, height: 850 },
-        userAgent: `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${browser.version()} Safari/537.36`,
-        locale: 'sv-SE', serviceWorkers: 'block' })
-      await context.route('**/*', async route => {
-        const req = route.request()
-        if (req.isNavigationRequest() && req.resourceType() === 'document' && !allowedAvanzaUrl(req.url())) return route.abort()
-        return route.continue()
-      })
-      const page = await context.newPage()
-      page.setDefaultTimeout(8000)
-      page.on('dialog', dialog => { void dialog.dismiss() })
-      context.on('page', popup => { if (popup !== page) void popup.close() })
-      stage = 'login-page'
-      await page.goto(AVANZA_LOGIN_URL, { waitUntil: 'domcontentloaded', timeout: 25_000 })
-      stage = 'cookies'
-      await page.getByRole('button', { name: 'Endast nödvändiga cookies', exact: true }).click({ timeout: 6000 }).catch(() => { /* No dialog when already chosen. */ })
-      stage = 'qr'
-      await page.getByRole('button', { name: 'Visa QR-kod', exact: true }).click({ timeout: 15_000 })
-      await page.locator(QR_SELECTOR).first().waitFor({ state: 'visible', timeout: 15_000 })
-      return new AvanzaPage(browser, page, options.accountNumber, options.fromDate)
-    } catch (error) {
-      console.warn('Avanza browser open failed', { stage, name: error.name })
-      await browser.close(); throw error
-    }
+  open(_organizationNumber, options = {}) {
+    // The organisation number picks the company's accounts when adding one (discover).
+    return openSite(this.chromium, {
+      name: 'Avanza', allowedUrl: allowedAvanzaUrl, startUrl: AVANZA_LOGIN_URL, locale: 'sv-SE',
+      steps: async (page, stage) => {
+        stage('cookies')
+        await page.getByRole('button', { name: 'Endast nödvändiga cookies', exact: true }).click({ timeout: 6000 }).catch(() => { /* No dialog when already chosen. */ })
+        stage('qr')
+        await page.getByRole('button', { name: 'Visa QR-kod', exact: true }).click({ timeout: 15_000 })
+        await page.locator(QR_SELECTOR).first().waitFor({ state: 'visible', timeout: 15_000 })
+      },
+      makePage: (browser, page) => new AvanzaPage(browser, page, options.accountNumber, options.fromDate, { organizationNumber: _organizationNumber, discover: options.discover === true, companyName: options.companyName || null, knownAccounts: options.knownAccounts || [] }),
+    })
   }
 }
 
-export class AvanzaPage {
-  constructor(browser, page, accountNumber, fromDate) {
-    this.browser = browser; this.page = page; this.accountNumber = accountNumber; this.actions = new Map()
+export class AvanzaPage extends SitePage {
+  constructor(browser, page, accountNumber, fromDate, { organizationNumber = null, discover = false, companyName = null, knownAccounts = [] } = {}) {
+    super(browser, page, allowedAvanzaUrl)
+    this.accountNumber = accountNumber
     this.fromDate = /^\d{4}-\d{2}-\d{2}$/.test(fromDate || '') ? fromDate : FULL_HISTORY_FROM
+    this.organizationNumber = organizationNumber
+    this.companyName = companyName
+    // The company's accounts already in Accounted: never offered again, their pages not opened.
+    this.knownAccounts = knownAccounts
+    // Adding an account: list the company's accounts after login, export the one picked.
+    this.discoverMode = discover
+    this.choices = []
+  }
+  /** The account overview JSON, read-only, inside the logged-in browser context. Null when unavailable. */
+  async overview() {
+    try {
+      const response = await this.page.request.get('https://www.avanza.se/_api/account-overview/overview/categorizedAccounts', { timeout: 10_000 })
+      return response.ok() ? await response.json() : null
+    } catch { return null }
+  }
+  /**
+   * Adding an account: the company's accounts in Avanza's overview (those naming its
+   * organisation number). Private accounts of the login are never offered. Null while at login.
+   * None found: refused, and in dev the overview's shape (no data) is kept for diagnosis.
+   */
+  async listAccounts() {
+    const { state } = await this.status()
+    if (state !== 'accounts') return null
+    let json = null
+    for (let attempt = 0; attempt < 5 && !json; attempt++) {
+      json = await this.overview()
+      if (!json) await this.page.waitForTimeout(1500)
+    }
+    if (!json) throw new Refusal('NO_ACCOUNTS', 409)
+    const all = overviewAccounts(json, this.organizationNumber)
+    const known = all.filter(a => knownAccount(a.number, this.knownAccounts))
+    const fresh = all.filter(a => !known.includes(a))
+    let company = fresh.filter(a => a.company)
+    console.log('Avanza accounts listed', { step: 'overview', accounts: all.length, known: known.length, company: company.length })
+    // The overview names no owner: Avanza's attorneys answer does (attorneyInfo.ownerName).
+    if (company.length === 0 && this.companyName) company = (await this.attorneyAccounts(fresh)) || []
+    // Fallback when that answer is missing or names nothing: read the account pages themselves.
+    if (company.length === 0) company = await this.exploreAccountPages(fresh)
+    // Every company account found is already in Accounted: say so rather than "none found".
+    if (company.length === 0 && known.length > 0) throw new Refusal('NO_NEW_COMPANY_ACCOUNTS', 409)
+    if (company.length === 0) {
+      const dir = process.env.BANK_FETCH_DEBUG_DIR
+      if (dir) {
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+        await writeFile(join(dir, `avanza-overview-shape-${stamp}.json`), JSON.stringify(overviewShape(json, this.organizationNumber), null, 1), { mode: 0o600 }).catch(() => {})
+      }
+      throw new Refusal('NO_COMPANY_ACCOUNTS', 409)
+    }
+    this.choices = company.map(a => ({
+      id: createHash('sha256').update(`avanza:${a.number}`).digest('hex').slice(0, 24),
+      label: `${a.name} · ${a.number}`.slice(0, 120),
+      type: avanzaTypeLabel(a.type),
+      // The name the account has at Avanza, the new account's default name.
+      name: String(a.name || '').slice(0, 100),
+      number: a.number,
+    }))
+    return this.choices
+  }
+  /**
+   * The overview names no owner, so the account pages are read: each account is opened read-only
+   * from the overview's own link and its "Konto" tab is shown. An account the person manages for a
+   * company says "Fullmakt: För <company>" there; it counts as the company's when that name equals
+   * the company's name in Accounted (or the page holds the organisation number); those are returned. Logged per account:
+   * its type, whether a fullmakt line exists and whether it matched. Never names, numbers or amounts.
+   */
+  /** The company's accounts from /accounts/categories/attorneys, or null when that answer is unusable. */
+  async attorneyAccounts(accounts) {
+    const started = Date.now()
+    try {
+      const response = await this.page.request.get('https://www.avanza.se/_api/account-overview/accounts/categories/attorneys', { timeout: 10_000 })
+      if (!response.ok()) { console.log('Avanza attorneys', { status: response.status() }); return null }
+      const found = attorneyAccounts(await response.json(), this.companyName, accounts)
+      console.log('Avanza attorneys', { usable: found !== null, accounts: found?.length ?? 0, types: (found || []).map(a => a.type), ms: Date.now() - started })
+      return found && found.map(a => ({ ...a, company: true }))
+    } catch (error) {
+      console.log('Avanza attorneys', { failed: error?.name })
+      return null
+    }
+  }
+
+  async exploreAccountPages(accounts) {
+    const OVERVIEW_URL = 'https://www.avanza.se/min-ekonomi/oversikt.html'
+    // Account types a company cannot hold: never opened.
+    const PRIVATE_ONLY = /^(?:INVESTERINGSSPARKONTO|KAPITALFORSAKRING_BARN|TJANSTEPENSION|SUPERBOLANEKONTO|PENSIONSFORSAKRING|IPS)$/
+    const candidates = accounts.filter(a => a.urlParameterId && !PRIVATE_ONLY.test(a.type || ''))
+    const org = this.organizationNumber
+    const orgPattern = /^\d{10}$/.test(org || '') ? new RegExp(`(?<!\\d)${org.slice(0, 6)}[-\\s]?${org.slice(6)}(?!\\d)`) : null
+    const holds = text => orgPattern !== null && orgPattern.test(text)
+    const wanted = this.companyName ? normalizeCompanyName(this.companyName) : null
+    // Every account link from the overview at once, instead of going back to it per account.
+    if (!this.page.url().includes('/min-ekonomi/oversikt')) {
+      await this.page.goto(OVERVIEW_URL, { waitUntil: 'domcontentloaded', timeout: 20_000 }).catch(() => {})
+    }
+    await this.page.locator('a[href*="/min-ekonomi/konton.html/"]').first().waitFor({ timeout: 10_000 }).catch(() => {})
+    const links = await this.page.locator('a[href]').evaluateAll(els => els.map(e => e.href))
+    const apiHits = new Set()
+    const onResponse = async response => {
+      try {
+        if (!wanted || !allowedAvanzaUrl(response.url()) || !/json/i.test(response.headers()['content-type'] || '')) return
+        const body = await response.text()
+        if (body.length < 2_000_000 && normalizeCompanyName(body).includes(wanted)) {
+          apiHits.add(new URL(response.url()).pathname.replace(/\d{4,}/g, '<n>').replace(/[A-Za-z0-9_-]{16,}/g, '<id>'))
+        }
+      } catch { /* Body gone with a navigation. */ }
+    }
+    this.page.on('response', onResponse)
+    const company = []
+    const started = Date.now()
+    try {
+      for (const account of candidates.slice(0, 30)) {
+        const href = links.find(h => h.includes(account.urlParameterId) && allowedAvanzaUrl(h) && !WRITE_WORDS.test(h))
+        if (!href) { console.log('Avanza account page', { type: account.type, link: false }); continue }
+        await this.page.goto(href, { waitUntil: 'domcontentloaded', timeout: 20_000 }).catch(() => {})
+        if (!allowedAvanzaUrl(this.page.url())) throw new Refusal('BANK_ORIGIN_CHANGED', 502)
+        // The Konto view is the default: wait for its details, then briefly for a fullmakt line.
+        await this.page.getByText(/^Kontotyp$/).first().waitFor({ timeout: 6000 }).catch(() => {})
+        await this.page.getByText(/^Fullmakt/).first().waitFor({ timeout: 800 }).catch(() => {})
+        const text = await this.page.locator('body').innerText().catch(() => '')
+        const holder = fullmaktHolder(text)
+        const nameMatch = holder !== null && this.companyName !== null && sameCompanyName(holder, this.companyName)
+        const orgOnPage = holds(text) || (holder !== null && holds(holder))
+        console.log('Avanza account page', { type: account.type, fullmakt: holder !== null, nameMatch, orgOnPage,
+          ...(holder !== null && !nameMatch ? { holderShape: textShape(holder), companyShape: textShape(this.companyName) } : {}) })
+        if (nameMatch || orgOnPage) company.push({ ...account, company: true })
+      }
+    } finally {
+      this.page.off('response', onResponse)
+    }
+    await this.page.goto(OVERVIEW_URL, { waitUntil: 'domcontentloaded', timeout: 20_000 }).catch(() => {})
+    console.log('Avanza account pages', { checked: Math.min(candidates.length, 30), skippedPrivateTypes: accounts.length - candidates.length,
+      company: company.length, seconds: Math.round((Date.now() - started) / 1000), companyNameInApi: [...apiHits].slice(0, 10) })
+    return company
+  }
+
+
+  /** The picked account: its number is the one exported (and named to the app as the statement's). */
+  async chooseAccount(id) {
+    const choice = this.choices.find(c => c.id === id)
+    if (!choice) throw new Refusal('BANK_LAYOUT_CHANGED', 409)
+    this.accountNumber = choice.number
+    return this.autoExport()
+  }
+  /** Which account the statement is for: the chosen (or asked-for) depå. */
+  statementAccount() {
+    return /^\d{5,12}$/.test(String(this.accountNumber || '')) ? { clearing: null, number: String(this.accountNumber) } : null
   }
   async discover() {
     if (!allowedAvanzaUrl(this.page.url())) throw new Refusal('BANK_ORIGIN_CHANGED', 502)
@@ -266,7 +575,11 @@ export class AvanzaPage {
     try {
       const response = await this.page.request.get('https://www.avanza.se/_api/account-overview/overview/categorizedAccounts', { timeout: 10_000 })
       if (!response.ok()) return []
-      return accountNamesFor(await response.json(), this.accountNumber)
+      const overview = await response.json()
+      this.balance = accountBalanceFor(overview, this.accountNumber)
+      // Key names only, never values: tells a missing balance field apart from a moved one.
+      if (this.balance === null) console.log('Avanza overview without balance', { keys: jsonKeys(JSON.stringify(overview)).filter(k => /balance|value|cash|buying/i.test(k)).slice(0, 30) })
+      return accountNamesFor(overview, this.accountNumber)
     } catch { return [] }
   }
   async status() {
@@ -276,13 +589,9 @@ export class AvanzaPage {
     const canExport = /transaktioner/i.test(path) && await this.exportButton().first().isVisible().catch(() => false)
     return { state: qr || /logga-in/i.test(path) ? 'login' : 'accounts', actions, canExport }
   }
-  async screen() {
-    if (!allowedAvanzaUrl(this.page.url())) throw new Refusal('BANK_ORIGIN_CHANGED', 502)
-    const qr = this.page.locator(QR_SELECTOR).first()
-    if (await qr.isVisible().catch(() => false)) return qr.screenshot({ type: 'png', animations: 'disabled', timeout: 5000 })
-    return this.page.screenshot({ type: 'png', animations: 'disabled', timeout: 5000 })
-  }
+  qr() { return this.page.locator(QR_SELECTOR).first() }
   async action(input) {
+    if (input.type === 'choose' && typeof input.id === 'string' && Object.keys(input).length === 2) return this.chooseAccount(input.id)
     if (input.type === 'navigate' && typeof input.id === 'string' && Object.keys(input).length === 2) {
       await this.discover()
       const action = this.actions.get(input.id)
@@ -309,20 +618,17 @@ export class AvanzaPage {
     const confirm = this.page.locator('[role="dialog"] button').filter({ hasText: /^\s*(?:Exportera|Ladda ner|CSV)\b/i })
     await confirm.first().waitFor({ state: 'visible', timeout: 4000 }).then(() => confirm.first().click(), () => {})
     const download = await downloadPromise
-    const stream = await download.createReadStream()
-    if (!stream) throw new Refusal('DOWNLOAD_FAILED', 502)
-    const chunks = []; let size = 0
-    for await (const chunk of stream) {
-      size += chunk.length
-      if (size > MAX_DOWNLOAD) { stream.destroy(); throw new Refusal('FILE_TOO_LARGE', 413) }
-      chunks.push(chunk)
-    }
+    const pageFile = await readDownload(download)
     context.off('request', onRequest)
-    const pageFile = Buffer.concat(chunks)
     console.log('Avanza export requests', exportRequests.map(r => ({ method: r.method, contentType: r.contentType.split(';')[0], bodyKeys: bodyKeys(r.body, r.contentType) })))
     const exportRequest = exportRequests.find(r => r.method === 'POST') ?? exportRequests[0] ?? { url: download.url(), method: 'GET', body: null, contentType: '' }
     const fullHistory = await this.fullHistory(exportRequest, pageFile)
-    return filterAvanzaCsv(fullHistory ?? pageFile, this.accountNumber, names)
+    const depot = filterAvanzaCsv(fullHistory ?? pageFile, this.accountNumber, names)
+    // An incremental fetch keeps only the rows from its start date on, whatever period Avanza
+    // answered with. Nothing left: say so instead of handing over a file with nothing new.
+    const fresh = this.fromDate === FULL_HISTORY_FROM ? depot : rowsFrom(depot, this.fromDate)
+    if (dataRows(fresh) === 0) throw new Refusal('NO_NEW_ROWS', 409)
+    return fresh
   }
   /**
    * The page exports only its selected period (the last year by default). When the export is a
@@ -394,27 +700,31 @@ export class AvanzaPage {
       await this.page.waitForTimeout(300)
     } catch (error) { console.log('Avanza period filter', { error: error?.name }) }
   }
-  /**
-   * BankID on the user's own phone: Avanza navigates to bankid:///?autostarttoken=...; the
-   * headless browser cannot open it, so the request is caught and handed to the user's device.
-   */
-  async sameDevice() {
-    if ((await this.status()).state !== 'login') throw new Refusal('NOT_IN_LOGIN', 409)
-    const cdp = await this.page.context().newCDPSession(this.page)
-    try {
-      await cdp.send('Page.enable')
-      let launchUrl = null
-      const caught = new Promise(resolve => {
-        cdp.on('Page.frameRequestedNavigation', event => {
-          const url = sameDeviceLaunchUrl(event.url)
-          if (url) { launchUrl = url; resolve() }
-        })
-      })
-      await this.page.locator('button').filter({ hasText: /Öppna BankID på (?:samma enhet|den här enheten)/ }).first().click()
-      await Promise.race([caught, new Promise(resolve => setTimeout(resolve, 8000))])
-      if (!launchUrl) throw new Refusal('BANK_LAYOUT_CHANGED', 409)
-      return launchUrl
-    } finally { await cdp.detach().catch(() => {}) }
-  }
-  async close() { await this.browser.close() }
+  sameDeviceChoice() { return this.page.locator('button').filter({ hasText: /Öppna BankID på (?:samma enhet|den här enheten)/ }).first() }
+}
+
+/** Avanza: BankID, one depå by its number (other accounts of the login are dropped), CSV transactions from a date; or the company's depåer listed to pick one (discover). */
+export const connector = {
+  id: 'avanza',
+  Adapter: AvanzaAdapter,
+  fileType: 'csv',
+  parseOptions(body) {
+    // Adding an account: no number yet, the company's accounts are listed after login.
+    if (body.discover !== undefined) {
+      if (body.discover !== true || body.accountNumber !== undefined || body.fromDate !== undefined) throw new Refusal('INVALID_ACTION')
+      const options = { discover: true }
+      if (body.companyName !== undefined) {
+        if (typeof body.companyName !== 'string' || !/\S/.test(body.companyName) || body.companyName.length > 200) throw new Refusal('INVALID_ACTION')
+        options.companyName = body.companyName.trim()
+      }
+      if (body.knownAccounts !== undefined) {
+        if (!Array.isArray(body.knownAccounts) || body.knownAccounts.length > 100 || !body.knownAccounts.every(n => typeof n === 'string' && /^\d{4,25}$/.test(n))) throw new Refusal('INVALID_ACTION')
+        options.knownAccounts = [...body.knownAccounts]
+      }
+      return options
+    }
+    const options = { accountNumber: optionChecks.accountNumber(body.accountNumber) }
+    if (body.fromDate !== undefined) options.fromDate = optionChecks.date(body.fromDate)
+    return options
+  },
 }

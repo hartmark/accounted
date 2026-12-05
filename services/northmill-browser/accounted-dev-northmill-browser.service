@@ -1,18 +1,15 @@
 [Unit]
-Description=Accounted Northmill statement browser
+Description=Accounted dev Northmill statement browser
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-# Adapt this checkout path before installing the unit.
-WorkingDirectory=/opt/accounted
+WorkingDirectory=/data/accounted-dev/accounted-dev
 ExecStart=/usr/bin/node services/northmill-browser/main.mjs
-EnvironmentFile=%h/.config/accounted/northmill-browser.env
+EnvironmentFile=/data/podman-data/accounted-dev/northmill-browser.env
 Environment=NODE_ENV=production
 Environment=NODE_OPTIONS=--max-old-space-size=512
-Environment=NORTHMILL_BROWSER_SOCKET=%t/accounted-northmill-browser/worker.sock
-RuntimeDirectory=accounted-northmill-browser
 Restart=on-failure
 RestartSec=5
 TimeoutStopSec=15
@@ -23,6 +20,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=read-only
+ReadWritePaths=/data/podman-data/accounted-dev/dev
 UMask=0077
 
 [Install]

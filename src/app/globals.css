@@ -1550,6 +1550,8 @@ input[type="number"] {
   & > :is(tbody, tfoot) > tr > :is(td, th) {
     display: flex; flex-direction: column; min-width: 0; width: auto; max-width: none;
     padding: 0 !important; border: 0 !important; white-space: normal; overflow-wrap: anywhere;
+    /* A desktop cell's fixed row height (TableCell h-9) would let wrapped text spill out of the card. */
+    height: auto; min-height: 0;
     --table-mobile-label-display: block;
   }
   & > :is(tbody, tfoot) > tr > :is(td, th) > * { min-width: 0; max-width: 100%; }

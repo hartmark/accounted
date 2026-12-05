@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import NorthmillFetch from '@/components/import/NorthmillFetch'
+import BankFetch from '@/components/banking/BankFetch'
 import { useEmployees } from '@/lib/reference-data/hooks'
 import { formatCurrency } from '@/lib/utils'
 
@@ -99,7 +99,7 @@ export default function HallonExpenseFetch({ disabled, onRegistered, ownerName }
   })
 
   return <div className="space-y-3">
-    {!review && <NorthmillFetch bank="hallon" disabled={disabled || busy} onReady={openReview} />}
+    {!review && <BankFetch bank="hallon" disabled={disabled || busy} onReady={openReview} />}
     {review && <section className="space-y-3 rounded-lg border p-4" aria-label={t('hallon_review_title')}>
       <p className="font-medium">{t('hallon_review_title')}</p>
       {review.length === 0 ? <p className="text-sm text-muted-foreground">{t('hallon_none')}</p> : <>
