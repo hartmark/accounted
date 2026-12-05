@@ -2,6 +2,8 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { fetchAllRows } from '@/lib/supabase/fetch-all'
 import { equalOre, roundOre } from '@/lib/money'
 import { dbError } from '@/lib/errors/db-error'
+import { fetchEntryLines, type EntryLinesQuery } from '@/lib/bookkeeping/entry-lines'
+
 import { getOpeningBalances } from './opening-balances'
 import { arrangeLedgerRows, type LedgerRowSort } from './general-ledger-rows'
 
@@ -195,6 +197,7 @@ export async function generateGeneralLedger(
     if (toDate && line.entry_date > toDate) continue
     if (fromDate && line.entry_date < fromDate) {
       preRangeMovements.set(accNum, (preRangeMovements.get(accNum) || 0) + lineDebit(line) - lineCredit(line))
+
       continue
     }
 
