@@ -499,6 +499,10 @@ export const SESSION_ROUTE_PARITY: Record<string, ParityEntry> = {
   'POST /api/import/bank-file/check-duplicates': uiOnly(PREVIEW),
   'POST /api/import/bank-file/execute': covered([`POST ${V}/imports/bank`]),
   'POST /api/import/bank-file/deposit-specification': covered([`POST ${V}/imports/deposit-specification`], 'v1 takes the whole file; no MCP tool (would stage file bytes)'),
+  'POST /api/import/hallon': uiOnly(BANK_BROWSER),
+  'POST /api/import/hallon/:id/register': gap('P3', 'registers the receipts a Hallon fetch brought in as utlägg; the fetch itself is a BankID login in person'),
+  'DELETE /api/import/hallon/:id': uiOnly(BANK_BROWSER),
+  'POST /api/import/hallon/:id/:resource': uiOnly(BANK_BROWSER),
   'POST /api/import/northmill': uiOnly(BANK_BROWSER),
   'DELETE /api/import/northmill/:id': uiOnly(BANK_BROWSER),
   'POST /api/import/northmill/:id/:resource': uiOnly(BANK_BROWSER),
@@ -1272,4 +1276,4 @@ export const SESSION_ROUTE_PARITY: Record<string, ParityEntry> = {
  * 162 -> 161: taking a file off a draft before it is sent, through
  * DELETE /api/v1/companies/:companyId/invoices/:id/attachments/:documentId.
  */
-export const GAP_CEILING = 166
+export const GAP_CEILING = 167

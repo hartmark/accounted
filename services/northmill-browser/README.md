@@ -121,3 +121,16 @@ preflight. A normal Chromium user agent using the installed browser version
 loaded the portal. Browser locale en-US matches the verified `Deny All Cookies`
 control; the banking UI remains Swedish. Bank UI changes may require adapting
 `northmill.mjs` and revalidating with the account holder.
+
+## Hallon receipts
+
+The `hallon` adapter logs in to Hallon's Mina sidor and returns the receipt PDFs as a JSON bundle
+for the review on Utlägg. Optional worker environment:
+
+```
+HALLON_ARCHIVE_DIR=/path/to/bookkeeping   # files <år>/<MM - månad>/Utlägg - Hallon - NN.pdf
+HALLON_DEBUG_DIR=/private/debug/dir        # dev only: page screenshots, masked outlines, non-receipt PDFs
+```
+
+Both paths must be listed in the unit's `ReadWritePaths=` (the unit runs with
+`ProtectHome=read-only` and `ProtectSystem=strict`); otherwise writes fail with EROFS.
