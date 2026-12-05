@@ -1,23 +1,39 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import { useSearchParams } from 'next/navigation'
 import { useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
+import { SpinnerIcon } from '@/components/icons'
 
-const ROOT = '/api/import/northmill'
 interface Session {
   id: string
-  state: 'starting' | 'login' | 'accounts' | 'ready' | 'failed'
+  state: 'starting' | 'login' | 'accounts' | 'exporting' | 'ready' | 'failed'
   expiresAt: string
   error?: string
   actions?: { id: string; label: string }[]
   canExport?: boolean
+  launchUrl?: string
 }
 
-/** The existing file wizard owns preview, account matching and import confirmation. */
-export default function NorthmillFetch({ onFile, disabled }: { onFile: (file: File) => void; disabled: boolean }) {
+// The worker rebuilds this from the BankID token alone; anything else is not opened.
+const BANKID_LAUNCH = /^bankid:\/\/\/\?autostarttoken=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}&redirect=null$/
+
+/**
+ * The existing file wizard owns preview, account matching and import confirmation.
+ * One component for every bank the private browser worker serves; texts use the bank's prefix.
+ */
+export default function NorthmillFetch({ onFile, disabled, bank = 'northmill' }: { onFile: (file: File) => void; disabled: boolean; bank?: 'northmill' | 'avanza' }) {
   const t = useTranslations('import')
+  const ROOT = `/api/import/${bank}`
+  const k = (key: string) => `${bank}_${key}`
   const [enabled, setEnabled] = useState(false)
+  const [setupError, setSetupError] = useState<string | null>(null)
+  const [launchUrl, setLaunchUrl] = useState<string | null>(null)
+  // Arriving from the transaction page's "Hämta från <bank>" starts the login once.
+  const searchParams = useSearchParams()
+  const autoStart = searchParams.get('fetch') === bank
+  const autoStarted = useRef(false)
   const [session, setSession] = useState<Session | null>(null)
   const [image, setImage] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -31,14 +47,14 @@ export default function NorthmillFetch({ onFile, disabled }: { onFile: (file: Fi
     const controller = new AbortController()
     void fetch(ROOT, { signal: controller.signal, cache: 'no-store' })
       .then(response => response.ok ? response.json() : null)
-      .then(data => { if (!controller.signal.aborted) setEnabled(data?.enabled === true) }).catch(() => { /* Optional availability or best-effort cleanup; worker TTL closes abandoned sessions. */ })
+      .then(data => { if (!controller.signal.aborted) { setEnabled(data?.enabled === true); setSetupError(typeof data?.error === 'string' ? data.error : null) } }).catch(() => { /* Optional availability or best-effort cleanup; worker TTL closes abandoned sessions. */ })
     return () => {
       mounted.current = false
       controller.abort()
       if (currentId.current) void fetch(`${ROOT}/${currentId.current}`, { method: 'DELETE', keepalive: true }).catch(() => { /* Optional availability or best-effort cleanup; worker TTL closes abandoned sessions. */ })
       if (imageUrl.current) URL.revokeObjectURL(imageUrl.current)
     }
-  }, [])
+  }, [ROOT])
 
   const sessionId = session?.id
   const sessionState = session?.state
@@ -73,14 +89,14 @@ export default function NorthmillFetch({ onFile, disabled }: { onFile: (file: Fi
       } catch (failure) {
         if (controller.signal.aborted) return
         failures++
-        if (failure instanceof Error && failure.message === 'expired') { setError('northmill_expired'); return }
-        if (failures >= 3) { setError('northmill_failed'); return }
+        if (failure instanceof Error && failure.message === 'expired') { setError(`${bank}_expired`); return }
+        if (failures >= 3) { setError(`${bank}_failed`); return }
       }
       if (!controller.signal.aborted) timer = setTimeout(() => void poll(), 1000)
     }
     void poll()
     return () => { controller.abort(); clearTimeout(timer) }
-  }, [sessionId, sessionState])
+  }, [ROOT, bank, sessionId, sessionState])
 
   async function cancel() {
     const id = currentId.current
@@ -88,6 +104,7 @@ export default function NorthmillFetch({ onFile, disabled }: { onFile: (file: Fi
     setSession(null)
     setImage(null)
     setError(null)
+    setLaunchUrl(null)
     if (imageUrl.current) { URL.revokeObjectURL(imageUrl.current); imageUrl.current = null }
     if (id) await fetch(`${ROOT}/${id}`, { method: 'DELETE', keepalive: true }).catch(() => { /* Optional availability or best-effort cleanup; worker TTL closes abandoned sessions. */ })
   }
@@ -100,10 +117,10 @@ export default function NorthmillFetch({ onFile, disabled }: { onFile: (file: Fi
       if (!mounted.current) { void fetch(`${ROOT}/${data.id}`, { method: 'DELETE', keepalive: true }); return }
       currentId.current = data.id
       setSession(data)
-    } catch { if (mounted.current) setError('northmill_start_failed') }
+    } catch { if (mounted.current) setError(k('start_failed')) }
     finally { if (mounted.current) setBusy(false) }
   }
-  async function act(body: { type: 'navigate'; id: string } | { type: 'export' }) {
+  async function act(body: { type: 'navigate'; id: string } | { type: 'export' } | { type: 'same_device' }) {
     const id = currentId.current
     if (!id) return
     setBusy(true); setError(null)
@@ -112,13 +129,20 @@ export default function NorthmillFetch({ onFile, disabled }: { onFile: (file: Fi
       if (!response.ok) {
         const failure = await response.json().catch(() => null)
         if (currentId.current === id && mounted.current) {
-          setError(failure?.error === 'COMPANY_MISMATCH' ? 'northmill_company' : 'northmill_layout')
+          setError(failure?.error === 'COMPANY_MISMATCH' ? k('company') : k('layout'))
         }
         return
       }
       const next = await response.json() as Session
-      if (currentId.current === id && mounted.current) setSession(next)
-    } catch { if (currentId.current === id && mounted.current) setError('northmill_layout') }
+      if (currentId.current === id && mounted.current) {
+        setSession(next)
+        if (next.launchUrl && BANKID_LAUNCH.test(next.launchUrl)) {
+          setLaunchUrl(next.launchUrl)
+          // Still inside the tap's user activation on most phones; the link below covers the rest.
+          window.location.href = next.launchUrl
+        }
+      }
+    } catch { if (currentId.current === id && mounted.current) setError(k('layout')) }
     finally { if (mounted.current) setBusy(false) }
   }
   async function preview() {
@@ -133,28 +157,39 @@ export default function NorthmillFetch({ onFile, disabled }: { onFile: (file: Fi
       await cancel()
       // Cancelling waits on the worker: the step may have gone meanwhile (a card target chosen).
       if (!mounted.current) return
-      onFile(new File([blob], 'northmill.csv', { type: 'text/csv' }))
-    } catch { if (mounted.current) setError('northmill_failed') }
+      onFile(new File([blob], `${bank}.csv`, { type: 'text/csv' }))
+    } catch { if (mounted.current) setError(k('failed')) }
     finally { if (mounted.current) setBusy(false) }
   }
+  useEffect(() => {
+    if (!autoStart || autoStarted.current || !enabled || setupError || disabled || session) return
+    autoStarted.current = true
+    void start()
+  })
+
   if (!enabled) return null
-  return <section className="space-y-3 rounded-lg border p-4" aria-label={t('northmill_title')}>
-    <p className="font-medium">{t('northmill_title')}</p>
-    <p className="text-sm text-muted-foreground">{t('northmill_description')}</p>
-    {!session ? <Button variant="outline" onClick={() => void start()} disabled={disabled || busy} loading={busy}>{t('northmill_start')}</Button> : <>
-      <p role="status" className="text-sm">{t(`northmill_state_${session.state}`)}</p>
-      {image && session.state !== 'ready' && <div className="overflow-auto rounded-md border bg-white">
+  return <section className="space-y-3 rounded-lg border p-4" aria-label={t(k('title'))}>
+    <p className="font-medium">{t(k('title'))}</p>
+    <p className="text-sm text-muted-foreground">{t(k('description'))}</p>
+    {setupError === 'AVANZA_ACCOUNT_REQUIRED' && !session ? <p className="text-sm text-muted-foreground">{t(k('account_required'))}</p> : !session ? <Button variant="outline" onClick={() => void start()} disabled={disabled || busy} loading={busy}>{t(k('start'))}</Button> : <>
+      <p role="status" className="flex items-center gap-2 text-sm">
+        {(session.state === 'exporting' || session.state === 'starting') && <SpinnerIcon className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />}
+        {t(k(`state_${session.state}`))}
+      </p>
+      {image && session.state !== 'ready' && session.state !== 'exporting' && <div className="overflow-auto rounded-md border bg-white">
         {/* Bank screenshots are short-lived authenticated blobs and cannot use the image optimizer. */}
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={image} alt={t('northmill_screen')} className="mx-auto h-auto max-w-full" />
+        <img src={image} alt={t(k('screen'))} className="mx-auto h-auto max-w-full" />
       </div>}
       <div className="flex flex-wrap gap-2">
+        {bank === 'avanza' && session.state === 'login' && !launchUrl && <Button variant="outline" disabled={disabled || busy} loading={busy} onClick={() => void act({ type: 'same_device' })}>{t(k('same_device'))}</Button>}
+        {launchUrl && session.state === 'login' && <Button asChild><a href={launchUrl}>{t(k('open_bankid'))}</a></Button>}
         {session.actions?.map(action => <Button key={action.id} variant="outline" disabled={disabled || busy} onClick={() => void act({ type: 'navigate', id: action.id })}>{action.label}</Button>)}
-        {session.canExport && <Button disabled={disabled || busy} loading={busy} onClick={() => void act({ type: 'export' })}>{t('northmill_export')}</Button>}
-        {session.state === 'ready' && <Button disabled={disabled || busy} loading={busy} onClick={() => void preview()}>{t('northmill_preview')}</Button>}
-        <Button variant="ghost" disabled={busy} onClick={() => void cancel()}>{t('northmill_cancel')}</Button>
+        {session.canExport && <Button disabled={disabled || busy} loading={busy} onClick={() => void act({ type: 'export' })}>{t(k('export'))}</Button>}
+        {session.state === 'ready' && <Button disabled={disabled || busy} loading={busy} onClick={() => void preview()}>{t(k('preview'))}</Button>}
+        <Button variant="ghost" disabled={busy} onClick={() => void cancel()}>{t(k('cancel'))}</Button>
       </div>
     </>}
-    {(error || session?.error) && <p role="alert" className="text-sm text-destructive">{t(error || 'northmill_failed')}</p>}
+    {(error || session?.error) && <p role="alert" className="text-sm text-destructive">{t(error || k('failed'))}</p>}
   </section>
 }

@@ -16,6 +16,7 @@ import { icaBankenFormat } from './formats/ica-banken'
 import { skandiaFormat } from './formats/skandia'
 import { lunarFormat } from './formats/lunar'
 import { northmillFormat } from './formats/northmill'
+import { avanzaFormat } from './formats/avanza'
 import { wiseFormat } from './formats/wise'
 import { wiseStatementFormat } from './formats/wise-statement'
 import { myntFormat } from './formats/mynt'
@@ -38,6 +39,8 @@ import { genericCSVFormat } from './formats/generic-csv'
  */
 const FORMATS: BankFileFormat[] = [
   camt053Format,
+  // Before the generic semicolon formats: its Datum;Konto;Typ av transaktion header is specific.
+  avanzaFormat,
   nordeaFormat,
   nordeaBusinessFormat,
   sebFormat,

@@ -38,7 +38,8 @@ export async function bankBrowserRequest(companyId: string, userId: string, path
         },
       })))
     })
-    const timeout = setTimeout(() => { request.destroy(); unavailable() }, 25_000)
+    // An automatic export (open list, download, full history) can take most of a minute.
+    const timeout = setTimeout(() => { request.destroy(); unavailable() }, 90_000)
     request.on('close', () => clearTimeout(timeout))
     request.on('error', unavailable)
     request.end(body === undefined ? undefined : JSON.stringify(body))

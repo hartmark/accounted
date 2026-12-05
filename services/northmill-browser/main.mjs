@@ -1,10 +1,11 @@
 import { chmodSync, lstatSync, unlinkSync } from 'node:fs'
 import { chromium } from 'playwright'
 import { NorthmillAdapter } from './northmill.mjs'
+import { AvanzaAdapter } from './avanza.mjs'
 import { Sessions } from './sessions.mjs'
 import { createServer } from './server.mjs'
 
-const sessions = new Sessions(new NorthmillAdapter(chromium))
+const sessions = new Sessions({ northmill: new NorthmillAdapter(chromium), avanza: new AvanzaAdapter(chromium) })
 const server = createServer(sessions, process.env.NORTHMILL_BROWSER_TOKEN)
 const cleanup = setInterval(() => { void sessions.sweep().catch(() => {}) }, 15_000)
 server.requestTimeout = 30_000

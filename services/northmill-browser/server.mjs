@@ -26,7 +26,18 @@ export function createServer(sessions, token) {
       if (req.url === '/sessions' && req.method === 'POST') {
         const body = await readJson(req)
         if (typeof body.organizationNumber !== 'string' || !/^\d{10}$/.test(body.organizationNumber)) throw new Refusal('COMPANY_NUMBER_REQUIRED')
-        return json(await sessions.create(owner, body.organizationNumber), 201)
+        const bank = body.bank === undefined ? 'northmill' : body.bank
+        if (bank !== 'northmill' && bank !== 'avanza') throw new Refusal('UNKNOWN_BANK')
+        const options = {}
+        if (bank === 'avanza') {
+          if (typeof body.accountNumber !== 'string' || !/^\d{4,12}$/.test(body.accountNumber)) throw new Refusal('ACCOUNT_NUMBER_REQUIRED')
+          options.accountNumber = body.accountNumber
+          if (body.fromDate !== undefined) {
+            if (typeof body.fromDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(body.fromDate)) throw new Refusal('INVALID_FROM_DATE')
+            options.fromDate = body.fromDate
+          }
+        }
+        return json(await sessions.create(owner, body.organizationNumber, bank, options), 201)
       }
       const match = /^\/sessions\/([0-9a-f-]{36})(?:\/(screen|file|action))?$/.exec(req.url)
       if (!match) throw new Refusal('NOT_FOUND', 404)
@@ -35,7 +46,32 @@ export function createServer(sessions, token) {
       const row = sessions.get(id, owner)
       if (!resource && req.method === 'GET') {
         if (row.state === 'starting' || row.state === 'failed' || row.state === 'ready') return json(sessions.public(row))
-        return json(await sessions.use(id, owner, async active => ({ ...sessions.public(active), ...await active.browser.status() })))
+        const report = await sessions.use(id, owner, async active => {
+          const status = await active.browser.status()
+          // Banks that can export on their own start once the user is logged in (one attempt),
+          // in the background: polls answer 'exporting' at once instead of waiting a minute.
+          if (typeof active.browser.autoExport === 'function' && !active.autoTried && status.state === 'accounts') {
+            active.autoTried = true
+            active.state = 'exporting'
+            return { ...sessions.public(active), actions: [], canExport: false, start: true }
+          }
+          return { ...sessions.public(active), ...status, ...(active.autoError ? { error: active.autoError } : {}) }
+        })
+        if (report.start) {
+          delete report.start
+          void sessions.use(id, owner, async active => {
+            try {
+              const file = await active.browser.autoExport()
+              if (file) { active.file = file; active.state = 'ready'; await active.browser.close(); return }
+            } catch (error) {
+              // Refusals (no company rows, layout change) leave the manual buttons in place.
+              console.warn('Automatic export failed', { code: error?.code || error?.name })
+              if (error?.code === 'COMPANY_MISMATCH') active.autoError = 'COMPANY_MISMATCH'
+            }
+            active.state = 'accounts'
+          }).catch(() => { /* Session closed or expired meanwhile. */ })
+        }
+        return json(report)
       }
       if (resource === 'screen' && req.method === 'GET') {
         const png = await sessions.use(id, owner, active => active.browser.screen())
@@ -43,16 +79,24 @@ export function createServer(sessions, token) {
       }
       if (resource === 'file' && req.method === 'GET') {
         if (!row.file) throw new Refusal('FILE_NOT_READY', 409)
-        res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': 'attachment; filename="northmill.csv"' })
+        res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${row.bank === 'avanza' ? 'avanza' : 'northmill'}.csv"` })
         return res.end(row.file)
       }
       if (resource === 'action' && req.method === 'POST') {
         const input = await readJson(req)
+        if (input?.type === 'same_device') {
+          if (Object.keys(input).length !== 1) throw new Refusal('INVALID_ACTION')
+          return json(await sessions.use(id, owner, async active => {
+            if (typeof active.browser.sameDevice !== 'function') throw new Refusal('INVALID_ACTION')
+            const launchUrl = await active.browser.sameDevice()
+            return { ...sessions.public(active), ...await active.browser.status(), launchUrl }
+          }, { wait: 15_000 }))
+        }
         const result = await sessions.use(id, owner, async active => {
           const file = await active.browser.action(input)
           if (file) { active.file = file; active.state = 'ready'; await active.browser.close() }
           return { ...sessions.public(active), ...(file ? {} : await active.browser.status()) }
-        })
+        }, { wait: 15_000 })
         return json(result)
       }
       throw new Refusal('NOT_FOUND', 404)
