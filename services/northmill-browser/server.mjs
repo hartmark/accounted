@@ -27,8 +27,16 @@ export function createServer(sessions, token) {
         const body = await readJson(req)
         if (typeof body.organizationNumber !== 'string' || !/^\d{10}$/.test(body.organizationNumber)) throw new Refusal('COMPANY_NUMBER_REQUIRED')
         const bank = body.bank === undefined ? 'northmill' : body.bank
-        if (bank !== 'northmill' && bank !== 'avanza') throw new Refusal('UNKNOWN_BANK')
+        if (bank !== 'northmill' && bank !== 'avanza' && bank !== 'hallon') throw new Refusal('UNKNOWN_BANK')
         const options = {}
+        if (bank === 'hallon' && body.fromDate !== undefined) {
+          if (typeof body.fromDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(body.fromDate)) throw new Refusal('INVALID_FROM_DATE')
+          options.fromDate = body.fromDate
+        }
+        if (bank === 'hallon' && body.knownNumbers !== undefined) {
+          if (!Array.isArray(body.knownNumbers) || body.knownNumbers.length > 200 || !body.knownNumbers.every(n => typeof n === 'string' && /^\d{4,20}$/.test(n))) throw new Refusal('INVALID_KNOWN_NUMBERS')
+          options.knownNumbers = body.knownNumbers
+        }
         if (bank === 'avanza') {
           if (typeof body.accountNumber !== 'string' || !/^\d{4,12}$/.test(body.accountNumber)) throw new Refusal('ACCOUNT_NUMBER_REQUIRED')
           options.accountNumber = body.accountNumber
@@ -66,7 +74,7 @@ export function createServer(sessions, token) {
             } catch (error) {
               // Refusals (no company rows, layout change) leave the manual buttons in place.
               console.warn('Automatic export failed', { code: error?.code || error?.name })
-              if (error?.code === 'COMPANY_MISMATCH') active.autoError = 'COMPANY_MISMATCH'
+              if (['COMPANY_MISMATCH', 'NO_RECEIPTS', 'NO_NEW_RECEIPTS'].includes(error?.code)) active.autoError = error.code
             }
             active.state = 'accounts'
           }).catch(() => { /* Session closed or expired meanwhile. */ })
@@ -79,7 +87,9 @@ export function createServer(sessions, token) {
       }
       if (resource === 'file' && req.method === 'GET') {
         if (!row.file) throw new Refusal('FILE_NOT_READY', 409)
-        res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${row.bank === 'avanza' ? 'avanza' : 'northmill'}.csv"` })
+        // Hallon hands over a JSON bundle of receipt PDFs; the banks a CSV statement.
+        if (row.bank === 'hallon') res.writeHead(200, { 'Content-Type': 'application/json' })
+        else res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${row.bank === 'avanza' ? 'avanza' : 'northmill'}.csv"` })
         return res.end(row.file)
       }
       if (resource === 'action' && req.method === 'POST') {
