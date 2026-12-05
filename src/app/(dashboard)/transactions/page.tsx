@@ -1,5 +1,7 @@
 'use client'
 
+import { ResponsiveTable } from '@/components/ui/responsive-table'
+
 import { UUID_RE } from '@/lib/invariants/uuid'
 import { useState, useEffect, useMemo, useRef, useCallback, type ComponentProps } from 'react'
 import dynamic from 'next/dynamic'
@@ -4842,11 +4844,8 @@ export default function TransactionsPage() {
             )}
 
             {/* Negative margin + matching padding: the scroll container runs
-                to the panel edges while the columns keep the page padding.
-                On a phone (below sm) a row is its description, the amount and
-                Bokför: Datum, Kategori and Konto hide (the drawer shows them),
-                and so does the chooser that toggles them. */}
-            <div className="overflow-x-auto -mx-4 px-2 md:-mx-6 md:px-4">
+                to the panel edges while the columns keep the page padding. */}
+            <ResponsiveTable className="w-auto -mx-4 px-2 md:-mx-6 md:px-4" primaryColumn={txColumns.has('date') ? 3 : 2} actionsColumn="last">
               <table className="w-full border-collapse text-[13px]">
                 <thead>
                   <tr>
@@ -4864,7 +4863,7 @@ export default function TransactionsPage() {
                     {txColumns.has('amount') && (
                       <th className={cn(TH_CLASS, 'text-right')}>{t('th_amount')}</th>
                     )}
-                    <th className={cn(TH_CLASS, 'text-right !pr-0')}>
+                    <th className={cn(TH_CLASS, 'text-right !pr-0')} data-card-label={t('th_status')}>
                       {t('th_status')}
                       {/* Column visibility, persisted per user. It lives on the
                           table it changes, above the rows' own menus, not in the
@@ -4963,7 +4962,7 @@ export default function TransactionsPage() {
                   )}
                 </tbody>
               </table>
-            </div>
+            </ResponsiveTable>
           </div>
         )
       ) : (

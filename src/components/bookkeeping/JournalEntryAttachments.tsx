@@ -532,6 +532,7 @@ export default function JournalEntryAttachments({
                     // on /bookkeeping.
                     <button
                       type="button"
+                      aria-label={t(expandedDoc === doc.id ? 'hide_preview' : 'show_preview')}
                       onClick={() => handlePreviewToggle(doc)}
                       aria-expanded={isExpanded}
                       className="flex min-w-0 flex-1 items-center gap-2 text-left hover:text-primary transition-colors"
