@@ -44,7 +44,7 @@ export const SWEDISH_BY_DESIGN = new Map([
   // Statutory bokslut terminology, English would mislead.
   ['app/(dashboard)/bookkeeping/year-end/page.tsx', 'year-end wizard (statutory terms)'],
   // Verifikat, voucher numbers and BAS are regulatory.
-  ['app/(dashboard)/bookkeeping/[id]/page.tsx', 'journal entry editor (regulatory terms)'],
+  ['components/bookkeeping/JournalEntryDetail.tsx', 'journal entry editor (regulatory terms); the body of app/(dashboard)/bookkeeping/[id]/page.tsx'],
   // The published legal texts are Swedish documents, edited as a whole.
   ['app/(public)/privacy/page.tsx', 'privacy policy, a Swedish legal document'],
   ['app/(public)/dpa/page.tsx', 'data processing agreement, a Swedish legal document'],

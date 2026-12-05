@@ -46,7 +46,7 @@ function buildMockSupabase({
 
     // First call: single entry fetch (the main entry)
     if (callIndex === 1) {
-      builder.single = vi.fn().mockResolvedValue({
+      builder.maybeSingle = vi.fn().mockResolvedValue({
         data: singleResult,
         error: singleError,
       })
@@ -107,9 +107,7 @@ describe('GET /api/bookkeeping/journal-entries/[id]/chain', () => {
   })
 
   it('returns 404 when entry not found', async () => {
-    mockCreateClient.mockResolvedValue(
-      buildMockSupabase({ singleError: { message: 'not found' } })
-    )
+    mockCreateClient.mockResolvedValue(buildMockSupabase())
 
     const request = createMockRequest('/api/bookkeeping/journal-entries/entry-1/chain')
     const response = await GET(request, createMockRouteParams({ id: 'entry-1' }))
@@ -117,6 +115,17 @@ describe('GET /api/bookkeeping/journal-entries/[id]/chain', () => {
 
     expect(status).toBe(404)
     expect(body).toEqual({ error: 'Entry not found' })
+  })
+
+  it('answers a failed entry read as a server error, not as a missing entry', async () => {
+    mockCreateClient.mockResolvedValue(
+      buildMockSupabase({ singleError: { message: 'connection reset' } })
+    )
+
+    const request = createMockRequest('/api/bookkeeping/journal-entries/entry-1/chain')
+    const response = await GET(request, createMockRouteParams({ id: 'entry-1' }))
+
+    expect(response.status).toBe(500)
   })
 
   it('returns entry with empty chain for standalone entry', async () => {
