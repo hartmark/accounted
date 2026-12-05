@@ -187,7 +187,7 @@ export async function registerHallonReceipts(
           if (receipt.specSha256 && createHash('sha256').update(spec).digest('hex') !== receipt.specSha256) throw new Error('checksum mismatch')
           await uploadDocument(supabase, userId, companyId,
             { name: receipt.specFileName ?? `Hallon - ${receipt.number} - specifikation.pdf`, buffer: spec.buffer.slice(spec.byteOffset, spec.byteOffset + spec.byteLength) as ArrayBuffer, type: 'application/pdf' },
-            { upload_source: 'api', journal_entry_id: journalEntryId, linkBasis: linkBasisColumns('user_created'), extractionOwner: 'none' })
+            { upload_source: 'api', journal_entry_id: journalEntryId, linkBasis: linkBasisColumns('user_created', { source_system: HALLON_SOURCE, reference: receipt.number }), extractionOwner: 'none' })
         } catch (failure) {
           // The claim stands with its receipt; only the extra specification is missing.
           ctx.log.warn('hallon specification not attached', { receipt: receipt.number, error: (failure as Error).message })

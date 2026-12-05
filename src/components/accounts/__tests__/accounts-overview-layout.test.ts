@@ -19,7 +19,7 @@ describe('Konton table scroller', () => {
   })
 
   it('bleeds exactly the page padding', () => {
-    expect(overview).toContain('className="-mx-4 overflow-x-auto px-2 md:-mx-6 md:px-4"')
+    expect(overview).toContain('className="-mx-4 hidden overflow-x-auto px-2 md:-mx-6 md:block md:px-4"')
     expect(overview).not.toMatch(/className="[^"]*-mx-5/)
   })
 })

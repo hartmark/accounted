@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { Refusal, MAX_DOWNLOAD } from './policy.mjs'
-import { sameDeviceLaunchUrl } from './avanza.mjs'
+import { openSite, readDownload, SitePage, optionChecks } from './site.mjs'
 
 /**
  * Hallon (Hi3G) Mina sidor: BankID login, then the receipts (kvitton with their specification
@@ -62,7 +62,7 @@ export function parseHallonReceipt(text) {
 export function parseHallonSpecification(text) {
   const t = String(text || '').replace(/ /g, ' ')
   if (!/HI3G/i.test(t) || /\bKVITTO\b/.test(t) || !/Denna specifikation avser/i.test(t)) return null
-  // unpdf reads the header labels first ("Kvittonummer\nDatum\n88344198\n2026-12-01"), pdftotext pairs them.
+  // unpdf reads the header labels first ("Kvittonummer\nDatum\n80000003\n2026-12-01"), pdftotext pairs them.
   const number = /Kvittonummer\s*:?\s*(?:Datum\s*:?\s*)?(\d{4,20})/i.exec(t)?.[1] ?? null
   const date = /Datum\s*:?\s*(?:\d{4,20}\s+)?(\d{4}-\d{2}-\d{2})/i.exec(t)?.[1] ?? null
   const total = amount(/Totalt inkl\. moms\s*([\d ]+[.,]\d{2})/i.exec(t)?.[1])
@@ -158,35 +158,20 @@ export function receiptBundle(receipts, archive = new Map()) {
 
 export class HallonAdapter {
   constructor(chromium, { archiveDir = process.env.HALLON_ARCHIVE_DIR } = {}) { this.chromium = chromium; this.archiveDir = archiveDir || null }
-  async open(_organizationNumber, options = {}) {
-    const browser = await this.chromium.launch({ headless: true })
-    let stage = 'context'
-    try {
-      const context = await browser.newContext({ acceptDownloads: true, viewport: { width: 1100, height: 850 },
-        userAgent: `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${browser.version()} Safari/537.36`,
-        locale: 'sv-SE', serviceWorkers: 'block' })
-      await context.route('**/*', async route => {
-        const req = route.request()
-        if (req.isNavigationRequest() && req.resourceType() === 'document' && !allowedHallonUrl(req.url())) return route.abort()
-        return route.continue()
-      })
-      const page = await context.newPage()
-      page.setDefaultTimeout(8000)
-      page.on('dialog', dialog => { void dialog.dismiss() })
-      stage = 'login-page'
+  open(_organizationNumber, options = {}) {
+    return openSite(this.chromium, {
       // Mina sidor redirects to the login page and back after BankID.
-      await page.goto(HALLON_PAYMENTS_URL, { waitUntil: 'domcontentloaded', timeout: 25_000 })
-      stage = 'cookies'
-      await page.locator('#onetrust-reject-all-handler').click({ timeout: 6000 }).catch(() => { /* No banner when already chosen. */ })
-      stage = 'qr'
-      await page.getByRole('tab', { name: 'Privat' }).click({ timeout: 3000 }).catch(() => {})
-      await page.getByRole('button', { name: /Mobilt BankID/ }).first().click({ timeout: 15_000 })
-      await page.locator(QR_SELECTOR).first().waitFor({ state: 'visible', timeout: 15_000 })
-      return new HallonPage(browser, page, { fromDate: options.fromDate, knownNumbers: options.knownNumbers, archiveDir: this.archiveDir })
-    } catch (error) {
-      console.warn('Hallon browser open failed', { stage, name: error.name })
-      await browser.close(); throw error
-    }
+      name: 'Hallon', allowedUrl: allowedHallonUrl, startUrl: HALLON_PAYMENTS_URL, locale: 'sv-SE', closePopups: false,
+      steps: async (page, stage) => {
+        stage('cookies')
+        await page.locator('#onetrust-reject-all-handler').click({ timeout: 6000 }).catch(() => { /* No banner when already chosen. */ })
+        stage('qr')
+        await page.getByRole('tab', { name: 'Privat' }).click({ timeout: 3000 }).catch(() => {})
+        await page.getByRole('button', { name: /Mobilt BankID/ }).first().click({ timeout: 15_000 })
+        await page.locator(QR_SELECTOR).first().waitFor({ state: 'visible', timeout: 15_000 })
+      },
+      makePage: (browser, page) => new HallonPage(browser, page, { fromDate: options.fromDate, knownNumbers: options.knownNumbers, archiveDir: this.archiveDir }),
+    })
   }
 }
 
@@ -200,12 +185,12 @@ export function rowsToOpen(rows, { fromDate = null, known = new Set() } = {}) {
   return rows.filter(r => (!fromDate || !r.date || r.date >= fromDate) && !(r.receiptNumber && known.has(r.receiptNumber)))
 }
 
-export class HallonPage {
+export class HallonPage extends SitePage {
   constructor(browser, page, { fromDate, knownNumbers = [], archiveDir, debugDir = process.env.HALLON_DEBUG_DIR } = {}) {
-    this.browser = browser; this.page = page; this.archiveDir = archiveDir; this.debugDir = debugDir || null
+    super(browser, page, allowedHallonUrl)
+    this.archiveDir = archiveDir; this.debugDir = debugDir || null
     this.known = new Set(knownNumbers)
     this.fromDate = /^\d{4}-\d{2}-\d{2}$/.test(fromDate || '') ? fromDate : null
-    this.actions = new Map()
     this.pdfs = new Map()
     this.requests = new Map()
     this.fieldNames = new Set()
@@ -242,11 +227,8 @@ export class HallonPage {
     })
     const onDownload = async download => {
       try {
-        const stream = await download.createReadStream()
-        if (!stream) return
-        const chunks = []; let size = 0
-        for await (const chunk of stream) { size += chunk.length; if (size > MAX_DOWNLOAD) { stream.destroy(); return } chunks.push(chunk) }
-        keep(Buffer.concat(chunks))
+        const body = await readDownload(download, { quiet: true })
+        if (body) keep(body)
       } catch { /* A failed download is simply not counted. */ }
     }
     this.page.on('download', onDownload)
@@ -267,37 +249,16 @@ export class HallonPage {
     const loggedIn = !qr && this.loggedIn()
     return { state: loggedIn ? 'accounts' : 'login', actions: loggedIn ? await this.discover() : [], canExport: loggedIn }
   }
-  async screen() {
-    if (!allowedHallonUrl(this.page.url())) throw new Refusal('BANK_ORIGIN_CHANGED', 502)
-    const qr = this.page.locator(QR_SELECTOR).first()
-    if (await qr.isVisible().catch(() => false)) return qr.screenshot({ type: 'png', animations: 'disabled', timeout: 5000 })
-    return this.page.screenshot({ type: 'png', animations: 'disabled', timeout: 5000 })
+  qr() { return this.page.locator(QR_SELECTOR).first() }
+  /** The QR view hides the same-device choice: cancel it (back to the login choices) first. */
+  async revealSameDeviceChoice() {
+    const choice = this.sameDeviceChoice()
+    if (await choice.isVisible().catch(() => false)) return
+    await this.page.getByRole('button', { name: /^Avbryt$/ }).first().click({ timeout: 5000 })
+    await choice.waitFor({ state: 'visible', timeout: 8000 })
   }
-  async sameDevice() {
-    if ((await this.status()).state !== 'login') throw new Refusal('NOT_IN_LOGIN', 409)
-    const cdp = await this.page.context().newCDPSession(this.page)
-    try {
-      await cdp.send('Page.enable')
-      let launchUrl = null
-      const caught = new Promise(resolve => {
-        cdp.on('Page.frameRequestedNavigation', event => {
-          const url = sameDeviceLaunchUrl(event.url)
-          if (url) { launchUrl = url; resolve() }
-        })
-      })
-      // The QR view hides the same-device choice: cancel it (back to the login choices) first.
-      const sameDevice = this.page.getByRole('button', { name: /BankID på denna enhet/ }).first()
-      if (!await sameDevice.isVisible().catch(() => false)) {
-        await this.page.getByRole('button', { name: /^Avbryt$/ }).first().click({ timeout: 5000 })
-        await sameDevice.waitFor({ state: 'visible', timeout: 8000 })
-      }
-      // Clicking it also leaves the QR view, so a later screen() shows the waiting page.
-      await sameDevice.click()
-      await Promise.race([caught, new Promise(resolve => setTimeout(resolve, 8000))])
-      if (!launchUrl) throw new Refusal('BANK_LAYOUT_CHANGED', 409)
-      return launchUrl
-    } finally { await cdp.detach().catch(() => {}) }
-  }
+  // Clicking it also leaves the QR view, so a later screen() shows the waiting page.
+  sameDeviceChoice() { return this.page.getByRole('button', { name: /BankID på denna enhet/ }).first() }
   async action(input) {
     if (input?.type === 'navigate' && typeof input.id === 'string' && Object.keys(input).length === 2) {
       if ((await this.status()).state !== 'accounts') throw new Refusal('BANK_LAYOUT_CHANGED', 409)
@@ -443,7 +404,9 @@ export class HallonPage {
       // straight by its own link, and press the detail page's PDF buttons.
       const open = rowsToOpen(first.row, { fromDate: this.fromDate, known: this.known })
       if (first.row.length > 0 && open.length === 0) {
-        // Every payment on the list was fetched before: nothing new, an empty review.
+        // Every payment on the list was fetched before: nothing new. The card says so and closes
+        // the session instead of offering a review with nothing in it (NO_RECEIPTS means the
+        // person should navigate to the receipts; this is not that).
         console.log('Hallon rows', { total: first.row.length, toOpen: 0, fromDate: this.fromDate, known: this.known.size })
         throw new Refusal('NO_NEW_RECEIPTS', 409)
       }
@@ -502,5 +465,20 @@ export class HallonPage {
     }
     return receiptBundle(receipts, archive)
   }
-  async close() { await this.browser.close() }
+}
+
+/** Hallon Mina sidor: BankID, receipts (kvitton) as a JSON bundle of PDFs; the app registers them as utlägg. */
+export const connector = {
+  id: 'hallon',
+  Adapter: HallonAdapter,
+  fileType: 'json',
+  parseOptions(body) {
+    const options = {}
+    if (body.fromDate !== undefined) options.fromDate = optionChecks.date(body.fromDate)
+    if (body.knownNumbers !== undefined) {
+      if (!Array.isArray(body.knownNumbers) || body.knownNumbers.length > 200 || !body.knownNumbers.every(n => typeof n === 'string' && /^\d{4,20}$/.test(n))) throw new Refusal('INVALID_KNOWN_NUMBERS')
+      options.knownNumbers = body.knownNumbers
+    }
+    return options
+  },
 }

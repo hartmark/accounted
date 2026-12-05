@@ -34,13 +34,13 @@ describe('hallon receipts', () => {
   beforeEach(() => { uploadDocument.mockReset(); createExpenseClaim.mockReset() })
 
   it('describes a receipt with its phone and number', () => {
-    expect(hallonDescription({ phone: '0700000001', number: '88099464', kind: 'receipt' }))
-      .toBe('Mobilsurf Hallon 0700000001 - Mobiltelefon (kvitto 88099464)')
+    expect(hallonDescription({ phone: '0700000001', number: '80000001', kind: 'receipt' }))
+      .toBe('Mobilsurf Hallon 0700000001 - Mobiltelefon (kvitto 80000001)')
   })
 
   it('refuses a bundle whose VAT is not below the total', () => {
-    expect(HallonBundleSchema.safeParse({ source: 'hallon', receipts: [receipt('88099464', '2026-12-01', { vat: 4.5 })] }).success).toBe(false)
-    expect(HallonBundleSchema.safeParse({ source: 'hallon', receipts: [receipt('88099464', '2026-12-01')] }).success).toBe(true)
+    expect(HallonBundleSchema.safeParse({ source: 'hallon', receipts: [receipt('80000001', '2026-12-01', { vat: 4.5 })] }).success).toBe(false)
+    expect(HallonBundleSchema.safeParse({ source: 'hallon', receipts: [receipt('80000001', '2026-12-01')] }).success).toBe(true)
   })
 
   it('starts after legacy Hallon vouchers and at the newest numbered claim', async () => {
