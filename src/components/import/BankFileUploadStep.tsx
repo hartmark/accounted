@@ -123,6 +123,11 @@ export default function BankFileUploadStep({
         setFormatOverride('northmill')
         onFileSelect(file, 'northmill')
       }} />}
+      {allowBankFetch && <NorthmillFetch bank="avanza" disabled={isLoading} onFile={file => {
+        setSelectedFile(file)
+        setFormatOverride('avanza')
+        onFileSelect(file, 'avanza')
+      }} />}
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">

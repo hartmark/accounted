@@ -22,6 +22,7 @@ import { GET as resource, POST as action } from '../[id]/[resource]/route'
 
 const id = '11111111-1111-4111-8111-111111111111'
 const origin = 'https://accounted-dev.example.test'
+// One helper for every route shape; each handler reads only the params it declares.
 const params = (resource?: string, value = id) => ({ params: Promise.resolve({ id: value, ...(resource ? { resource } : {}) }) }) as never
 const request = (method = 'GET', body?: unknown, requestOrigin = origin) => new Request(`${origin}/api/import/northmill`, {
   method, headers: { Origin: requestOrigin, 'Content-Type': 'application/json' }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
@@ -73,7 +74,7 @@ describe('Northmill browser routes', () => {
     expect(browser).toHaveBeenLastCalledWith('company-1', 'user-1', `/sessions/${id}`, 'DELETE')
   })
   it('does not accept arbitrary browser commands, selectors or URLs', async () => {
-    for (const body of [{ type: 'click', x: 1, y: 2 }, { type: 'navigate', id: 'a'.repeat(24), url: 'https://evil.test' }, { type: 'export', companyId: 'foreign' }]) {
+    for (const body of [{ type: 'click', x: 1, y: 2 }, { type: 'navigate', id: 'a'.repeat(24), url: 'https://evil.test' }, { type: 'export', companyId: 'foreign' }, { type: 'same_device', url: 'bankid:///' }]) {
       expect((await action(request('POST', body), params('action'))).status).toBe(400)
     }
     expect(browser).not.toHaveBeenCalled()

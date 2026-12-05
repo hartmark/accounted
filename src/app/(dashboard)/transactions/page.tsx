@@ -34,7 +34,7 @@ import {
 } from '@/lib/skatteverket/skattekonto-account'
 import { isOpenSkattekontoRow, skattekontoRowsInBooks } from '@/lib/skatteverket/skattekonto-open-rows'
 import { CategoryPopover } from '@/components/transactions/CategoryPopover'
-import { cashAccountKontoLabel, cashAccountLogoUrl } from '@/lib/cash-accounts/labels'
+import { cashAccountFetchBank, cashAccountKontoLabel, cashAccountLogoUrl, type FetchBank } from '@/lib/cash-accounts/labels'
 import type { RowProposal } from '@/components/transactions/TransactionInboxCard'
 import { underlagForReview, type CarriedUnderlag, type ReviewUnderlag } from '@/components/transactions/review-underlag'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -948,10 +948,11 @@ export default function TransactionsPage() {
       items.push({ id: 'bank:other', label: t('source_bank_other') })
     }
     if (showSkvSource) {
-      items.push({ id: 'skatteverket', label: t('source_skatteverket_label') })
+      // Named with its ledger account like the bank accounts above (Skattekonto 1630).
+      items.push({ id: 'skatteverket', label: `${t('source_skatteverket_label')} ${skvAccount}` })
     }
     return items
-  }, [cashAccounts, hasUnassignedBankRows, skvNeedsReconnect, skvRows.length, t, totalSourceBalance])
+  }, [cashAccounts, hasUnassignedBankRows, skvAccount, skvNeedsReconnect, skvRows.length, t, totalSourceBalance])
 
   // What the page actually filters by. A narrowed filter whose source is not
   // (yet) among the items, because cash accounts / skv rows / transactions
@@ -968,6 +969,14 @@ export default function TransactionsPage() {
       ),
     [sourceFilter, sourceItems],
   )
+
+  // BankID fetches for the chosen account, or for every account when all sources show.
+  const fetchBanks = useMemo<FetchBank[]>(() => {
+    const accounts = effectiveSourceFilter === 'all'
+      ? cashAccounts
+      : cashAccounts.filter((a) => `acct:${a.id}` === effectiveSourceFilter)
+    return [...new Set(accounts.map(cashAccountFetchBank).filter((bank): bank is FetchBank => bank !== null))]
+  }, [cashAccounts, effectiveSourceFilter])
 
   // The company card the source picker narrows to, if it is one.
   const emptyCardSource = useMemo(
@@ -4607,7 +4616,7 @@ export default function TransactionsPage() {
   return (
     <div className="space-y-8">
       {/* Page header (concept scene 10): title + Importera split button */}
-      <TransactionStatusBar onOpenCreateDialog={() => setIsDialogOpen(true)} />
+      <TransactionStatusBar onOpenCreateDialog={() => setIsDialogOpen(true)} fetchBanks={fetchBanks} />
 
 
       {loadFailure && transactions.length > 0 ? (
