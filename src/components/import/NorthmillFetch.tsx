@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
@@ -23,7 +23,15 @@ const BANKID_LAUNCH = /^bankid:\/\/\/\?autostarttoken=[0-9a-f]{8}-[0-9a-f]{4}-[0
  * The existing file wizard owns preview, account matching and import confirmation.
  * One component for every bank the private browser worker serves; texts use the bank's prefix.
  */
-export default function NorthmillFetch({ onFile, disabled, bank = 'northmill' }: { onFile: (file: File) => void; disabled: boolean; bank?: 'northmill' | 'avanza' }) {
+export default function NorthmillFetch({ onFile, onReady, disabled, bank = 'northmill', children }: {
+  onFile?: (file: File) => void
+  /** Instead of handing over a CSV file: the caller takes the ready session (Hallon registers receipts). */
+  onReady?: (sessionId: string) => Promise<void>
+  disabled: boolean
+  bank?: 'northmill' | 'avanza' | 'hallon'
+  /** Extra fields shown inside the card, below the description. */
+  children?: ReactNode
+}) {
   const t = useTranslations('import')
   const ROOT = `/api/import/${bank}`
   const k = (key: string) => `${bank}_${key}`
@@ -38,6 +46,8 @@ export default function NorthmillFetch({ onFile, disabled, bank = 'northmill' }:
   const [image, setImage] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Nothing new since the last fetch: said in the card, the session closed, no review offered.
+  const [notice, setNotice] = useState<string | null>(null)
   const currentId = useRef<string | null>(null)
   const mounted = useRef(true)
   const imageUrl = useRef<string | null>(null)
@@ -98,6 +108,13 @@ export default function NorthmillFetch({ onFile, disabled, bank = 'northmill' }:
     return () => { controller.abort(); clearTimeout(timer) }
   }, [ROOT, bank, sessionId, sessionState])
 
+  const sessionError = session?.error
+  useEffect(() => {
+    if (sessionError !== 'NO_NEW_RECEIPTS') return
+    void cancel().then(() => { if (mounted.current) setNotice(k('no_new_receipts')) })
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- once per refused session
+  }, [sessionError])
+
   async function cancel() {
     const id = currentId.current
     currentId.current = null
@@ -109,7 +126,7 @@ export default function NorthmillFetch({ onFile, disabled, bank = 'northmill' }:
     if (id) await fetch(`${ROOT}/${id}`, { method: 'DELETE', keepalive: true }).catch(() => { /* Optional availability or best-effort cleanup; worker TTL closes abandoned sessions. */ })
   }
   async function start() {
-    setBusy(true); setError(null)
+    setBusy(true); setError(null); setNotice(null)
     try {
       const response = await fetch(ROOT, { method: 'POST' })
       if (!response.ok) throw new Error('start')
@@ -129,7 +146,7 @@ export default function NorthmillFetch({ onFile, disabled, bank = 'northmill' }:
       if (!response.ok) {
         const failure = await response.json().catch(() => null)
         if (currentId.current === id && mounted.current) {
-          setError(failure?.error === 'COMPANY_MISMATCH' ? k('company') : k('layout'))
+          setError(failure?.error === 'COMPANY_MISMATCH' ? k('company') : failure?.error === 'NO_RECEIPTS' ? k('no_receipts') : k('layout'))
         }
         return
       }
@@ -150,6 +167,14 @@ export default function NorthmillFetch({ onFile, disabled, bank = 'northmill' }:
     if (!id) return
     setBusy(true)
     try {
+      if (onReady) {
+        // The caller owns the worker session from here (review, then register or cancel): forget it
+        // first, so this card unmounting while the caller shows its review does not close it.
+        currentId.current = null
+        setSession(null); setImage(null); setLaunchUrl(null)
+        await onReady(id)
+        return
+      }
       const response = await fetch(`${ROOT}/${id}/file`, { cache: 'no-store' })
       if (!response.ok) throw new Error('file')
       const blob = await response.blob()
@@ -157,7 +182,7 @@ export default function NorthmillFetch({ onFile, disabled, bank = 'northmill' }:
       await cancel()
       // Cancelling waits on the worker: the step may have gone meanwhile (a card target chosen).
       if (!mounted.current) return
-      onFile(new File([blob], `${bank}.csv`, { type: 'text/csv' }))
+      onFile?.(new File([blob], `${bank}.csv`, { type: 'text/csv' }))
     } catch { if (mounted.current) setError(k('failed')) }
     finally { if (mounted.current) setBusy(false) }
   }
@@ -171,6 +196,7 @@ export default function NorthmillFetch({ onFile, disabled, bank = 'northmill' }:
   return <section className="space-y-3 rounded-lg border p-4" aria-label={t(k('title'))}>
     <p className="font-medium">{t(k('title'))}</p>
     <p className="text-sm text-muted-foreground">{t(k('description'))}</p>
+    {children}
     {setupError === 'AVANZA_ACCOUNT_REQUIRED' && !session ? <p className="text-sm text-muted-foreground">{t(k('account_required'))}</p> : !session ? <Button variant="outline" onClick={() => void start()} disabled={disabled || busy} loading={busy}>{t(k('start'))}</Button> : <>
       <p role="status" className="flex items-center gap-2 text-sm">
         {(session.state === 'exporting' || session.state === 'starting') && <SpinnerIcon className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />}
@@ -182,7 +208,7 @@ export default function NorthmillFetch({ onFile, disabled, bank = 'northmill' }:
         <img src={image} alt={t(k('screen'))} className="mx-auto h-auto max-w-full" />
       </div>}
       <div className="flex flex-wrap gap-2">
-        {bank === 'avanza' && session.state === 'login' && !launchUrl && <Button variant="outline" disabled={disabled || busy} loading={busy} onClick={() => void act({ type: 'same_device' })}>{t(k('same_device'))}</Button>}
+        {(bank === 'avanza' || bank === 'hallon') && session.state === 'login' && !launchUrl && <Button variant="outline" disabled={disabled || busy} loading={busy} onClick={() => void act({ type: 'same_device' })}>{t(k('same_device'))}</Button>}
         {launchUrl && session.state === 'login' && <Button asChild><a href={launchUrl}>{t(k('open_bankid'))}</a></Button>}
         {session.actions?.map(action => <Button key={action.id} variant="outline" disabled={disabled || busy} onClick={() => void act({ type: 'navigate', id: action.id })}>{action.label}</Button>)}
         {session.canExport && <Button disabled={disabled || busy} loading={busy} onClick={() => void act({ type: 'export' })}>{t(k('export'))}</Button>}
@@ -190,6 +216,7 @@ export default function NorthmillFetch({ onFile, disabled, bank = 'northmill' }:
         <Button variant="ghost" disabled={busy} onClick={() => void cancel()}>{t(k('cancel'))}</Button>
       </div>
     </>}
-    {(error || session?.error) && <p role="alert" className="text-sm text-destructive">{t(error || k('failed'))}</p>}
+    {notice && !session && <p role="status" className="text-sm">{t(notice)}</p>}
+    {(error || session?.error) && <p role="alert" className="text-sm text-destructive">{t(error || (session?.error === 'NO_RECEIPTS' ? k('no_receipts') : session?.error === 'COMPANY_MISMATCH' ? k('company') : k('failed')))}</p>}
   </section>
 }
