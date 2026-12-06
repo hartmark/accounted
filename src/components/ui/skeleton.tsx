@@ -13,7 +13,7 @@ function Skeleton({
 }: React.HTMLAttributes<HTMLDivElement>) {
   return (
     <div
-      className={cn("skeleton-shimmer rounded-sm", className)}
+      className={cn("skeleton-shimmer min-w-0 max-w-full rounded-sm", className)}
       {...props}
     />
   )

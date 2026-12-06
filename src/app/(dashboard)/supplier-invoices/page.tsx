@@ -1,5 +1,7 @@
 'use client'
 
+import { ResponsiveTable } from '@/components/ui/responsive-table'
+
 import { Fragment, useMemo, useState, useEffect, useRef } from 'react'
 import dynamic from 'next/dynamic'
 import { useRouter, useSearchParams } from 'next/navigation'
@@ -947,7 +949,7 @@ export default function SupplierInvoicesPage() {
            (below sm) the row is Leverantör, Förfaller, Belopp and that slot,
            sized to what it holds: Fakturanr and Status are in the detail view
            the row opens. */
-        <div className="-mx-2 overflow-x-auto">
+        <ResponsiveTable>
           <table className="w-full border-collapse text-[13px]">
             <thead>
               <tr>
@@ -1249,7 +1251,7 @@ export default function SupplierInvoicesPage() {
               })}
             </tbody>
           </table>
-        </div>
+        </ResponsiveTable>
       )}
 
       {/* A search may find a paid invoice too: until the history lands the

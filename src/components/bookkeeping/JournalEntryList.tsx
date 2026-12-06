@@ -3,6 +3,8 @@
 import { Fragment, useState, useEffect, useCallback, useMemo, useRef, type ReactNode } from 'react'
 import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import dynamic from 'next/dynamic'
+import { ResponsiveTable } from '@/components/ui/responsive-table'
+
 import { useTranslations } from 'next-intl'
 import {
   DataList,
@@ -1853,7 +1855,8 @@ export default function JournalEntryList({
           )
         )}
 
-        <div className="-mx-2 overflow-x-auto">
+        <ResponsiveTable>
+
           <table className="w-full border-collapse text-[13px]">
             <thead>
               <tr>
@@ -2204,7 +2207,7 @@ export default function JournalEntryList({
                       </td>
                     </tr>
                     {isExpanded && (
-                      <tr data-no-stagger>
+                      <tr data-no-stagger data-responsive-detail-row>
                         <td colSpan={7} className="border-b-hairline p-0">
                           <RowFoldout>
                             {/* sm:pr-2: the foldout ends on the row's
@@ -2343,7 +2346,7 @@ export default function JournalEntryList({
               })}
             </tbody>
           </table>
-        </div>
+        </ResponsiveTable>
       </div>
       )}
 

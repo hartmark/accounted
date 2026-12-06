@@ -8874,7 +8874,9 @@
     "to_credit": "To credit",
     "voucher_not_booked": "No voucher: the original invoice is not booked (cash method), so there is nothing to reverse.",
     "confirm_row_original": "Original invoice",
-    "original_booked_first": "Booked first, on its invoice date {date}, because it is not booked yet. Then the credit is booked."
+    "original_booked_first": "Booked first, on its invoice date {date}, because it is not booked yet. Then the credit is booked.",
+    "rows_from": "{count, plural, one {# row} other {# rows}} from {number}",
+    "rows_note": "The whole invoice is credited. The rows come from invoice {number}."
   },
   "rot_rut_overview": {
     "title": "Tax reductions at Skatteverket",
@@ -10299,7 +10301,9 @@
     "strike_done": "The link is struck and {voucher} has a copy.",
     "strike_failed": "The link could not be struck.",
     "download_failed": "Could not open the document",
-    "load_failed": "Could not load the documents"
+    "load_failed": "Could not load the documents",
+    "show_preview": "Show preview",
+    "hide_preview": "Hide preview"
   },
   "journal_status": {
     "status_draft": "Draft",
@@ -14113,7 +14117,9 @@
     "vat_lock_books_body": "The VAT return for {period} is filed.",
     "vat_lock_books_open_year": "The fiscal year ending {date} is not closed: its year-end closing cannot be booked until the lock date is moved back.",
     "vat_lock_books_consequence": "Vouchers dated on or before {date} can then no longer be created or changed. The date is moved back under Settings > Bookkeeping.",
-    "vat_lock_books_confirm": "Lock the bookkeeping"
+    "vat_lock_books_confirm": "Lock the bookkeeping",
+    "ledger_expand_account": "Expand account {number}",
+    "ledger_collapse_account": "Collapse account {number}"
   },
   "contract_revenue": {
     "title": "Work in progress",
