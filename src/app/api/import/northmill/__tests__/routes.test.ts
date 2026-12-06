@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createQueuedMockSupabase } from '@/tests/helpers'
 
-const { supabase, reset } = createQueuedMockSupabase()
+const { supabase, enqueue, reset } = createQueuedMockSupabase()
 const auth = vi.fn()
 const write = vi.fn()
 const browser = vi.fn()
@@ -49,7 +49,7 @@ describe('Northmill browser routes', () => {
   it('starts with the resolved user, company and stored organization number', async () => {
     orgCheck.mockResolvedValueOnce('5566778899')
     expect((await start(request('POST'), params())).status).toBe(200)
-    expect(browser).toHaveBeenCalledWith('company-1', 'user-1', '/sessions', 'POST', { organizationNumber: '5566778899' })
+    expect(browser).toHaveBeenCalledWith('company-1', 'user-1', '/sessions', 'POST', { organizationNumber: '5566778899', bank: 'northmill' })
   })
   it('refuses a foreign origin before creating a bank session', async () => {
     expect((await start(request('POST', {}, 'https://evil.test'), params())).status).toBe(403)
@@ -83,5 +83,34 @@ describe('Northmill browser routes', () => {
     browser.mockResolvedValue(Response.json({ error: 'NOT_FOUND' }, { status: 404 }))
     expect((await action(request('POST', { type: 'export' }), params('action'))).status).toBe(404)
     expect(browser).toHaveBeenLastCalledWith('company-1', 'user-1', `/sessions/${id}/action`, 'POST', { type: 'export' })
+  })
+  it('passes the chosen Northmill account number to the worker', async () => {
+    const one = { id: '11111111-1111-4111-8111-111111111111', name: 'Northmill företagskonto', ledger_account: '1930', bank_name: 'Northmill Bank', account_number: '6100345', kind: 'bank', bank_connection_id: null }
+    const two = { ...one, id: '22222222-2222-4222-8222-222222222222', name: 'Northmill spar', ledger_account: '1931', account_number: '7000001' }
+    orgCheck.mockResolvedValueOnce('5566778899')
+    enqueue({ data: [one, two], error: null })
+    const response = await start(new Request('https://accounted-dev.example.test/api/import/northmill', {
+      method: 'POST', headers: { Origin: 'https://accounted-dev.example.test', 'Content-Type': 'application/json' }, body: JSON.stringify({ cash_account_id: two.id }),
+    }), params())
+    expect(response.status).toBe(200)
+    expect(browser).toHaveBeenCalledWith('company-1', 'user-1', '/sessions', 'POST', { organizationNumber: '5566778899', bank: 'northmill', accountNumber: '7000001' })
+  })
+  it('starts an account listing without choosing an account', async () => {
+    orgCheck.mockResolvedValueOnce('5566778899')
+    const response = await start(request('POST', { discover: true }), params())
+    expect(response.status).toBe(200)
+    expect(browser).toHaveBeenCalledWith('company-1', 'user-1', '/sessions', 'POST', { organizationNumber: '5566778899', bank: 'northmill', discover: true })
+  })
+  it('passes a choice of a listed account and refuses anything else in it', async () => {
+    const ok = await action(request('POST', { type: 'choose', id: 'a'.repeat(24) }), params('action'))
+    expect(ok.status).toBe(200)
+    expect(browser).toHaveBeenCalledWith('company-1', 'user-1', `/sessions/${id}/action`, 'POST', { type: 'choose', id: 'a'.repeat(24) })
+    const bad = await action(request('POST', { type: 'choose', id: 'a'.repeat(24), label: 'x' }), params('action'))
+    expect(bad.status).toBe(400)
+  })
+  it('a sync needs the account it goes to, before the bank file is read', async () => {
+    const response = await action(request('POST', {}), params('sync'))
+    expect(response.status).toBe(400)
+    expect(browser).not.toHaveBeenCalled()
   })
 })

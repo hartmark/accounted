@@ -1,2 +1,5 @@
-// Sessions are owner-scoped and bank-agnostic in the worker: same status/cancel contract as Northmill.
-export { GET, DELETE } from '../../northmill/[id]/route'
+import { fetchSessionRoutes } from '@/lib/bank-browser/routes'
+
+const routes = fetchSessionRoutes('hallon')
+export const GET = routes.GET
+export const DELETE = routes.DELETE
