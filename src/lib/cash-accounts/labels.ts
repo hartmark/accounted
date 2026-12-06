@@ -63,3 +63,18 @@ export function cashAccountKontoLabel(account: CashAccountWithBank): string {
 export function cashAccountLogoUrl(account: CashAccountWithBank): string | null {
   return bankLogoUrl(account.bank_connection?.bank_name, account.name)
 }
+
+/** Banks whose statements the private bank-browser worker can fetch with BankID. */
+export type FetchBank = 'avanza' | 'northmill'
+
+/**
+ * The BankID fetch for a hand-added bank account, read from its bank or account name.
+ * Connected (PSD2) accounts sync through their connection and company cards have no fetch.
+ */
+export function cashAccountFetchBank(account: Pick<CashAccount, 'bank_name' | 'name' | 'kind' | 'bank_connection_id'>): FetchBank | null {
+  if (account.kind === 'card' || account.bank_connection_id) return null
+  const text = `${account.bank_name ?? ''} ${account.name ?? ''}`.toLowerCase()
+  if (text.includes('avanza')) return 'avanza'
+  if (text.includes('northmill')) return 'northmill'
+  return null
+}
