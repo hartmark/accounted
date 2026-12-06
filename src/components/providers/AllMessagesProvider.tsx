@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
-import { NextIntlClientProvider } from 'next-intl'
-import { getMessages } from 'next-intl/server'
+import { ReportingIntlProvider } from './ReportingIntlProvider'
+import { getLocale, getMessages, getTimeZone } from 'next-intl/server'
 
 /**
  * Hands every client component below it the full message catalog. The root
@@ -21,6 +21,7 @@ import { getMessages } from 'next-intl/server'
  * subtrees have to fit the root list.
  */
 export async function AllMessagesProvider({ children }: { children: ReactNode }) {
-  const messages = await getMessages()
-  return <NextIntlClientProvider messages={messages}>{children}</NextIntlClientProvider>
+  // A client provider cannot infer these on its own (next-intl's server provider did): pass them.
+  const [messages, locale, timeZone] = await Promise.all([getMessages(), getLocale(), getTimeZone()])
+  return <ReportingIntlProvider locale={locale} timeZone={timeZone} messages={messages}>{children}</ReportingIntlProvider>
 }

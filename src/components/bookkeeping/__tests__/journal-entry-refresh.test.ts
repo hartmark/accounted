@@ -24,6 +24,7 @@ vi.mock('@/components/ui/page-header-actions', () => ({ PageHeaderOverflowItems:
 vi.mock('@/components/common/DetailPager', () => ({ DetailPager: () => null }))
 vi.mock('@/components/bookkeeping/JournalEntryAttachments', () => ({ default: ({ referencesState }: { referencesState: string }) => React.createElement('div', null, 'Attachments: ' + referencesState) }))
 vi.mock('@/components/bookkeeping/JournalEntryTransactionLinks', () => ({ default: () => null }))
+vi.mock('@/components/bookkeeping/JournalEntryStatusBadge', () => ({ default: () => null, useSourceTypeLabel: () => (sourceType: string) => sourceType }))
 vi.mock('@/components/bookkeeping/VoucherLinesTable', () => ({ VoucherLinesTable: () => React.createElement('div', null, 'Voucher rows') }))
 vi.mock('@/components/bookkeeping/ManualAccrualDialog', () => ({ ManualAccrualDialog: () => null }))
 import JournalEntryDetail from '../JournalEntryDetail'

@@ -8839,6 +8839,8 @@
     "not_found": "Fakturan hittades inte"
   },
   "invoice_credit": {
+    "rows_from": "{count, plural, one {# rad} other {# rader}} från {number}",
+    "rows_note": "Hela fakturan krediteras. Raderna kommer från faktura {number}.",
     "warning_description": "Alla belopp blir negativa. Originalfakturan markeras som krediterad först när kreditfakturan skickas eller markeras som skickad. Bokföringen hanteras då enligt företagets valda bokföringsmetod.",
     "customer_label": "Kund",
     "th_description": "Beskrivning",
@@ -8874,9 +8876,7 @@
     "to_credit": "Att kreditera",
     "voucher_not_booked": "Ingen verifikation: originalfakturan är inte bokförd (kontantmetoden), så det finns inget att vända.",
     "confirm_row_original": "Originalfakturan",
-    "original_booked_first": "Bokförs först, på sitt fakturadatum {date}, eftersom den inte är bokförd än. Sedan bokförs krediteringen.",
-    "rows_from": "{count, plural, one {# rad} other {# rader}} från {number}",
-    "rows_note": "Hela fakturan krediteras. Raderna kommer från faktura {number}."
+    "original_booked_first": "Bokförs först, på sitt fakturadatum {date}, eftersom den inte är bokförd än. Sedan bokförs krediteringen."
   },
   "rot_rut_overview": {
     "title": "Skattereduktion hos Skatteverket",
@@ -10329,7 +10329,26 @@
     "source_label_supplier_invoice_cash_payment": "Kontantbetalning",
     "source_label_currency_revaluation": "Valutaomvärdering",
     "source_label_reminder_fee": "Påminnelseavgift",
-    "source_label_vat_settlement": "Momsredovisning"
+    "source_label_vat_settlement": "Momsredovisning",
+    "source_label_accrual": "Periodisering",
+    "source_label_collection_settlement": "Inkassoavräkning",
+    "source_label_counterparty_setoff": "Kvittning",
+    "source_label_customer_loss": "Kundförlust",
+    "source_label_expense_claim": "Utlägg",
+    "source_label_expense_payout": "Utbetalning av utlägg",
+    "source_label_inbox_item": "Inkorg",
+    "source_label_invoice_cash_payment": "Kontantbetalning, faktura",
+    "source_label_pos_daily_sales": "Kassaförsäljning",
+    "source_label_result_appropriation": "Resultatdisposition",
+    "source_label_rot_rut_payout": "ROT/RUT-utbetalning",
+    "source_label_rot_rut_reclaim": "ROT/RUT-begäran",
+    "source_label_rot_rut_reclassification": "ROT/RUT-omföring",
+    "source_label_stripe_payout": "Stripe-utbetalning",
+    "source_label_supplier_credit_note": "Leverantörskreditnota",
+    "source_label_supplier_invoice_privately_paid": "Leverantörsfaktura betald privat",
+    "source_label_tax_account": "Skattekonto",
+    "source_label_webshop_order": "Webbshoporder",
+    "source_label_spend_item": "Kortköp"
   },
   "journal_correction": {
     "info": "Bokförda verifikationer kan inte ändras direkt. Istället skapas en stornoverifikation som nollställer den ursprungliga, och en ny rättelsepost med de korrekta uppgifterna.",
@@ -11992,6 +12011,8 @@
     "load_failed": "Kunde inte hämta varumärket. Prova att ladda om sidan."
   },
   "transactions": {
+    "recon_attn": "{count, plural, one {1 obokförd banktransaktion: bankavstämningen kan hitta automatiska träffar mot befintliga verifikationer.} other {# obokförda banktransaktioner: bankavstämningen kan hitta automatiska träffar mot befintliga verifikationer.}}",
+    "recon_attn_action": "Förhandsgranska träffar",
     "bank_file_decimal_mark_placeholder": "Väljs ur filen",
     "bank_file_decimal_mark_undecided": "Beloppet {cell} kan betyda {dot} eller {comma}, och inget annat belopp i filen avgör vilket. Välj decimalavgränsare så läser vi filen rätt.",
     "th_category": "Kategori",
