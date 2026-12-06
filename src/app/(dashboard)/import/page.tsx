@@ -223,6 +223,8 @@ function BankFileImportWizard({ onBack }: { onBack: () => void }) {
   // a failed check leaves this null and the wizard proceeds without warning
   // (execute-side dedup still skips, and the result step reports the count).
   const [duplicateInfo, setDuplicateInfo] = useState<BankFileDuplicateInfo | null>(null)
+  // A neutral note on the upload step (e.g. a bank fetch with nothing new), not an error.
+  const [bankInfo, setBankInfo] = useState<string | null>(null)
 
   // The cash account the file's own bank account already is (crm#1204), from
   // the parse route. The confirm step pre-selects it and offers no other;
@@ -235,7 +237,7 @@ function BankFileImportWizard({ onBack }: { onBack: () => void }) {
     settlementAccount?: string,
   ) => {
     setDuplicateInfo(null)
-    if (transactions.length === 0) return
+    if (transactions.length === 0) return null
     try {
       const res = await fetch('/api/import/bank-file/check-duplicates', {
         method: 'POST',
@@ -244,20 +246,23 @@ function BankFileImportWizard({ onBack }: { onBack: () => void }) {
         // execute does, so rows of another bank account are not flagged.
         body: JSON.stringify({ transactions, format, settlement_account: settlementAccount }),
       })
-      if (!res.ok) return
+      if (!res.ok) return null
       const data = await res.json()
       const preview = data?.data
       if (preview && Array.isArray(preview.duplicate_row_indexes)) {
+        const duplicateCount: number = typeof preview.duplicate_count === 'number'
+          ? preview.duplicate_count
+          : preview.duplicate_row_indexes.length
         setDuplicateInfo({
           duplicate_row_indexes: preview.duplicate_row_indexes,
-          duplicate_count: typeof preview.duplicate_count === 'number'
-            ? preview.duplicate_count
-            : preview.duplicate_row_indexes.length,
+          duplicate_count: duplicateCount,
         })
+        return duplicateCount
       }
     } catch {
       // Advisory only: never block the wizard on a failed preview.
     }
+    return null
   }, [])
 
   // Active PSD2 connections: drives an overlap warning so users don't
@@ -303,9 +308,10 @@ function BankFileImportWizard({ onBack }: { onBack: () => void }) {
     void checkDuplicates(stored.transactions, stored.format, cardTarget.ledger_account)
   }, [parsedResult, cardTarget, checkDuplicates])
 
-  const handleFileSelect = useCallback(async (file: File, formatOverride?: BankFileFormatId) => {
+  const handleFileSelect = useCallback(async (file: File, formatOverride?: BankFileFormatId, origin?: { fetched?: boolean }) => {
     setBankError(null)
     setBankErrorTitle(null)
+    setBankInfo(null)
     setSkattekontoDetected(false)
     setBankIsLoading(true)
 
@@ -327,7 +333,10 @@ function BankFileImportWizard({ onBack }: { onBack: () => void }) {
         // Structured error envelope: { error: { code, message, message_en, details } }
         const err = data?.error
         if (err && typeof err === 'object') {
-          if (err.code === 'BANK_FILE_DUPLICATE') {
+          if (err.code === 'BANK_FILE_DUPLICATE' && origin?.fetched) {
+            // A fetch from the bank that brought back exactly what was imported before: nothing new.
+            setBankInfo(NO_NEW_FETCHED_ROWS)
+          } else if (err.code === 'BANK_FILE_DUPLICATE') {
             const importedAt = err.details?.importedAt ? formatDate(err.details.importedAt) : null
             const count = typeof err.details?.importedCount === 'number' ? err.details.importedCount : null
             const when = importedAt
@@ -380,6 +389,17 @@ function BankFileImportWizard({ onBack }: { onBack: () => void }) {
         // lands; the wizard never waits for it.
         if (cardTarget) {
           checkCardStatement(data.data.parse_result)
+        } else if (origin?.fetched) {
+          // A bank fetch is reviewed only when it holds something new: wait for the duplicate check.
+          const duplicates = await checkDuplicates(
+            data.data.parse_result.transactions,
+            data.data.parse_result.format,
+            match?.ledger_account,
+          )
+          if (duplicates !== null && duplicates >= txCount) {
+            setBankInfo(NO_NEW_FETCHED_ROWS)
+            return
+          }
         } else {
           void checkDuplicates(
             data.data.parse_result.transactions,
@@ -551,6 +571,7 @@ function BankFileImportWizard({ onBack }: { onBack: () => void }) {
           isLoading={bankIsLoading}
           error={bankError}
           errorTitle={bankErrorTitle}
+          info={bankInfo}
           detectedFormat={detectedFormat}
           detectedFormatName={detectedFormatName}
           skattekontoDetected={skattekontoDetected}
@@ -1744,6 +1765,8 @@ type ImportHistoryKind = 'sie' | 'bank' | 'register'
 // Modes whose wizard renders "Tillbaka till val" as the first crumb of its
 // step rail; every other mode gets the plain back button.
 const WIZARD_MODES: ReadonlySet<ImportMode> = new Set<ImportMode>(['bank', 'skattekonto', 'sie', 'underlag', 'csv_data'])
+
+const NO_NEW_FETCHED_ROWS = 'Inga nya transaktioner sedan förra hämtningen. Allt som hämtades finns redan under Transaktioner.'
 
 export default function ImportPage() {
   const { isSandbox, role } = useCompany()

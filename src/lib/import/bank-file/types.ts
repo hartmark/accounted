@@ -105,6 +105,7 @@ export type BankFileFormatId =
   | 'skandia'
   | 'lunar'
   | 'northmill'
+  | 'avanza'
   | 'wise'
   | 'wise_statement'
   | 'mynt'
@@ -112,6 +113,7 @@ export type BankFileFormatId =
   | 'pleo'
   | 'generic_csv'
   | 'camt053'
+  | 'bokio'
 
 /** Format definition with detection and parsing capability */
 export interface BankFileFormat {

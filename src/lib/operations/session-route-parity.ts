@@ -65,6 +65,7 @@ const ASSISTANT = 'in-app assistant runtime; external agents are the API custome
 const CRON = 'machine endpoint: cron receiver'
 const WEBHOOK = 'machine endpoint: inbound webhook'
 const PAYMENT_SIGNING = 'BankID signing of a bank payment: the account holder signs money out in person, no machine door signs'
+const BANK_BROWSER = 'BankID login at the bank through the self-hosted bank browser worker: the account holder logs in in person, no machine door logs in'
 const BANK_CONSENT = 'BankID consent to read a bank account: the account holder gives it in person, no machine door consents'
 const SIGNATORY_LINK = 'token route of the signatory link (/koppla/<token>): the firmatecknare gives the bank consent in person, authenticated by the link, no machine door consents'
 const ATTEST_LINK = 'token route of the attest mail\'s link (/attest/<token>): the attester decides in person, authenticated by the link; the same decision is POST /api/v1/.../supplier-invoices/:id/approve or /reject'
@@ -453,6 +454,9 @@ export const SESSION_ROUTE_PARITY: Record<string, ParityEntry> = {
   'PATCH /api/cash-accounts/:id/ledger': covered([`POST ${V}/cash-accounts/change-ledgers`, 'gnubok_change_bank_ledgers']),
   'POST /api/cash-accounts/:id/primary': covered([`POST ${V}/cash-accounts/:id/set-primary`, 'gnubok_set_primary_cash_account']),
   'PUT /api/cash-accounts/payee-defaults': covered([`PUT ${V}/cash-accounts/payee-defaults`, 'gnubok_set_invoice_payee_default']),
+  'POST /api/cash-accounts/:id/connect': uiOnly(BANK_BROWSER),
+  'POST /api/cash-accounts/:id/disconnect': uiOnly(BANK_BROWSER),
+  'POST /api/cash-accounts/:id/sync-file': uiOnly(BANK_BROWSER),
 
   // ── Reconciliation ─────────────────────────────────────────────────
   'POST /api/reconciliation/bank/run': covered([`POST ${V}/reconciliation/bank/run`]),
@@ -498,6 +502,16 @@ export const SESSION_ROUTE_PARITY: Record<string, ParityEntry> = {
   'POST /api/import/bank-file/check-duplicates': uiOnly(PREVIEW),
   'POST /api/import/bank-file/execute': covered([`POST ${V}/imports/bank`]),
   'POST /api/import/bank-file/deposit-specification': covered([`POST ${V}/imports/deposit-specification`], 'v1 takes the whole file; no MCP tool (would stage file bytes)'),
+  'POST /api/import/hallon': uiOnly(BANK_BROWSER),
+  'POST /api/import/hallon/:id/register': gap('P3', 'registers the receipts a Hallon fetch brought in as utlägg; the fetch itself is a BankID login in person'),
+  'DELETE /api/import/hallon/:id': uiOnly(BANK_BROWSER),
+  'POST /api/import/hallon/:id/:resource': uiOnly(BANK_BROWSER),
+  'POST /api/import/northmill': uiOnly(BANK_BROWSER),
+  'DELETE /api/import/northmill/:id': uiOnly(BANK_BROWSER),
+  'POST /api/import/northmill/:id/:resource': uiOnly(BANK_BROWSER),
+  'POST /api/import/avanza': uiOnly(BANK_BROWSER),
+  'DELETE /api/import/avanza/:id': uiOnly(BANK_BROWSER),
+  'POST /api/import/avanza/:id/:resource': uiOnly(BANK_BROWSER),
   'DELETE /api/import/bank-file/:id/undo': covered([`POST ${V}/imports/bank/:id/undo`, 'gnubok_undo_bank_import']),
   'POST /api/import/skattekonto-file/parse': uiOnly(PREVIEW),
   'POST /api/import/skattekonto-file/execute': covered([`POST ${V}/imports/skattekonto-file`], 'v1 takes the whole file; no MCP tool (would stage file bytes)'),
@@ -1015,6 +1029,11 @@ export const SESSION_ROUTE_PARITY: Record<string, ParityEntry> = {
   'POST /api/extensions/ext/arcim-migration/import-documents': gap('P3'),
   'POST /api/extensions/ext/arcim-migration/accept': gap('P3'),
   'DELETE /api/extensions/ext/arcim-migration/disconnect': gap('P3'),
+  'POST /api/extensions/ext/arcim-migration/migration-jobs/preflight': gap('P3', 'validates the selected registers before a migration run starts in the browser'),
+  'POST /api/extensions/ext/arcim-migration/migration-jobs/decision': gap('P3', 'a per-record source or ignore decision in the migration review'),
+  'POST /api/extensions/ext/arcim-migration/migration-jobs/vat': gap('P3', 'confirms the moms of a migrated invoice the source left without it'),
+  'POST /api/extensions/ext/arcim-migration/migration-jobs/finish-with-review': gap('P3', 'finishes a migration and leaves its open records for review'),
+  'POST /api/extensions/ext/arcim-migration/migration-jobs/historical-findings/approve': gap('P3', 'approves historical receivables found in the source as payment-only records'),
 
   // tic (BankID identity)
   'POST /api/extensions/ext/tic/bankid/start': uiOnly('BankID flow'),
@@ -1260,4 +1279,4 @@ export const SESSION_ROUTE_PARITY: Record<string, ParityEntry> = {
  * 162 -> 161: taking a file off a draft before it is sent, through
  * DELETE /api/v1/companies/:companyId/invoices/:id/attachments/:documentId.
  */
-export const GAP_CEILING = 161
+export const GAP_CEILING = 167

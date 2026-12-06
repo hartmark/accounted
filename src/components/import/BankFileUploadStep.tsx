@@ -34,6 +34,7 @@ const FORMAT_NAMES: Record<string, string> = {
   skandia: 'Skandia',
   lunar: 'Lunar',
   northmill: 'Northmill',
+  avanza: 'Avanza',
   wise: 'Wise',
   mynt: 'Mynt',
   paypal: 'PayPal',
@@ -62,10 +63,12 @@ const EXPORT_PATH_KEYS: Partial<Record<BankFileFormatId, string>> = {
 }
 
 interface BankFileUploadStepProps {
-  onFileSelect: (file: File, formatOverride?: BankFileFormatId) => void
+  onFileSelect: (file: File, formatOverride?: BankFileFormatId, origin?: { fetched?: boolean }) => void
   isLoading: boolean
   error: string | null
   errorTitle?: string | null
+  /** A neutral note shown above the bank fetches (a fetch that brought nothing new). */
+  info?: string | null
   detectedFormat?: string | null
   detectedFormatName?: string | null
   /** The uploaded file was recognized as a Skatteverket skattekontoutdrag. */
@@ -77,6 +80,7 @@ export default function BankFileUploadStep({
   isLoading,
   error,
   errorTitle,
+  info,
   detectedFormat,
   detectedFormatName,
   skattekontoDetected,
@@ -89,14 +93,14 @@ export default function BankFileUploadStep({
   // .txt, .bgm, .dat or with no extension at all: the content decides what it is.
   // Excel (.xls/.xlsx): some banks give account history only as a workbook,
   // Länsförsäkringar's kontoutdrag one file per month (crm#1236).
-  const acceptedExtensions = '.csv,.txt,.xml,.bgm,.bgmax,.dat,.xls,.xlsx'
+  const acceptedExtensions = '.csv,.txt,.xml,.bgm,.bgmax,.dat,.xls,.xlsx,.pdf'
 
   // One rule for a dropped and a picked file: the picker's accept filter can
   // be switched to "all files", and a dropped file never had it.
   const handleFile = useCallback((file: File) => {
     const name = file.name.toLowerCase()
     const extension = name.includes('.') ? name.slice(name.lastIndexOf('.')) : ''
-    if (!['.csv', '.txt', '.xml', '.bgm', '.bgmax', '.dat', '.xls', '.xlsx', ''].includes(extension)) return
+    if (!['.csv', '.txt', '.xml', '.bgm', '.bgmax', '.dat', '.xls', '.xlsx', '.pdf', ''].includes(extension)) return
     setSelectedFile(file)
     onFileSelect(file, formatOverride)
   }, [onFileSelect, formatOverride])
@@ -113,6 +117,10 @@ export default function BankFileUploadStep({
 
   return (
     <div className="space-y-6">
+      {info && (
+        <p role="status" className="rounded-lg border bg-muted/40 p-4 text-sm">{info}</p>
+      )}
+      {/* Avanza and Northmill are synced per account (Synka on Transaktioner and Konton), not here. */}
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
@@ -145,6 +153,7 @@ export default function BankFileUploadStep({
                   <SelectItem value="skandia">Skandia</SelectItem>
                   <SelectItem value="lunar">Lunar</SelectItem>
                   <SelectItem value="northmill">Northmill</SelectItem>
+                  <SelectItem value="avanza">Avanza</SelectItem>
                   <SelectItem value="wise">Wise</SelectItem>
                   <SelectItem value="wise_statement">{t('bank_format_wise_statement')}</SelectItem>
                   <SelectItem value="mynt">Mynt</SelectItem>

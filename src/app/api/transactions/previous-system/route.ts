@@ -25,27 +25,35 @@ import { findPreviousSystemRows, markPreviousSystemRows } from '@/lib/transactio
 const MarkPreviousSystemRowsSchema = z.object({
   /** The cut-off the attention line named: the day the person confirmed. */
   cutoff: isoDateSchema,
+  /** Only this bank account's rows (the account the page is narrowed to). */
+  cash_account_id: z.uuid().optional(),
 })
 
-export const GET = withRouteContext('transaction.previous_system_rows', async (_request, { supabase, companyId }) => {
-  const found = await findPreviousSystemRows(supabase, companyId)
+export const GET = withRouteContext('transaction.previous_system_rows', async (request, { supabase, companyId }) => {
+  const account = new URL(request.url).searchParams.get('cash_account_id')
+  const cashAccountId = account && z.uuid().safeParse(account).success ? account : undefined
+  const found = await findPreviousSystemRows(supabase, companyId, { cashAccountId })
   return NextResponse.json({
     data: {
       cutoff: found.cutoff,
       count: found.ids.length,
       first_date: found.first_date,
       last_date: found.last_date,
+      accounts: found.accounts,
     },
   })
 })
 
 export const POST = withRouteContext(
   'transaction.previous_system_rows_mark',
-  async (request, { supabase, companyId, log, requestId }) => {
+  async (request, { supabase, companyId, user, log, requestId }) => {
     const validation = await validateBody(request, MarkPreviousSystemRowsSchema)
     if (!validation.success) return validation.response
 
-    const outcome = await markPreviousSystemRows(supabase, companyId, validation.data.cutoff)
+    const outcome = await markPreviousSystemRows(supabase, companyId, validation.data.cutoff, {
+      cashAccountId: validation.data.cash_account_id,
+      userId: user.id,
+    })
     if (!outcome.ok) {
       return errorResponseFromCode('CONFLICT', log, {
         requestId,
@@ -70,9 +78,11 @@ export const POST = withRouteContext(
     log.info('bank rows marked as booked in the previous system', {
       cutoff: outcome.cutoff,
       count: outcome.transaction_ids.length,
+      linked: outcome.linked,
+      suggested: outcome.suggested,
     })
     return NextResponse.json({
-      data: { cutoff: outcome.cutoff, transaction_ids: outcome.transaction_ids },
+      data: { cutoff: outcome.cutoff, transaction_ids: outcome.transaction_ids, linked: outcome.linked, suggested: outcome.suggested },
     })
   },
   { requireWrite: true },

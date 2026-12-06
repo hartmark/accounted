@@ -1,0 +1,27 @@
+[Unit]
+Description=Accounted dev Northmill statement browser
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/data/accounted-dev/accounted-dev
+ExecStart=/usr/bin/node services/northmill-browser/main.mjs
+EnvironmentFile=/data/podman-data/accounted-dev/northmill-browser.env
+Environment=NODE_ENV=production
+Environment=NODE_OPTIONS=--max-old-space-size=512
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+KillMode=control-group
+MemoryMax=2G
+TasksMax=512
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/data/podman-data/accounted-dev/dev
+UMask=0077
+
+[Install]
+WantedBy=default.target

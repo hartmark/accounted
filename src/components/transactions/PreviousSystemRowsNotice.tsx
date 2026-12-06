@@ -23,10 +23,14 @@ import { getErrorMessage, type ErrorLocale } from '@/lib/errors/get-error-messag
 
 interface PreviousSystemRowsSummary {
   companyId: string
+  /** The bank account the page is narrowed to, or null for all accounts. */
+  cashAccountId: string | null
   cutoff: string
   count: number
   first_date: string
   last_date: string
+  /** The bank accounts the rows belong to (named in the line when no account is chosen). */
+  accounts: Array<{ cash_account_id: string | null; count: number }>
 }
 
 interface PreviousSystemRowsNoticeOptions {
@@ -36,10 +40,18 @@ interface PreviousSystemRowsNoticeOptions {
    * a row that has left.
    */
   openRowCount: number
+  /** The bank account the page is narrowed to: the line counts and marks only its rows. */
+  cashAccountId?: string | null
+  /** Names of the company's bank accounts by id, for the line without a chosen account. */
+  accountNames?: Record<string, string>
+  /** Changes when rows move between bank accounts: the per-account count is read again. */
+  refreshKey?: number
   /** The rows just marked: the page folds them out of the list. */
   onMarked: (transactionIds: string[]) => void
   /** Opens Alla, Ignorerade, where each marked row can be restored. */
   onShowIgnored: () => void
+  /** Rows were linked to an imported verifikat or got a proposal instead: the page reads its rows again. */
+  onMatched?: () => void
 }
 
 /**
@@ -52,8 +64,9 @@ interface PreviousSystemRowsNoticeOptions {
  *
  * The action opens a small confirm dialog (design convention 10) that names
  * the last imported verifikat's date and the rows' dates; its confirm sets
- * the ignore flag on exactly the rows counted
- * (POST /api/transactions/previous-system). They leave the list, stay under
+ * the ignore flag on the rows counted (POST /api/transactions/previous-system),
+ * after the reconciliation sweep has linked or proposed the rows an imported
+ * verifikat fits, which are then not marked. They leave the list, stay under
  * Alla, Ignorerade, and are restored one by one the usual way.
  *
  * Returns null when there is nothing to say, so the page can give its single
@@ -64,6 +77,10 @@ export function usePreviousSystemRowsNotice({
   openRowCount,
   onMarked,
   onShowIgnored,
+  onMatched,
+  cashAccountId = null,
+  accountNames = {},
+  refreshKey = 0,
 }: PreviousSystemRowsNoticeOptions): React.ReactNode | null {
   const t = useTranslations('previous_system_rows')
   const tCommon = useTranslations('common')
@@ -91,16 +108,20 @@ export function usePreviousSystemRowsNotice({
       return
     }
     try {
-      const response = await fetch('/api/transactions/previous-system')
+      const query = cashAccountId ? `?cash_account_id=${encodeURIComponent(cashAccountId)}` : ''
+      const response = await fetch(`/api/transactions/previous-system${query}`)
       if (!response.ok) return
       const payload = (await response.json()) as {
-        data?: { cutoff: string | null; count: number; first_date: string | null; last_date: string | null }
+        data?: {
+          cutoff: string | null; count: number; first_date: string | null; last_date: string | null
+          accounts?: Array<{ cash_account_id: string | null; count: number }>
+        }
       }
       if (generation !== generationRef.current) return
       const data = payload.data
       const next =
         data?.cutoff && data.count > 0 && data.first_date && data.last_date
-          ? { companyId, cutoff: data.cutoff, count: data.count, first_date: data.first_date, last_date: data.last_date }
+          ? { companyId, cashAccountId, cutoff: data.cutoff, count: data.count, first_date: data.first_date, last_date: data.last_date, accounts: data.accounts ?? [] }
           : null
       setSummary(next)
       if (!next) {
@@ -113,11 +134,12 @@ export function usePreviousSystemRowsNotice({
       // Advisory: without an answer the line is not shown, and the rows stay
       // in the list as they were.
     }
-  }, [companyId, canWrite, openRowCount])
+  }, [companyId, canWrite, openRowCount, cashAccountId])
 
+  // refreshKey: a row moved between bank accounts leaves every dependency of load as it was.
   useEffect(() => {
     void load()
-  }, [load])
+  }, [load, refreshKey])
 
   const mark = useCallback(async () => {
     if (!summary || inFlight.current) return
@@ -128,9 +150,9 @@ export function usePreviousSystemRowsNotice({
       const response = await fetch('/api/transactions/previous-system', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cutoff: summary.cutoff }),
+        body: JSON.stringify({ cutoff: summary.cutoff, ...(summary.cashAccountId ? { cash_account_id: summary.cashAccountId } : {}) }),
       })
-      const body = (await response.json().catch(() => null)) as { data?: { transaction_ids?: string[] } } | null
+      const body = (await response.json().catch(() => null)) as { data?: { transaction_ids?: string[]; linked?: number; suggested?: number } } | null
       if (!response.ok) {
         setFailure(getErrorMessage(body, { locale, statusCode: response.status, fallback: t('failed') }))
         // The import moved under the line: read it again for the sentence.
@@ -138,9 +160,18 @@ export function usePreviousSystemRowsNotice({
         return
       }
       const ids = body?.data?.transaction_ids ?? []
+      const linked = body?.data?.linked ?? 0
+      const suggested = body?.data?.suggested ?? 0
       setConfirming(false)
       setSummary(null)
+      // Rows an imported verifikat fitted were linked or proposed instead of marked: say so, and
+      // read the list again (their status changed, not only the marked rows').
+      const matched = linked + suggested > 0
+        ? [linked > 0 ? t('matched_linked', { count: linked }) : null, suggested > 0 ? t('matched_suggested', { count: suggested }) : null].filter(Boolean).join(' ')
+        : null
+      if (matched) onMatched?.()
       if (ids.length === 0) {
+        if (matched) toast({ title: t('matched_title'), description: matched })
         // Every row left the selection before the write (booked, linked):
         // the list changed under the line, so it is read again.
         void load()
@@ -150,6 +181,7 @@ export function usePreviousSystemRowsNotice({
       onMarked(ids)
       toast({
         title: t('done_title', { count: ids.length }),
+        ...(matched ? { description: matched } : {}),
         action: (
           <ToastAction altText={t('show_ignored_alt')} onClick={onShowIgnored}>
             {t('show_ignored')}
@@ -162,9 +194,16 @@ export function usePreviousSystemRowsNotice({
       inFlight.current = false
       setMarking(false)
     }
-  }, [summary, locale, t, load, onMarked, onShowIgnored, toast])
+  }, [summary, locale, t, load, onMarked, onMatched, onShowIgnored, toast])
 
-  if (!summary || summary.companyId !== companyId) return null
+  if (!summary || summary.companyId !== companyId || summary.cashAccountId !== cashAccountId) return null
+
+  // Without a chosen account the line says which account(s) the rows are on.
+  const where = summary.cashAccountId
+    ? null
+    : summary.accounts
+        .map((a) => (a.cash_account_id ? accountNames[a.cash_account_id] ?? t('unknown_account') : t('unassigned_account')))
+        .join(', ')
 
   // "före 1 oktober": the day after the imported books end, with the year
   // only when it is not this year.
@@ -188,7 +227,9 @@ export function usePreviousSystemRowsNotice({
           },
         }}
       >
-        {t('line', { count: summary.count, date: dateLabel })}
+        {where
+          ? t('line_on_accounts', { count: summary.count, date: dateLabel, accounts: where })
+          : t('line', { count: summary.count, date: dateLabel })}
       </AttnLine>
       <Dialog
         open={confirming}
