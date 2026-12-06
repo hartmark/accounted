@@ -64,3 +64,8 @@ export const SE_BAS_ACCOUNT_ROLES: Readonly<Record<AccountRole, string>> = Objec
   /** 1686 Fordringar för kontokort och kuponger. */
   payment_provider_balance: '1686',
 })
+
+/** Bokio historical receipt review: the Swedish short-term receivable and cash groups. */
+export function historicalReceiptLeg(account:string):'receivable'|'bank'|null {
+  return account.startsWith('15') ? 'receivable' : account.startsWith('19') ? 'bank' : null
+}
