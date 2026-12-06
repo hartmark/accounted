@@ -15,10 +15,15 @@ import {
 import { useCanWrite } from '@/lib/hooks/use-can-write'
 import { useBankSync } from '@/components/transactions/BankSyncNowButton'
 import { useAgeFormatter } from '@/components/transactions/BankSyncStatusChip'
+import type { FetchBank } from '@/lib/cash-accounts/labels'
+
+const FETCH_BANK_NAMES: Record<FetchBank, string> = { avanza: 'Avanza', northmill: 'Northmill' }
 
 interface TransactionStatusBarProps {
   children?: ReactNode
   onOpenCreateDialog: () => void
+  /** BankID fetches for the chosen account(s): Avanza, Northmill. */
+  fetchBanks?: FetchBank[]
 }
 
 /**
@@ -30,6 +35,7 @@ interface TransactionStatusBarProps {
 export default function TransactionStatusBar({
   onOpenCreateDialog,
   children,
+  fetchBanks = [],
 }: TransactionStatusBarProps) {
   const { canWrite } = useCanWrite()
   const t = useTranslations('transactions')
@@ -72,6 +78,21 @@ export default function TransactionStatusBar({
                 </span>
               </DropdownMenuItem>
             )}
+            {fetchBanks.map((bank) => (
+              <DropdownMenuItem
+                key={bank}
+                disabled={!canWrite}
+                // The import step starts the BankID login for this bank on arrival.
+                onSelect={() => router.push(`/import?mode=bank&fetch=${bank}`)}
+                className="h-auto items-start py-1.5"
+              >
+                <ArrowPathIcon className="mt-0.5 h-4 w-4 shrink-0" />
+                <span className="flex flex-col">
+                  <span>{t('fetch_from_bank', { bank: FETCH_BANK_NAMES[bank] })}</span>
+                  <span className="text-xs text-muted-foreground">{t('fetch_from_bank_desc')}</span>
+                </span>
+              </DropdownMenuItem>
+            ))}
             <DropdownMenuItem
               // Straight to the bank-file step: the row's own description says
               // "CSV- eller SIE-fil från banken", so the chooser in between is
