@@ -73,10 +73,10 @@ describe('long account names wrap instead of pushing the amounts out', () => {
   const src = fs.readFileSync(path.resolve(__dirname, '../VoucherLinesTable.tsx'), 'utf8')
   const bodyCells = [...src.matchAll(/<td(?: translate="no")? className=\{cn\(VTD_CLASS,([^}]*)\)\}>/g)].map((m) => m[1])
 
-  it('the Konto column has neither a fixed width nor nowrap', () => {
+  it('the description column keeps long account names wrappable', () => {
     expect(src).not.toMatch(/w-\[180px\]/)
-    expect(bodyCells[0]).toBeDefined()
-    expect(bodyCells[0]).not.toContain('whitespace-nowrap')
+    expect(bodyCells[1]).toBeDefined()
+    expect(bodyCells[1]).not.toContain('whitespace-nowrap')
   })
 
   it('the Debet and Kredit cells stay on one line', () => {

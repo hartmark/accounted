@@ -228,7 +228,8 @@
     "v3_menu_hide": "Hide the menu",
     "v3_menu_show": "Show the menu",
     "v3_favorites_full": "You can have at most {max} favourites",
-    "v3_favorites_save_failed": "Could not save the favourite"
+    "v3_favorites_save_failed": "Could not save the favourite",
+    "reports_overview": "All reports"
   },
   "discord_invite": {
     "title": "Join our Discord",
@@ -17049,7 +17050,9 @@
     "closing_balance": "Closing: {amount} SEK",
     "load_more": "Show more ({shown, number} of {total, number})",
     "loading_lines": "Loading lines…",
-    "lines_failed": "Could not load the lines"
+    "lines_failed": "Could not load the lines",
+    "show_inactive_accounts": "Show inactive accounts",
+    "hide_inactive_accounts": "Hide inactive accounts"
   },
   "journal_register": {
     "load_more": "Show more ({shown, number} of {total, number})",
