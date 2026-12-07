@@ -12,6 +12,7 @@ vi.mock('next/navigation', () => ({ useRouter: () => ({ push: vi.fn(), back: vi.
 vi.mock('next-intl', () => ({ useLocale: () => 'en', useTranslations: () => Object.assign((key: string) => key, { rich: (key: string) => key }) }))
 vi.mock('@/contexts/CompanyContext', () => ({ useCompanyOptional: () => ({ company: { id: 'company' } }) }))
 vi.mock('@/lib/hooks/use-can-write', () => ({ useCanWrite: () => ({ canWrite: false }) }))
+vi.mock('@/components/bookkeeping/JournalEntryStatusBadge', () => ({ default: () => null, useSourceTypeLabel: () => (sourceType: string) => sourceType }))
 vi.mock('@/components/settings/useSettings', () => ({ useCompanySettings: () => ({ settings: {} }) }))
 vi.mock('@/lib/reference-data/hooks', async (importOriginal) => ({ ...(await importOriginal<typeof import('@/lib/reference-data/hooks')>()), useDimensions: () => ({ dimensions: [] }) }))
 vi.mock('@/lib/attribution/use-attribution', () => ({ useAttribution: () => ({ format: () => '' }) }))
