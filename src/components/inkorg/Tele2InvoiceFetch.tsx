@@ -36,7 +36,12 @@ interface Filing {
  * invoices from Tele2; nothing is booked). Each filed invoice links to its Inkorg item, where it is
  * registered for payment. Hidden when the worker is off.
  */
-export default function Tele2InvoiceFetch({ disabled = false, onFiled }: { disabled?: boolean; onFiled: () => void }) {
+export default function Tele2InvoiceFetch({ disabled = false, onFiled, onOpenItem }: {
+  disabled?: boolean
+  onFiled: () => void
+  /** Open a filed invoice's Inkorg item in place; without it the link goes to the Inkorg page. */
+  onOpenItem?: (inboxItemId: string) => void
+}) {
   const t = useTranslations('import')
   const [sessionId, setSessionId] = useState<string | null>(null)
   const [review, setReview] = useState<ReviewRow[] | null>(null)
@@ -118,7 +123,9 @@ export default function Tele2InvoiceFetch({ disabled = false, onFiled }: { disab
       <ul className="space-y-0.5">
         {results.map(r => <li key={r.key} className="tabular-nums">
           {label(r)} · {t(`tele2_outcome_${r.outcome}`)}
-          {r.inboxItemId && <>{' · '}<Link className="underline" href={`${INKORG_HREF}?${new URLSearchParams({ [INKORG_FOCUS_QUERY]: r.inboxItemId })}`}>{t('tele2_register')}</Link></>}
+          {r.inboxItemId && <>{' · '}{onOpenItem
+            ? <button type="button" className="underline" onClick={() => onOpenItem(r.inboxItemId!)}>{t('tele2_register')}</button>
+            : <Link className="underline" href={`${INKORG_HREF}?${new URLSearchParams({ [INKORG_FOCUS_QUERY]: r.inboxItemId })}`}>{t('tele2_register')}</Link>}</>}
         </li>)}
       </ul>
     </div>}
