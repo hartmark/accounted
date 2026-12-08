@@ -35,10 +35,13 @@ export async function bankBrowserRequest(companyId: string, userId: string, path
           'Content-Type': response.headers['content-type'] || 'application/json',
           'Cache-Control': 'no-store, private', 'X-Content-Type-Options': 'nosniff',
           ...(path.endsWith('/file') && response.statusCode === 200 ? { 'Content-Disposition': 'attachment; filename="northmill.csv"' } : {}),
+          // The balance the bank showed at export (Avanza): the app stores it, the browser ignores it.
+          ...(path.endsWith('/file') && typeof response.headers['x-bank-balance'] === 'string' ? { 'X-Bank-Balance': response.headers['x-bank-balance'] } : {}),
+          ...(path.endsWith('/file') && typeof response.headers['x-bank-account'] === 'string' ? { 'X-Bank-Account': response.headers['x-bank-account'] } : {}),
         },
       })))
     })
-    // A manual export with Avanza's full history (several period requests) can take most of a minute.
+    // An automatic export (open list, download, full history) can take most of a minute.
     const timeout = setTimeout(() => { request.destroy(); unavailable() }, 90_000)
     request.on('close', () => clearTimeout(timeout))
     request.on('error', unavailable)

@@ -14,7 +14,7 @@ function addDays(iso: string, days: number): string {
  * Give one open bank row the verifikat the matcher proposes for it, as a suggestion to review
  * (never a link). For a row coming back from Ignorerade: it was out of every sweep while ignored,
  * so nothing proposed what the books already hold (a transfer whose other bank row holds the
- * verifikat). The run is the sweep's own (transfers included), on the row's bank
+ * verifikat, crm 2026-12-05). The run is the sweep's own (transfers included), on the row's bank
  * account and its dates ± the match window, read only; the write takes a row still open and
  * without a proposal. Returns the verifikat proposed, or null. Best effort: never throws.
  */

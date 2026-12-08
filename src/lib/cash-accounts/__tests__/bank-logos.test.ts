@@ -19,6 +19,7 @@ describe('bankLogoUrl', () => {
       ['Danske Bank', 'danske'],
       ['Klarna', 'klarna'],
       ['Northmill', 'northmill'],
+      ['Avanza Bank', 'avanza'],
       ['PayPal', 'paypal'],
     ]
     for (const [name, slug] of cases) {
@@ -38,7 +39,7 @@ describe('bankLogoUrl', () => {
 
   it('every mapped icon file exists in public/logos/banks', () => {
     const files = new Set(readdirSync(join(process.cwd(), 'public', 'logos', 'banks')))
-    const slugs = ['handelsbanken', 'swedbank', 'seb', 'nordea', 'lunar', 'svea', 'lansforsakringar', 'revolut', 'wise', 'danske', 'klarna', 'northmill', 'paypal', 'stripe']
+    const slugs = ['handelsbanken', 'swedbank', 'seb', 'nordea', 'lunar', 'svea', 'lansforsakringar', 'revolut', 'wise', 'danske', 'klarna', 'northmill', 'avanza', 'paypal', 'stripe']
     for (const slug of slugs) {
       expect(files.has(`${slug}.png`), slug).toBe(true)
     }

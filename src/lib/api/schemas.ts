@@ -4073,6 +4073,8 @@ export const CreateCashAccountSchema = z.object({
   payee: InvoicePaymentAccountSchema.extend({
     account_number: z.string().regex(/^\d{4,12}$/, 'Kontonummer måste vara 4-12 siffror').nullable().optional().or(z.literal('')),
   }).optional(),
+  /** The bank's reference for an account without an account number (an OCR, digits). */
+  external_reference: z.string().regex(/^\d{4,25}$/, 'Referensen ska vara 4-25 siffror').optional(),
 }).strict()
 
 const CARD_LEDGER_MESSAGE = `Ett företagskort bokförs på ${CARD_LEDGER_RANGE_TEXT}`
@@ -4170,6 +4172,7 @@ export function splitCreateCashAccountRequest(
       ...(request.ledger_account !== undefined ? { ledger_account: request.ledger_account } : {}),
       ...(request.invoice_payee !== undefined ? { invoice_payee: request.invoice_payee } : {}),
       ...(request.payee !== undefined ? { payee: request.payee } : {}),
+      ...(request.external_reference !== undefined ? { external_reference: request.external_reference } : {}),
     },
   }
 }

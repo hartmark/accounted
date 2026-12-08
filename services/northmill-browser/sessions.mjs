@@ -39,7 +39,10 @@ export class Sessions {
   }
   public(row) {
     return { id: row.id, bank: row.bank, expiresAt: new Date(row.expiresAt).toISOString(), state: row.state,
-      ...(row.error ? { error: row.error } : {}) }
+      ...(row.error ? { error: row.error } : {}),
+      // Adding an account: the accounts to pick from, then the exported statement's own account.
+      ...(row.state === 'choose' && row.choices ? { choices: row.choices } : {}),
+      ...(row.statementAccount ? { statementAccount: row.statementAccount } : {}) }
   }
   async use(id, owner, fn, { wait = 0 } = {}) {
     let row = this.get(id, owner)

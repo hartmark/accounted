@@ -154,7 +154,7 @@ export const avanzaFormat: BankFileFormat = {
 
     // The statement's own account when the file holds one: a numeric Konto,
     // or the depå number the fetch worker tags onto a name-only account
-    // ("Bolaget Depå (3100456)"). Digits inside a plain name are not a number.
+    // ("Bolaget Depå (4544920)"). Digits inside a plain name are not a number.
     const only = accounts.size === 1 ? [...accounts][0] : undefined
     const tagged = only ? /\((\d{4,12})\)\s*$/.exec(only)?.[1] : undefined
     const accountNumber = tagged ?? (only && /^[\d\s-]+$/.test(only) ? only.replace(/\D/g, '') : null)
