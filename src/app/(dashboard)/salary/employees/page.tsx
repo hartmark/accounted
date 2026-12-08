@@ -201,7 +201,7 @@ export default function EmployeesPage() {
           }}
           onCreated={() => {
             closeNewEmployee()
-            void refreshEmployees()
+            // The dialog's invalidateReferenceData('ref:employees') already re-reads this roster.
             router.refresh()
           }}
         />
