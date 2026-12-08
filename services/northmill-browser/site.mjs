@@ -2,8 +2,8 @@ import { Refusal, MAX_DOWNLOAD } from './policy.mjs'
 
 /**
  * What every bank/site connector shares: a locked-down browser on the site's own origin, the
- * BankID same-device hand-off, bounded downloads, screenshots and closing. A connector (one module
- * per bank or site) adds only its login steps, its read-only navigation and its export.
+ * BankID same-device hand-off, bounded downloads, screenshots and closing. A connector (northmill,
+ * avanza, hallon, ...) adds only its login steps, its read-only navigation and its export.
  */
 
 /**
@@ -27,7 +27,7 @@ export async function openSite(chromium, { name, allowedUrl, startUrl, locale = 
     const page = await context.newPage()
     page.setDefaultTimeout(8000)
     page.on('dialog', dialog => { void dialog.dismiss() })
-    // Popups are closed, unless the site delivers files through them.
+    // Popups are closed, unless the site delivers files through them (Hallon's receipts).
     if (closePopups) context.on('page', popup => { if (popup !== page) void popup.close() })
     current = 'start'
     await page.goto(startUrl, { waitUntil: 'domcontentloaded', timeout: 25_000 })
@@ -124,7 +124,6 @@ export const optionChecks = {
     return value
   },
   accountNumber(value) {
-    // Four digits and up: an Avanza kapitalförsäkring has five.
     if (typeof value !== 'string' || !/^\d{4,12}$/.test(value)) throw new Refusal('ACCOUNT_NUMBER_REQUIRED')
     return value
   },

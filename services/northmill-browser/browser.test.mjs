@@ -137,6 +137,76 @@ test('real Chromium: a company list that shows up while the worker waits is open
   } finally { await browser.close() }
 })
 
+test('a Northmill statement must be the chosen account when one is chosen', async () => {
+  const { statementIsAccount } = await import('./northmill.mjs')
+  const file = Buffer.from('﻿Kontonummer,9751-6100345\nSaldo,"6345,55",SEK\n')
+  assert.equal(statementIsAccount(file, '6100345'), true)
+  assert.equal(statementIsAccount(file, '7000001'), false)
+  assert.equal(statementIsAccount(file, null), true)
+  assert.equal(statementIsAccount(Buffer.from('Saldo,1,SEK\n'), '6100345'), false)
+})
+
+test('account cards and the statement account are read from labels and the Kontonummer line', async () => {
+  const { accountCards, statementAccount } = await import('./northmill.mjs')
+  const actions = new Map([
+    ['a', { label: 'Företagskonto 9751-6100345 6 345,55 kr' }],
+    ['b', { label: 'Sparkonto 3,10 % 10 000,00 kr' }],
+    ['c', { label: 'Kontoutdrag' }], ['d', { label: 'Konton' }], ['e', { label: 'Transaktioner' }],
+    ['f', { label: 'Företagskonto 9751-6100345 6 345,55 kr' }],
+  ])
+  assert.deepEqual(accountCards(actions).map(c => [c.id, c.type, c.number ?? null]), [['a', 'Företagskonto', '6100345'], ['b', 'Sparkonto', null]])
+  assert.deepEqual(statementAccount(Buffer.from('﻿Kontonummer,9751-6100345\nSaldo,1,SEK\n')), { clearing: '9751', number: '6100345' })
+  assert.equal(statementAccount(Buffer.from('Saldo,1,SEK\n')), null)
+})
+
+test('the card for the chosen account: whole numbers only, never a savings card for another account', async () => {
+  const { accountCards, chooseAccountCard } = await import('./northmill.mjs')
+  const ids = (labels, options) => chooseAccountCard(accountCards(new Map(labels.map((label, i) => [String(i), { label }]))), options)?.id ?? null
+  // The savings card first, its rate and balance digits (2, 100000) holding the chosen number.
+  const savingsFirst = ['Sparkonto företag 2 % 1 000,00 kr', 'Företagskonto 9751-6100345 6 345,55 kr']
+  assert.equal(ids(savingsFirst, { accountNumber: '2100000' }), '1')
+  assert.equal(ids(savingsFirst, { accountNumber: '6100345' }), '1')
+  assert.equal(ids(savingsFirst, { accountNumber: '97516100345' }), '1')
+  assert.equal(ids(savingsFirst, {}), '1')
+  assert.equal(ids(savingsFirst, { accountType: 'savings' }), '0')
+  // A business card under another name and no number shown: still not the savings card.
+  assert.equal(ids(['Sparkonto 3,10 % 10 000,00 kr', 'Transaktionskonto 6 345,55 kr'], { accountNumber: '6100345' }), '1')
+  // Only a savings card: nothing to open for another account; no savings card for a savings account.
+  assert.equal(ids(['Sparkonto 3,10 % 10 000,00 kr'], { accountNumber: '6100345' }), null)
+  assert.equal(ids(['Företagskonto 9751-6100345 6 345,55 kr'], { accountType: 'savings' }), null)
+})
+
+test('the statement balance is read from the Saldo line', async () => {
+  const { statementBalance } = await import('./northmill.mjs')
+  assert.equal(statementBalance(Buffer.from('﻿Kontonummer,9751-6100345\nSaldo,"6345,55",SEK\n')), 6345.55)
+  assert.equal(statementBalance(Buffer.from('Saldo,"-1 234,50",SEK\n')), -1234.5)
+  assert.equal(statementBalance(Buffer.from('Kontonummer,1\n')), null)
+})
+
+test('a savings account is read from its page texts into a Northmill-shaped statement', async () => {
+  const { swedishAmount, savingsDetails, savingsStatement, statementBalance, statementAccount } = await import('./northmill.mjs')
+  assert.equal(swedishAmount('0,00 kr'), 0)
+  assert.equal(swedishAmount('6 345,55 kr'), 6345.55)
+  assert.equal(swedishAmount('−1 234,50 kr'), -1234.5)
+  const info = savingsDetails('Rörligt sparkonto\nKontoinformation\nSaldo\n0,00 kr\nRänta\n2,00%\nKontoinnehavare\nX AB (556000-1234)\nBankgiro nummer\n463-9399\nOCR\n40000000000017\n')
+  assert.deepEqual(info, { bankgiro: '463-9399', ocr: '40000000000017' })
+  const file = savingsStatement({ ...info, balance: 0, organizationNumber: '5560001234', rows: [] })
+  assert.equal(statementBalance(file), 0)
+  assert.equal(statementAccount(file).number, '40000000000017')
+})
+
+test('savings rows are read from the page items with dates and signs', async () => {
+  const { swedishDate, savingsRowsFrom } = await import('./northmill.mjs')
+  assert.equal(swedishDate('03 dec. 2026'), '2026-12-03')
+  assert.equal(swedishDate('1 maj 2027'), '2027-05-01')
+  const rows = savingsRowsFrom([
+    { description: 'uttag', date: '10 dec. 2026', amount: '300,00 kr', balance: '700,00 kr' },
+    { description: 'sparande', date: '03 dec. 2026', amount: '1 000,00 kr', balance: '1 000,00 kr' },
+  ])
+  assert.deepEqual(rows.map(r => [r.date, r.amount, r.balance]), [['2026-12-10', -300, 700], ['2026-12-03', 1000, 1000]])
+  assert.deepEqual(savingsRowsFrom([{ description: 'x', date: '??', amount: '1 kr', balance: '1 kr' }]), [])
+})
+
 test('real Chromium: clicks only the control that passed the checks, never what took its place', async () => {
   const browser = await chromium.launch()
   try {
