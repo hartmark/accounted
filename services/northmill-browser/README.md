@@ -115,5 +115,16 @@ HALLON_ARCHIVE_DIR=/path/to/bookkeeping   # files <år>/<MM - månad>/Utlägg - 
 HALLON_DEBUG_DIR=/private/debug/dir        # dev only: page screenshots, masked outlines, non-receipt PDFs
 ```
 
-Both paths must be listed in the unit's `ReadWritePaths=` (the unit runs with
+## Tele2 invoices
+
+The `tele2` adapter logs in to Mitt Tele2 (privatkund, BankID) and returns the invoice PDFs under
+Fakturor as a JSON bundle. The app files each one in the Inkorg as a supplier invoice from Tele2,
+where it is matched to the invoice already registered (or registered anew); nothing is booked by
+the fetch. Optional worker environment:
+
+```
+TELE2_DEBUG_DIR=/private/debug/dir         # dev only: page screenshots, masked outlines, unread PDFs
+```
+
+The paths must be listed in the unit's `ReadWritePaths=` (the unit runs with
 `ProtectHome=read-only` and `ProtectSystem=strict`); otherwise writes fail with EROFS.

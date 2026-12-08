@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
 import { SpinnerIcon } from '@/components/icons'
+import { PORTAL_NAMES, type PortalId } from '@/lib/bank-browser/portals'
 import { FETCH_BANKS, isFetchBank, type FetchBank } from '@/lib/cash-accounts/fetch-banks'
 
 interface Session {
@@ -34,7 +35,7 @@ export default function BankFetch({ onFile, onReady, disabled, bank = 'northmill
   /** Instead of handing over a CSV file: the caller takes the ready session (Hallon registers receipts). */
   onReady?: (sessionId: string, choice?: { label: string; type: string; name?: string }) => Promise<void>
   disabled: boolean
-  bank?: FetchBank | 'hallon'
+  bank?: FetchBank | PortalId
   /** Adding an account (Northmill): list the accounts after login and export the one picked. */
   discover?: boolean
   /** Synka one known account: fetch that one, no picker. */
@@ -57,7 +58,7 @@ export default function BankFetch({ onFile, onReady, disabled, bank = 'northmill
   const ROOT = `/api/import/${bank}`
   // The bank's own wording when it has one, else the generic text.
   const k = (key: string) => (t.has(`${bank}_${key}`) ? `${bank}_${key}` : `bank_fetch_${key}`)
-  const bankName = isFetchBank(bank) ? FETCH_BANKS[bank].name : 'Hallon'
+  const bankName = isFetchBank(bank) ? FETCH_BANKS[bank].name : PORTAL_NAMES[bank]
   const tx = (key: string) => t(key, { bank: bankName })
   const expiredKey = k('expired'), failedKey = k('failed')
   const [enabled, setEnabled] = useState(false)
@@ -182,7 +183,7 @@ export default function BankFetch({ onFile, onReady, disabled, bank = 'northmill
   // eslint-disable-next-line react-hooks/exhaustive-deps -- once per ready session
   }, [readyId])
 
-  // Hallon with every receipt fetched before: said in the card, the session closed, no review offered.
+  // A portal (Hallon, Tele2) with every document fetched before: said in the card, the session closed, no review offered.
   const sessionError = session?.error
   useEffect(() => {
     if (sessionError !== 'NO_NEW_RECEIPTS') return

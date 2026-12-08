@@ -1,8 +1,11 @@
 import { createHash } from 'node:crypto'
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { Refusal, MAX_DOWNLOAD } from './policy.mjs'
-import { openSite, readDownload, SitePage, optionChecks } from './site.mjs'
+import { Refusal } from './policy.mjs'
+import { openSite, optionChecks } from './site.mjs'
+import { PortalPage, amount, pdfText } from './portal.mjs'
+
+export { isPdf } from './portal.mjs'
 
 /**
  * Hallon (Hi3G) Mina sidor: BankID login, then the receipts (kvitton with their specification
@@ -12,11 +15,6 @@ import { openSite, readDownload, SitePage, optionChecks } from './site.mjs'
  */
 export const HALLON_PAYMENTS_URL = 'https://www.hallon.se/mina-sidor/betalningar'
 const QR_SELECTOR = 'img[alt*="QR" i]'
-// Controls that open a receipt, an invoice or its specification. Paying or changing never matches.
-const RECEIPT_LABEL = /kvitto|specifikation|faktura|ladda ner|pdf/i
-// Read-only list controls: more rows, another period, the payments tab itself.
-const MORE_LABEL = /^(?:Visa (?:fler|mer|alla|äldre)(?: [a-zåäö ]+)?|Ladda fler|Tidigare betalningar|Betalningar|Kvitton|Fakturor)$/i
-const WRITE_WORDS = /betala|swish|kort|avsluta|ändra|byt|uppgradera|köp|beställ|lägg till|ta bort|spärra|logga ut|säg upp/i
 const MAX_RECEIPTS = 60
 const MONTHS = ['januari', 'februari', 'mars', 'april', 'maj', 'juni', 'juli', 'augusti', 'september', 'oktober', 'november', 'december']
 
@@ -26,12 +24,6 @@ export function allowedHallonUrl(raw) {
     return url.protocol === 'https:' && !url.username && !url.password &&
       (url.hostname === 'hallon.se' || url.hostname === 'www.hallon.se') && (!url.port || url.port === '443')
   } catch { return false }
-}
-
-const amount = raw => {
-  if (raw === undefined) return null
-  const value = Number(String(raw).replace(/\s/g, '').replace(',', '.'))
-  return Number.isFinite(value) ? Math.round(value * 100) / 100 : null
 }
 
 /**
@@ -69,16 +61,6 @@ export function parseHallonSpecification(text) {
   if (!number || !date || total === null) return null
   return { number, date, total }
 }
-
-let unpdf
-async function pdfText(buffer) {
-  unpdf ??= await import('unpdf')
-  const pdf = await unpdf.getDocumentProxy(new Uint8Array(buffer))
-  const { text } = await unpdf.extractText(pdf, { mergePages: true })
-  return text
-}
-
-export const isPdf = buffer => buffer.length > 4 && buffer.subarray(0, 5).toString('latin1') === '%PDF-'
 
 /** `<root>/<år>/<MM - månad>`, the bookkeeping folder layout. */
 export function monthFolder(root, date) {
@@ -182,74 +164,31 @@ export function rowReceiptNumber(label) {
 
 /** Rows still to open: on or after fromDate (when the row's date is known) and not already registered. */
 export function rowsToOpen(rows, { fromDate = null, known = new Set() } = {}) {
-  return rows.filter(r => (!fromDate || !r.date || r.date >= fromDate) && !(r.receiptNumber && known.has(r.receiptNumber)))
+  return rows.filter(r => (!fromDate || !r.date || r.date >= fromDate) && !(r.documentNumber && known.has(r.documentNumber)))
 }
 
-export class HallonPage extends SitePage {
+/** Hallon's portal settings for the shared PortalPage. */
+export const HALLON_PORTAL = Object.freeze({
+  name: 'Hallon',
+  allowedUrl: allowedHallonUrl,
+  homePath: /^\/mina-sidor/i,
+  qrSelector: QR_SELECTOR,
+  // Controls that open a receipt, an invoice or its specification. Paying or changing never matches.
+  documentLabel: /kvitto|specifikation|faktura|ladda ner|pdf/i,
+  // Read-only list controls: more rows, another period, the payments tab itself.
+  moreLabel: /^(?:Visa (?:fler|mer|alla|äldre)(?: [a-zåäö ]+)?|Ladda fler|Tidigare betalningar|Betalningar|Kvitton|Fakturor)$/i,
+  skipLabel: /abonnemang \(pdf\)|villkor|smartklocka/i,
+  contentPattern: /(\d+[,.]\d{2}\s*kr|kvitto|betalning)/i,
+  rowNumber: rowReceiptNumber,
+})
+
+export class HallonPage extends PortalPage {
   constructor(browser, page, { fromDate, knownNumbers = [], archiveDir, debugDir = process.env.HALLON_DEBUG_DIR } = {}) {
-    super(browser, page, allowedHallonUrl)
-    this.archiveDir = archiveDir; this.debugDir = debugDir || null
+    super(browser, page, { ...HALLON_PORTAL, debugDir })
+    this.archiveDir = archiveDir
     this.known = new Set(knownNumbers)
     this.fromDate = /^\d{4}-\d{2}-\d{2}$/.test(fromDate || '') ? fromDate : null
-    this.pdfs = new Map()
-    this.requests = new Map()
-    this.fieldNames = new Set()
-    this.watch()
   }
-  /**
-   * For the whole session: every PDF Hallon sends to this browser (download, popup, fetch) is kept,
-   * so a receipt the person opens through the read-only navigation counts as well. Request paths
-   * and field names of Hallon's data responses are noted for diagnosis (never values).
-   */
-  watch() {
-    const context = this.page.context()
-    const keep = buffer => {
-      if (!isPdf(buffer) || buffer.length > MAX_DOWNLOAD) return
-      this.pdfs.set(createHash('sha256').update(buffer).digest('hex'), buffer)
-    }
-    this.keep = keep
-    context.on('response', async response => {
-      try {
-        const url = response.url()
-        if (!allowedHallonUrl(url)) return
-        const type = response.headers()['content-type'] || ''
-        const path = new URL(url).pathname
-        if (!/\.(?:js|css|woff2?|png|svg|jpe?g|webp|ico)$/i.test(path) && !/^\/_next\/static/.test(path)) {
-          const key = `${response.request().method()} ${path.replace(/\d{4,}/g, '<n>').replace(/[0-9a-f-]{32,36}/gi, '<id>')} ${type.split(';')[0]}`
-          this.requests.set(key, (this.requests.get(key) || 0) + 1)
-        }
-        if (/pdf|octet-stream/i.test(type) && response.ok()) { keep(await response.body()); return }
-        if (/json|x-component/i.test(type) && response.ok()) {
-          const text = (await response.body()).toString('utf8').slice(0, 2_000_000)
-          for (const m of text.matchAll(/"([A-Za-z_]*(?:receipt|kvitto|invoice|faktura|pdf|document|payment|betalning|download)[A-Za-z_]*)"\s*:/gi)) this.fieldNames.add(m[1])
-        }
-      } catch { /* Bodies of redirects and aborted requests are not available. */ }
-    })
-    const onDownload = async download => {
-      try {
-        const body = await readDownload(download, { quiet: true })
-        if (body) keep(body)
-      } catch { /* A failed download is simply not counted. */ }
-    }
-    this.page.on('download', onDownload)
-    context.on('page', popup => {
-      if (popup === this.page) return
-      popup.on('download', onDownload)
-      // A receipt opened in a new tab: its PDF response is caught above; then the tab closes.
-      setTimeout(() => { void popup.close().catch(() => {}) }, 8000)
-    })
-  }
-  loggedIn() {
-    const url = new URL(this.page.url())
-    return allowedHallonUrl(url.href) && /^\/mina-sidor/i.test(url.pathname)
-  }
-  async status() {
-    if (!allowedHallonUrl(this.page.url())) throw new Refusal('BANK_ORIGIN_CHANGED', 502)
-    const qr = await this.page.locator(QR_SELECTOR).first().isVisible().catch(() => false)
-    const loggedIn = !qr && this.loggedIn()
-    return { state: loggedIn ? 'accounts' : 'login', actions: loggedIn ? await this.discover() : [], canExport: loggedIn }
-  }
-  qr() { return this.page.locator(QR_SELECTOR).first() }
   /** The QR view hides the same-device choice: cancel it (back to the login choices) first. */
   async revealSameDeviceChoice() {
     const choice = this.sameDeviceChoice()
@@ -259,146 +198,23 @@ export class HallonPage extends SitePage {
   }
   // Clicking it also leaves the QR view, so a later screen() shows the waiting page.
   sameDeviceChoice() { return this.page.getByRole('button', { name: /BankID på denna enhet/ }).first() }
-  async action(input) {
-    if (input?.type === 'navigate' && typeof input.id === 'string' && Object.keys(input).length === 2) {
-      if ((await this.status()).state !== 'accounts') throw new Refusal('BANK_LAYOUT_CHANGED', 409)
-      const action = this.actions.get(input.id)
-      if (!action) throw new Refusal('BANK_LAYOUT_CHANGED', 409)
-      await action.locator.click({ timeout: 5000 })
-      await this.page.waitForLoadState('domcontentloaded').catch(() => {})
-      await this.page.waitForTimeout(1500)
-      return null
-    }
-    if (input?.type !== 'export' || Object.keys(input).length !== 1) throw new Refusal('INVALID_ACTION')
-    if ((await this.status()).state !== 'accounts') throw new Refusal('BANK_LAYOUT_CHANGED', 409)
-    return this.fetchReceipts({ stay: true })
-  }
-  async autoExport() {
-    if ((await this.status()).state !== 'accounts') return null
-    return this.fetchReceipts({ stay: false })
-  }
-
-  /**
-   * Visible controls inside the page's main content (header, navigation and footer excluded,
-   * except Mina sidor's own menu): receipt controls, "show more" controls, clickable payment rows
-   * and read-only Mina sidor links for manual navigation.
-   */
-  async controls() {
-    const candidates = this.page.locator('a,button,[role="button"],[role="link"],[role="tab"],[role="row"],li[tabindex],div[tabindex]')
-    const rows = await candidates.evaluateAll(els => {
-      const dateHeadings = [...document.querySelectorAll('main *, [role="main"] *')].filter(e => e.children.length === 0 && /^\s*\d{4}-\d{2}-\d{2}\s*$/.test(e.textContent || ''))
-      return els.slice(0, 800).map((el, index) => {
-      const rect = el.getBoundingClientRect()
-      const style = getComputedStyle(el)
-      const visible = rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none'
-      const label = ((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + (el.getAttribute('title') || '')).trim().replace(/\s+/g, ' ')
-      const chrome = Boolean(el.closest('footer,[role="contentinfo"],#onetrust-consent-sdk,#onetrust-banner-sdk'))
-      const inMain = Boolean(el.closest('main,[role="main"]'))
-      // The payment history groups rows under a date heading ("2026-12-01"): the last one before the row.
-      let date = null
-      for (const heading of dateHeadings) {
-        if (heading.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) date = heading.textContent.trim()
-        else break
-      }
-      return { index, visible: visible && !el.disabled, label, href: el.getAttribute('href'), download: el.hasAttribute('download'), chrome, inMain, tag: el.tagName, date }
-      })
-    })
-    const receipt = [], more = [], row = [], nav = []
-    for (const c of rows) {
-      if (!c.visible || !c.label || c.chrome || WRITE_WORDS.test(c.label)) continue
-      const href = c.href ? (() => { try { return new URL(c.href, this.page.url()) } catch { return null } })() : null
-      if (href && !allowedHallonUrl(href.href)) continue
-      const minaSidor = href && /^\/mina-sidor/i.test(href.pathname)
-      const item = { ...c, locator: candidates.nth(c.index) }
-      if (c.inMain && MORE_LABEL.test(c.label)) more.push(item)
-      else if (c.inMain && (RECEIPT_LABEL.test(c.label) || c.download || (href && /\.pdf$/i.test(href.pathname))) && !/abonnemang \(pdf\)|villkor|smartklocka/i.test(c.label)) receipt.push(item)
-      else if (c.inMain && /\d/.test(c.label) && /kr\b/i.test(c.label) && c.label.length < 160) row.push({ ...item, receiptNumber: rowReceiptNumber(c.label) })
-      if (minaSidor && c.label.length < 60) nav.push(item)
-    }
-    return { receipt, more, row, nav }
-  }
-  async discover() {
-    this.actions.clear()
-    const { receipt, row, nav, more } = await this.controls()
-    const out = []
-    const add = (control, label) => {
-      const id = createHash('sha256').update(`${control.index}:${control.href}:${control.label}`).digest('hex').slice(0, 24)
-      if (this.actions.has(id)) return
-      this.actions.set(id, { locator: control.locator, label })
-      out.push({ id, label: label.slice(0, 80) })
-    }
-    for (const c of nav.slice(0, 12)) add(c, c.label)
-    for (const c of [...more, ...receipt, ...row].slice(0, 24)) add(c, c.label)
-    return out
-  }
-
-  /** Dev diagnosis (HALLON_DEBUG_DIR): full-page screenshot and the main content's outline, digits masked. */
-  async debugSnapshot(tag) {
-    if (!this.debugDir) return
-    try {
-      await mkdir(this.debugDir, { recursive: true, mode: 0o700 })
-      const stamp = new Date().toISOString().replace(/[:.]/g, '-')
-      await this.page.screenshot({ path: join(this.debugDir, `${stamp}-${tag}.png`), fullPage: true, animations: 'disabled', timeout: 10_000 })
-      const outline = await this.page.evaluate(() => {
-        const root = document.querySelector('main,[role="main"]') || document.body
-        return [...root.querySelectorAll('*')].filter(e => e.children.length === 0 || ['A', 'BUTTON'].includes(e.tagName)).slice(0, 1500).map(e => ({
-          tag: e.tagName, role: e.getAttribute('role'), aria: e.getAttribute('aria-label'), href: e.getAttribute('href'),
-          cls: String(e.className?.baseVal ?? e.className ?? '').slice(0, 50), text: (e.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 80),
-        })).filter(x => x.text || x.href || x.aria)
-      })
-      await writeFile(join(this.debugDir, `${stamp}-${tag}.json`), JSON.stringify({ url: new URL(this.page.url()).pathname, requests: [...this.requests], fieldNames: [...this.fieldNames], outline }, null, 1), { mode: 0o600 })
-    } catch (error) { console.warn('Hallon debug snapshot failed', { name: error?.name, code: error?.code }) }
-  }
-
-  async waitForContent() {
-    await this.page.waitForLoadState('networkidle', { timeout: 15_000 }).catch(() => {})
-    // Mina sidor renders its lists after hydration: wait for amounts or receipt words in the main content.
-    await this.page.waitForFunction(() => {
-      const main = document.querySelector('main,[role="main"]')
-      return main && /(\d+[,.]\d{2}\s*kr|kvitto|betalning)/i.test(main.innerText || '')
-    }, null, { timeout: 20_000 }).catch(() => {})
-    await this.page.waitForTimeout(1000)
-  }
-
-  async tryControl(control) {
-    const page = this.page
-    const href = control.href ? new URL(control.href, page.url()).href : null
-    if (href && allowedHallonUrl(href) && (control.download || /\.pdf$|pdf|kvitto|receipt|invoice|faktura/i.test(new URL(href).pathname))) {
-      const response = await page.request.get(href, { timeout: 15_000 }).catch(() => null)
-      if (response?.ok()) this.keep(await response.body())
-      return
-    }
-    const before = this.pdfs.size
-    const at = page.url()
-    await control.locator.click({ timeout: 5000 }).catch(() => {})
-    for (let waited = 0; waited < 5000 && this.pdfs.size === before; waited += 250) await page.waitForTimeout(250)
-    return at
-  }
 
   /**
    * Collect the receipts. Automatic run: open Betalningar, expand it, try receipt controls and then
    * each payment row (looking for a receipt control inside what it opens). Manual run (stay): the
    * person has navigated; try the current page's receipt controls and use every PDF seen so far.
    */
-  async fetchReceipts({ stay = false } = {}) {
+  async collect({ stay = false } = {}) {
     const page = this.page
     if (!stay && !/\/mina-sidor\/betalningar/i.test(new URL(page.url()).pathname)) {
       await page.goto(HALLON_PAYMENTS_URL, { waitUntil: 'domcontentloaded', timeout: 25_000 })
     }
     await this.waitForContent()
-    for (let i = 0; i < 5; i++) {
-      const { more } = await this.controls()
-      const next = more.find(c => /visa|ladda|tidigare/i.test(c.label))
-      if (!next) break
-      await next.locator.click().catch(() => {})
-      await this.waitForContent()
-    }
+    await this.expandList()
     await this.debugSnapshot('payments')
     const first = await this.controls()
-    console.log('Hallon payments page', { path: new URL(page.url()).pathname.replace(/\d{4,}/g, '<n>'), receiptControls: first.receipt.length, rows: first.row.length,
-      labels: [...new Set([...first.receipt, ...first.row].map(c => c.label.replace(/\d/g, '9').slice(0, 40)))].slice(0, 12),
-      requests: [...this.requests.keys()].slice(0, 40), fieldNames: [...this.fieldNames].slice(0, 30) })
-    for (const control of first.receipt.slice(0, MAX_RECEIPTS)) await this.tryControl(control)
+    this.logList('payments page', first)
+    for (const control of first.documents.slice(0, MAX_RECEIPTS)) await this.tryControl(control)
     if (!stay) {
       // Payment rows: open only new ones (newer than the last run, number not registered), each
       // straight by its own link, and press the detail page's PDF buttons.
@@ -426,7 +242,7 @@ export class HallonPage extends SitePage {
         await page.getByRole('button', { name: /specifikation/i }).first().waitFor({ state: 'visible', timeout: 15_000 }).catch(() => {})
         if (i === 0) await this.debugSnapshot('row')
         const before = this.pdfs.size
-        const controls = (await this.controls()).receipt.slice(0, 4)
+        const controls = (await this.controls()).documents.slice(0, 4)
         for (const control of controls) await this.tryControl(control)
         // Both PDFs of the payment, or give up after a few seconds.
         for (let waited = 0; waited < 4000 && this.pdfs.size < before + controls.length; waited += 250) await page.waitForTimeout(250)
@@ -444,7 +260,7 @@ export class HallonPage extends SitePage {
       if (!parsed) {
         unreadable++
         // Dev diagnosis: keep PDFs that are not receipts (e.g. a separate specification) to inspect them.
-        if (this.debugDir) await writeFile(join(this.debugDir, `other-${createHash('sha256').update(pdf).digest('hex').slice(0, 12)}.pdf`), pdf, { mode: 0o600 }).catch(() => {})
+        await this.debugPdf(pdf)
         continue
       }
       if (this.fromDate && parsed.date < this.fromDate) continue
