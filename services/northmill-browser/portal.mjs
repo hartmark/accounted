@@ -78,7 +78,10 @@ export class PortalPage extends SitePage {
         }
         if (/pdf|octet-stream/i.test(type) && response.ok()) { keep(await response.body()); return }
         if (/json|x-component/i.test(type) && response.ok()) {
-          const text = (await response.body()).toString('utf8').slice(0, 2_000_000)
+          const full = (await response.body()).toString('utf8')
+          // A PDF handed over inside JSON as base64 ("JVBERi0" is "%PDF-").
+          for (const m of full.matchAll(/"(JVBERi0[A-Za-z0-9+/=\\]{200,})"/g)) keep(Buffer.from(m[1].replace(/\\\//g, '/'), 'base64'))
+          const text = full.slice(0, 2_000_000)
           for (const m of text.matchAll(/"([A-Za-z_]*(?:receipt|kvitto|invoice|faktura|pdf|document|payment|betalning|download)[A-Za-z_]*)"\s*:/gi)) this.fieldNames.add(m[1])
         }
       } catch { /* Bodies of redirects and aborted requests are not available. */ }
@@ -93,6 +96,17 @@ export class PortalPage extends SitePage {
     context.on('page', popup => {
       if (popup === this.page) return
       popup.on('download', onDownload)
+      // A PDF opened as a blob: tab (built in the page from an API response): read it there.
+      void popup.waitForLoadState('domcontentloaded', { timeout: 6000 }).then(async () => {
+        if (!popup.url().startsWith('blob:')) return
+        const base64 = await popup.evaluate(async url => {
+          const bytes = new Uint8Array(await (await fetch(url)).arrayBuffer())
+          let out = ''
+          for (let i = 0; i < bytes.length; i += 0x8000) out += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+          return btoa(out)
+        }, popup.url())
+        keep(Buffer.from(base64, 'base64'))
+      }).catch(() => { /* Not a readable blob tab. */ })
       // A document opened in a new tab: its PDF response is caught above; then the tab closes.
       setTimeout(() => { void popup.close().catch(() => {}) }, 8000)
     })
@@ -248,7 +262,7 @@ export class PortalPage extends SitePage {
   }
 
   /** Open a document control: a same-site PDF link is fetched directly, anything else is clicked and its PDF awaited. */
-  async tryControl(control) {
+  async tryControl(control, { wait = 5000 } = {}) {
     const page = this.page
     const href = control.href ? new URL(control.href, page.url()).href : null
     if (href && this.portal.allowedUrl(href) && (control.download || /\.pdf$|pdf|kvitto|receipt|invoice|faktura/i.test(new URL(href).pathname))) {
@@ -259,7 +273,7 @@ export class PortalPage extends SitePage {
     const before = this.pdfs.size
     const at = page.url()
     await control.locator.click({ timeout: 5000 }).catch(() => {})
-    for (let waited = 0; waited < 5000 && this.pdfs.size === before; waited += 250) await page.waitForTimeout(250)
+    for (let waited = 0; waited < wait && this.pdfs.size === before; waited += 250) await page.waitForTimeout(250)
     return at
   }
 

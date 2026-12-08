@@ -145,3 +145,54 @@ test('BankID on this device: from the QR view back to the first view, whose "Öp
     assert.equal(await tele2.sameDevice(), `bankid:///?autostarttoken=${token}&redirect=null`)
   } finally { await browser.close() }
 })
+
+test('Betalningar as Mitt Tele2 shows it: only the unpaid rows are opened and only "Ladda ner fakturan" is pressed', async () => {
+  const { chromium } = await import('playwright')
+  const browser = await chromium.launch({ headless: true })
+  try {
+    const page = await browser.newPage()
+    const pdfs = {
+      a: await invoicePdf(invoiceText({ number: '9100000011', total: '100,00', vat: '20,00' })),
+      b: await invoicePdf(invoiceText({ number: '9100000012', total: '120,00', vat: '24,00' })),
+      paid: await invoicePdf(invoiceText({ number: '9100000013' })),
+    }
+    const opened = []
+    const row = (id, status, due, amount) => `<div class="row"><div tabindex="0" onclick="toggle('${id}')">${status} ${due} Email-Faktura Skickad 3 december ${amount} kr
+        ${status === 'Obetald' ? `<button onclick="event.stopPropagation(); location.href='/mitt-tele2/fakturor/betala'">Till betalning</button>` : ''}</div>
+      <div id="${id}" hidden>OCR/Fakturanr 9100000000 <button onclick="fetch('/api/pdf/${id}')">Ladda ner fakturan</button>
+        <a href="/support/betalning/hur-fungerar-autogiro">Kom igång med autogiro</a><a href="/mitt-tele2/e-faktura">Välj e-faktura</a></div></div>`
+    await page.route('https://www.tele2.se/**', route => {
+      const path = new URL(route.request().url()).pathname
+      opened.push(path)
+      const pdf = /^\/api\/pdf\/(\w+)$/.exec(path)?.[1]
+      if (pdf) return route.fulfill({ contentType: 'application/pdf', body: pdfs[pdf] })
+      return route.fulfill({ contentType: 'text/html; charset=utf-8', body: `<html><body><main><h1>Betalningar</h1>
+        <h2>Obetalda fakturor</h2>${row('a', 'Obetald', 'Förfaller 28 december', '100')}${row('b', 'Obetald', 'Förfaller 28 januari', '120')}
+        <h2>Betalda fakturor</h2>${row('paid', 'Betald', 'Förfallodag 28 november', '99')}
+      </main><script>function toggle(id){const e=document.getElementById(id);e.hidden=!e.hidden}</script></body></html>` })
+    })
+    await page.goto('https://www.tele2.se/mitt-tele2/fakturor')
+    const tele2 = new Tele2Page({ close: async () => {} }, page, {})
+    const bundle = JSON.parse((await tele2.collect()).toString('utf8'))
+    assert.deepEqual(bundle.invoices.map(i => i.key).sort(), ['9100000011', '9100000012'])
+    assert.ok(!opened.includes('/api/pdf/paid'), 'a paid invoice is not fetched')
+    assert.ok(!opened.some(p => /betala$|e-faktura|autogiro/.test(p)), 'payment, e-faktura and autogiro are never opened')
+  } finally { await browser.close() }
+})
+
+test('a PDF handed over as base64 inside a JSON response is kept', async () => {
+  const { chromium } = await import('playwright')
+  const browser = await chromium.launch({ headless: true })
+  try {
+    const page = await browser.newPage()
+    const pdf = await invoicePdf(invoiceText({ number: '9100000021' }))
+    await page.route('https://www.tele2.se/**', route => {
+      if (new URL(route.request().url()).pathname === '/api/trpc/downloadInvoice') return route.fulfill({ contentType: 'application/json', body: JSON.stringify({ result: { data: { pdf: pdf.toString('base64') } } }) })
+      return route.fulfill({ contentType: 'text/html; charset=utf-8', body: `<html><body><main><h1>Faktura</h1><button onclick="fetch('/api/trpc/downloadInvoice')">Ladda ner fakturan</button></main></body></html>` })
+    })
+    await page.goto('https://www.tele2.se/mitt-tele2/fakturor')
+    const tele2 = new Tele2Page({ close: async () => {} }, page, {})
+    const bundle = JSON.parse((await tele2.collect({ stay: true })).toString('utf8'))
+    assert.deepEqual(bundle.invoices.map(i => i.key), ['9100000021'])
+  } finally { await browser.close() }
+})
