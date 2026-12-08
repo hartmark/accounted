@@ -12,6 +12,8 @@ import { PortalPage, amount, pdfText } from './portal.mjs'
 export const TELE2_INVOICES_URL = 'https://www.tele2.se/mitt-tele2/fakturor'
 const QR_SELECTOR = 'img[alt*="QR" i]'
 const MAX_INVOICES = 24
+// An unpaid (or overdue) row: "Obetald Förfaller 28 december Email-Faktura … 100 kr Till betalning".
+const UNPAID_ROW = /^\s*(?:obetald|förfallen|påminnelse|inkasso)\b/i
 const SITE_HOSTS = new Set(['tele2.se', 'www.tele2.se', 'api-web.tele2.se', 'identity.tele2.com'])
 
 /** Tele2's own https origins: the site, its API (where the PDFs may come from) and its login service. */
@@ -76,11 +78,11 @@ export const TELE2_PORTAL = Object.freeze({
   homePath: /^\/mitt-tele2/i,
   qrSelector: QR_SELECTOR,
   // Controls that open an invoice or its PDF. Paying never matches (WRITE_WORDS).
-  documentLabel: /faktura|ladda ner|hämta|pdf|specifikation/i,
+  documentLabel: /ladda ner|hämta faktura|visa faktura|pdf|specifikation/i,
   // Read-only list controls: more rows, older invoices, the list's own tab.
   moreLabel: /^(?:Visa (?:fler|mer|alla|äldre)(?: [a-zåäö ]+)?|Ladda fler|Tidigare fakturor|Äldre fakturor|Fakturor|Betalningar)$/i,
   // Help and terms, not the person's invoices.
-  skipLabel: /fakturahjälp|förstå|villkor|prislista|avtal|guide|frågor/i,
+  skipLabel: /fakturahjälp|förstå|villkor|prislista|avtal|guide|frågor|e-faktura|autogiro|till betalning/i,
   contentPattern: /(\d+[,.]\d{2}\s*kr|\d+\s*kr\b|faktura|betalning)/i,
   rowNumber: rowInvoiceNumber,
   // Mitt Tele2's login (choice of BankID, QR, "open the BankID app" wait) lives under /mitt-tele2 too.
@@ -125,6 +127,10 @@ export class Tele2Page extends PortalPage {
     await this.openBankId().waitFor({ state: 'visible', timeout: 5000 })
   }
   sameDeviceChoice() { return this.openBankId() }
+  /** The opened rows' "Ladda ner fakturan" controls, in list order. */
+  downloadButtons() {
+    return this.page.locator('main').locator('a,button,[role="button"],[role="link"]').filter({ hasText: /^\s*Ladda ner fakturan?\s*$/i }).filter({ visible: true })
+  }
 
   /**
    * Collect the invoices. Automatic run: open Fakturor, expand it, try its invoice controls, and
@@ -141,20 +147,32 @@ export class Tele2Page extends PortalPage {
     await this.debugSnapshot('invoices')
     const list = await this.controls()
     this.logList('invoices page', list)
-    for (const control of list.documents.slice(0, MAX_INVOICES)) await this.tryControl(control)
-    if (!stay && list.documents.length === 0) {
-      const open = list.row.filter(r => !(r.documentNumber && this.known.has(r.documentNumber)) && (!this.fromDate || !r.date || r.date >= this.fromDate))
-      if (list.row.length > 0 && open.length === 0) throw new Refusal('NO_NEW_RECEIPTS', 409)
-      const listUrl = page.url()
-      for (const [i, row] of open.slice(0, MAX_INVOICES).entries()) {
-        if (page.url() !== listUrl) { await page.goto(listUrl, { waitUntil: 'domcontentloaded', timeout: 25_000 }); await this.waitForContent() }
-        const again = (await this.controls()).row.find(r => r.label === row.label)
-        if (!again) continue
-        await again.locator.click({ timeout: 5000 }).catch(() => {})
-        await this.waitForContent()
-        if (i === 0) await this.debugSnapshot('invoice')
-        for (const control of (await this.controls()).documents.slice(0, 3)) await this.tryControl(control)
+    // Manual run, or a page without rows: the page's own document controls.
+    if (stay || list.row.length === 0) for (const control of list.documents.slice(0, MAX_INVOICES)) await this.tryControl(control)
+    else {
+      // Fetched to be paid: the unpaid rows only. Each opened row offers "Ladda ner fakturan";
+      // nothing else in it (autogiro, e-faktura, Till betalning) is clicked.
+      const unpaid = list.row.filter(r => UNPAID_ROW.test(r.label) && !(r.documentNumber && this.known.has(r.documentNumber)))
+      console.log('Tele2 rows', { total: list.row.length, unpaid: unpaid.length })
+      if (list.row.length > 0 && unpaid.length === 0) throw new Refusal('NO_NEW_RECEIPTS', 409)
+      for (const row of unpaid.slice(0, MAX_INVOICES)) {
+        const before = await this.downloadButtons().count()
+        // Left edge: the row's status text, away from its "Till betalning" button. A row that
+        // closed instead (it was open already) is opened again.
+        await row.locator.click({ position: { x: 12, y: 12 }, timeout: 5000 }).catch(() => {})
+        await this.downloadButtons().nth(before).waitFor({ state: 'visible', timeout: 6000 }).catch(() => {})
+        if (await this.downloadButtons().count() < before) {
+          await row.locator.click({ position: { x: 12, y: 12 }, timeout: 5000 }).catch(() => {})
+          await this.downloadButtons().nth(before - 1).waitFor({ state: 'visible', timeout: 6000 }).catch(() => {})
+        }
       }
+      await this.debugSnapshot('invoice')
+      const buttons = await this.downloadButtons().count()
+      console.log('Tele2 download buttons', { buttons })
+      for (let i = 0; i < Math.min(buttons, MAX_INVOICES); i++) {
+        await this.tryControl({ locator: this.downloadButtons().nth(i), href: null }, { wait: 12_000 })
+      }
+      console.log('Tele2 downloads', { pdfs: this.pdfs.size })
     }
     const invoices = []
     let others = 0
