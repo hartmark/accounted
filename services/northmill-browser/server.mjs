@@ -68,7 +68,7 @@ export function createServer(sessions, token) {
             } catch (error) {
               // Refusals (no company rows, layout change) leave the manual buttons in place.
               console.warn('Automatic export failed', { code: error?.code || error?.name })
-              if (error?.code === 'COMPANY_MISMATCH') active.autoError = error.code
+              if (['COMPANY_MISMATCH', 'NO_RECEIPTS', 'NO_NEW_RECEIPTS'].includes(error?.code)) active.autoError = error.code
             }
             active.state = 'accounts'
           }).catch(() => { /* Session closed or expired meanwhile. */ })
