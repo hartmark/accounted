@@ -5,6 +5,9 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { inboxServices } from '@/lib/digital-mailboxes/receive'
 import { recordDocumentArrival } from '@/lib/intake/arrivals'
 import type { Logger } from '@/lib/logger'
+import { emptyResult } from '@/lib/documents/inbox-extraction/extract-invoice-fields'
+import { matchSupplierId } from '@/lib/suppliers/match-supplier'
+import type { InvoiceExtractionResult } from '@/types'
 import { isoDateSchema as isoDate } from '@/lib/invariants/zod'
 
 /**
@@ -31,6 +34,10 @@ export const Tele2BundleSchema = z.object({
     total: money.nullable(),
     vat: money.nullable(),
     ocr: z.string().regex(/^\d{5,25}$/).nullable(),
+    // Read from the PDF since the worker learned them; an older worker leaves them out.
+    orgNumber: z.string().regex(/^\d{6}-\d{4}$/).nullable().default(null),
+    plusgiro: z.string().regex(/^\d{1,7}-\d$/).nullable().default(null),
+    bankgiro: z.string().regex(/^\d{3,4}-\d{4}$/).nullable().default(null),
     fileName: z.string().min(1).max(200),
     sha256: z.string().regex(/^[0-9a-f]{64}$/),
     pdf: z.string().min(1),
@@ -40,6 +47,67 @@ export type Tele2Bundle = z.infer<typeof Tele2BundleSchema>
 export type Tele2Invoice = Tele2Bundle['invoices'][number]
 
 export const tele2SourceRef = (key: string) => `${REF_PREFIX}${key}`
+
+/** The name a Tele2 invoice is issued under, for the reading and the supplier match. */
+export const TELE2_LEGAL_NAME = 'Tele2 Sverige AB'
+
+/**
+ * The Inkorg's reading of a Tele2 invoice, from what the worker read in its PDF (the numbers are
+ * Tele2's own print, not a model's guess): the registration form opens with supplier, invoice
+ * number, dates, OCR, amounts and giro filled in.
+ */
+export function tele2Extraction(invoice: Tele2Invoice): InvoiceExtractionResult {
+  const reading = emptyResult()
+  const subtotal = invoice.total !== null && invoice.vat !== null ? Math.round((invoice.total - invoice.vat) * 100) / 100 : null
+  return {
+    ...reading,
+    documentKind: 'supplier_invoice',
+    legibility: 'good',
+    supplier: { ...reading.supplier, name: TELE2_LEGAL_NAME, orgNumber: invoice.orgNumber, plusgiro: invoice.plusgiro, bankgiro: invoice.bankgiro },
+    invoice: { ...reading.invoice, invoiceNumber: invoice.number, invoiceDate: invoice.date, dueDate: invoice.dueDate, paymentReference: invoice.ocr },
+    totals: { ...reading.totals, subtotal, vatAmount: invoice.vat, total: invoice.total },
+    vatBreakdown: subtotal !== null && invoice.vat !== null && invoice.vat > 0 ? [{ rate: 25, base: subtotal, amount: invoice.vat }] : [],
+    confidence: invoice.number && invoice.total !== null ? 1 : 0.5,
+  }
+}
+
+/** The company's Tele2 supplier: by org number or exact name, else the one supplier whose name starts with Tele2. */
+async function tele2SupplierId(supabase: SupabaseClient, companyId: string, invoice: Tele2Invoice): Promise<string | null> {
+  const exact = await matchSupplierId(supabase, companyId, { orgNumber: invoice.orgNumber, name: TELE2_LEGAL_NAME })
+  if (exact) return exact
+  const { data } = await supabase.from('suppliers').select('id').eq('company_id', companyId).ilike('name', 'tele2%').limit(2)
+  return data?.length === 1 ? (data[0] as { id: string }).id : null
+}
+
+/** The Inkorg item an earlier fetch filed this invoice as (its delivery's external_ref), if it is still there. */
+async function filedTele2Item(supabase: SupabaseClient, companyId: string, key: string): Promise<string | null> {
+  const { data, error } = await supabase.from('invoice_inbox_items').select('id')
+    .eq('company_id', companyId).eq('channel_context->>intake_source', TELE2_PORTAL_SOURCE).eq('channel_context->>external_ref', key)
+    .order('created_at', { ascending: false }).limit(1)
+  if (error) throw new Error(`Tele2 inbox item lookup failed: ${error.message}`)
+  return (data as { id: string }[] | null)?.[0]?.id ?? null
+}
+
+/**
+ * Put the Tele2 reading on a filed item that has none: one filed without a model (no AI in this
+ * installation, or extraction skipped). An item a model is reading (status processing) or has read
+ * is left alone.
+ */
+async function prefillTele2Reading(supabase: SupabaseClient, companyId: string, inboxItemId: string, invoice: Tele2Invoice): Promise<boolean> {
+  const { data: item, error } = await supabase.from('invoice_inbox_items')
+    .select('id, status, extraction_skipped, extracted_data, matched_supplier_id')
+    .eq('id', inboxItemId).eq('company_id', companyId).maybeSingle()
+  if (error) throw new Error(`Tele2 inbox item lookup failed: ${error.message}`)
+  const row = item as { status: string; extraction_skipped: boolean | null; extracted_data: InvoiceExtractionResult | null; matched_supplier_id: string | null } | null
+  if (!row || row.status === 'processing') return false
+  if (!row.extraction_skipped && row.extracted_data?.invoice?.invoiceNumber) return false
+  const matchedSupplierId = row.matched_supplier_id ?? await tele2SupplierId(supabase, companyId, invoice)
+  const { error: updateError } = await supabase.from('invoice_inbox_items')
+    .update({ extracted_data: tele2Extraction(invoice), extraction_skipped: false, matched_supplier_id: matchedSupplierId })
+    .eq('id', inboxItemId).eq('company_id', companyId)
+  if (updateError) throw new Error(`Tele2 reading update failed: ${updateError.message}`)
+  return true
+}
 
 /** Keys of the Tele2 invoices this company's Inkorg already received. */
 export async function filedTele2Keys(supabase: SupabaseClient, companyId: string): Promise<Set<string>> {
@@ -100,7 +168,18 @@ export async function fileTele2Invoices(
   for (const invoice of [...bundle.invoices].sort(byDate)) {
     if (chosen && !chosen.has(invoice.key)) continue
     const base = { key: invoice.key, number: invoice.number, date: invoice.date, total: invoice.total, fileName: invoice.fileName }
-    if (filed.has(invoice.key)) { results.push({ ...base, outcome: 'already' }); continue }
+    if (filed.has(invoice.key)) {
+      // Filed before: its item gets the reading if it still has none, and Registrera opens it.
+      let inboxItemId: string | undefined
+      try {
+        inboxItemId = await filedTele2Item(supabase, companyId, invoice.key) ?? undefined
+        if (inboxItemId) await prefillTele2Reading(supabase, companyId, inboxItemId, invoice)
+      } catch (prefill) {
+        log.warn('tele2 invoice reading not filled in', { key: invoice.key, error: (prefill as Error).message })
+      }
+      results.push({ ...base, outcome: 'already', ...(inboxItemId ? { inboxItemId } : {}) })
+      continue
+    }
     try {
       const pdf = Buffer.from(invoice.pdf, 'base64')
       if (pdf.subarray(0, 5).toString('latin1') !== '%PDF-') throw new Error('not a PDF')
@@ -126,6 +205,10 @@ export async function fileTele2Invoices(
         subject,
         sourceMeta: { portal: 'tele2', invoice_number: invoice.number, invoice_date: invoice.date, due_date: invoice.dueDate, total: invoice.total, ocr: invoice.ocr },
       })
+      // The reading is a convenience: the filed PDF stands without it.
+      try { await prefillTele2Reading(supabase, companyId, delivered.inbox_item_id, invoice) } catch (prefill) {
+        log.warn('tele2 invoice reading not filled in', { key: invoice.key, error: (prefill as Error).message })
+      }
       filed.add(invoice.key)
       results.push({ ...base, outcome: delivered.deduplicated ? 'already' : 'filed', inboxItemId: delivered.inbox_item_id })
     } catch (failure) {

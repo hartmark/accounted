@@ -16145,7 +16145,7 @@
     "tele2_no_receipts": "Inga fakturor hittades på sidan. Gå till fakturorna med knapparna nedan (eller öppna en faktura) och tryck sedan på Hämta fakturor.",
     "tele2_no_new_receipts": "Inga obetalda fakturor hos Tele2 just nu.",
     "tele2_review_title": "Fakturor från Tele2",
-    "tele2_review_description": "Välj vilka fakturor som ska hämtas. De läggs i Inkorgen, där du registrerar dem för betalning.",
+    "tele2_review_description": "Välj vilka fakturor som ska hämtas. De läggs i Inkorgen med fakturanummer, förfallodag, OCR och belopp ifyllda, så att du kan registrera dem för betalning. En faktura som redan finns kan väljas igen för att öppna den.",
     "tele2_review_none": "Inga fakturor hämtades.",
     "tele2_review_no_date": "Datum saknas",
     "tele2_review_no_number": "Nummer saknas",
