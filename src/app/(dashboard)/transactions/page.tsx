@@ -38,6 +38,7 @@ import { cashAccountFetchBank, cashAccountKontoLabel, cashAccountLogoUrl, type F
 import { BankFetchSyncDialog, FileSyncDialog } from '@/components/banking/BankFetchSync'
 import { compareBooked } from '@/components/common/BookedBalanceMark'
 import { listedOrCachedBalance, type ListedBalance } from '@/lib/cash-accounts/listed-balance'
+import { onBankSyncUpdated } from '@/lib/transactions/bank-sync-signal'
 import type { RowProposal } from '@/components/transactions/TransactionInboxCard'
 import { underlagForReview, type CarriedUnderlag, type ReviewUnderlag } from '@/components/transactions/review-underlag'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -958,8 +959,10 @@ export default function TransactionsPage() {
   // The balances Konton shows: the bank's own figure, or for an account without a bank connection
   // the saldo of its newest imported row, and the skattekonto's from Skatteverket.
   const { data: listedBalances } = useSWR(LISTED_BALANCES_KEY, fetchListedBalances)
-  // Realtime refreshes only the listed balances, so once an account's entry is here its balance
-  // is the one shown and compared with its booked balance.
+  // A sync can change only the bank's balance, without new rows for realtime to see.
+  useEffect(() => onBankSyncUpdated(refreshListedBalances), [])
+  // Once an account's entry is here its balance is the one shown and compared with its booked
+  // balance: both come from one read, while the cash-account cache can lag behind.
   const balanceOf = useCallback(
     (account: { id: string; balance?: number | null }) => listedOrCachedBalance(listedBalances?.get(`bank:${account.id}`), account.balance),
     [listedBalances],
