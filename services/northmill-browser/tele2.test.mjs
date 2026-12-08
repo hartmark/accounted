@@ -4,7 +4,7 @@ import { allowedTele2Url, parseTele2Invoice, rowInvoiceNumber, invoiceBundle, Te
 
 // Neutral fixture: made-up numbers and amounts, no real customer.
 const invoiceText = ({ number = '9100000001', date = '2026-11-05', due = '2026-11-28', total = '1 249,00', vat = '249,80' } = {}) =>
-  `Tele2 Sverige AB\nFaktura\nFakturanummer ${number}\nFakturadatum ${date}\nFörfallodatum ${due}\nOCR-nummer 91000000014\nKundnummer 5000001\nSumma exkl. moms 999,20\nVarav moms 25 % ${vat}\nAtt betala ${total} kr`
+  `Tele2 Fixture AB\nOrg.nr 559900-0001\nPlusgiro 1234567-8\nFaktura\nFakturanummer ${number}\nFakturadatum ${date}\nFörfallodatum ${due}\nOCR-nummer 91000000014\nKundnummer 5000001\nSumma exkl. moms 999,20\nVarav moms 25 % ${vat}\nAtt betala ${total} kr`
 
 async function invoicePdf(text) {
   const { PDFDocument, StandardFonts } = await import('pdf-lib')
@@ -25,14 +25,18 @@ test('only Tele2 https origins are allowed', () => {
   assert.equal(allowedTele2Url('https://www.tele2.se:8443/'), false)
 })
 
-test('an invoice yields number, dates, amount to pay, VAT and OCR', () => {
+test('an invoice yields number, dates, amount to pay, VAT, OCR and the payee', () => {
   assert.deepEqual(parseTele2Invoice(invoiceText()), {
     number: '9100000001', date: '2026-11-05', dueDate: '2026-11-28', total: 1249, vat: 249.8, ocr: '91000000014',
+    orgNumber: '559900-0001', plusgiro: '1234567-8', bankgiro: null,
   })
+  const other = parseTele2Invoice('Tele2\nFaktura\nOrganisationsnummer: 5599000002\nBankgiro 123-4567')
+  assert.equal(other.orgNumber, '559900-0002')
+  assert.equal(other.bankgiro, '123-4567')
 })
 
 test('what cannot be read stays null, and other documents are refused', () => {
-  assert.deepEqual(parseTele2Invoice('Tele2\nFaktura\nnågot annat'), { number: null, date: null, dueDate: null, total: null, vat: null, ocr: null })
+  assert.deepEqual(parseTele2Invoice('Tele2\nFaktura\nnågot annat'), { number: null, date: null, dueDate: null, total: null, vat: null, ocr: null, orgNumber: null, plusgiro: null, bankgiro: null })
   assert.equal(parseTele2Invoice('Hallon kvitto Totalt 9,00 kr'), null)
   assert.equal(parseTele2Invoice('Tele2 prislista mobilabonnemang'), null)
   // A VAT figure at or above the total is a misread, not the VAT.

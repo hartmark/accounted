@@ -99,7 +99,7 @@ export default function Tele2InvoiceFetch({ disabled = false, onFiled, onOpenIte
         <div className="text-sm text-muted-foreground">{t('tele2_review_description')}</div>
         <ul className="space-y-1.5 text-sm">
           {review.map(r => <li key={r.key} className="flex items-start gap-2">
-            <Checkbox checked={chosen.has(r.key)} disabled={r.filed || busy} aria-label={r.number ?? r.fileName}
+            <Checkbox checked={chosen.has(r.key)} disabled={busy} aria-label={r.number ?? r.fileName}
               onCheckedChange={v => toggle(r.key, v === true)} />
             <span className="tabular-nums">
               {label(r)}{r.filed ? ` · ${t('tele2_outcome_already')}` : ''}
