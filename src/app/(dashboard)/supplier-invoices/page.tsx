@@ -122,10 +122,6 @@ const SelfBillingDraftsSection = dynamic(() =>
   import('@/components/supplier-invoices/SelfBillingDraftsSection').then((m) => m.SelfBillingDraftsSection),
 )
 
-// Tele2 sends no file: its invoices are fetched from Mitt Tele2 (BankID) into
-// the Inkorg, registered there and paid here. Hidden without the browser worker.
-const Tele2InvoiceFetch = dynamic(() => import('@/components/inkorg/Tele2InvoiceFetch'))
-
 const PaymentFileDialog = dynamic(
   () => import('@/components/supplier-invoices/PaymentFileDialog'),
   { loading: DialogLoadingSkeleton },
@@ -826,8 +822,6 @@ export default function SupplierInvoicesPage() {
       <p className="max-w-2xl text-[13px] text-muted-foreground">{t('where_receipts')}</p>
 
       <SelfBillingDraftsSection onIssued={() => void fetchInvoices()} />
-
-      {canWrite && <Tele2InvoiceFetch onFiled={() => void fetchInvoices()} />}
 
       {/* Toolbar (V7 list toolbars): the view segments first, the remaining
           status views in the Status picker, then sök and Mer at the right

@@ -16494,6 +16494,7 @@
     "tele2_outcome_already": "already in the Inbox",
     "tele2_outcome_failed": "failed",
     "tele2_register": "Register",
+    "tele2_open_button": "Fetch from Tele2",
     "bank_fetch_savings_rows": "The savings account has transactions, which the fetch cannot read yet. The page was kept so support can be built; try again once it is done.",
     "bank_fetch_account_required": "First add the account at {bank} with its account number, under Accounts → Add account.",
     "bank_fetch_no_receipts": "No new receipts were found.",
