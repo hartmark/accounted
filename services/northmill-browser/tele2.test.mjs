@@ -108,3 +108,24 @@ test('a list whose invoices are all known is refused as nothing new; an empty on
     await assert.rejects(empty.collect(), error => error.code === 'NO_RECEIPTS' && error.status === 409)
   } finally { await browser.close() }
 })
+
+test('the login and BankID wait views under /mitt-tele2 are not the logged-in area; automatic export waits', async () => {
+  const { chromium } = await import('playwright')
+  const browser = await chromium.launch({ headless: true })
+  try {
+    const page = await browser.newPage()
+    let body = '<main><h1>Logga in på Mitt Tele2</h1><button>BankID på annan enhet</button><button>BankID på denna enhet</button></main>'
+    await page.route('https://www.tele2.se/**', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body: `<html><body>${body}</body></html>` }))
+    await page.goto('https://www.tele2.se/mitt-tele2/fakturor')
+    const tele2 = new Tele2Page({ close: async () => {} }, page, {})
+    assert.equal((await tele2.status()).state, 'login')
+    // Scanned: the QR is gone while the app waits for the signature.
+    body = '<main><p>Öppna BankID-appen och legitimera dig.</p></main>'
+    await page.goto('https://www.tele2.se/mitt-tele2/fakturor')
+    assert.equal((await tele2.status()).state, 'login')
+    assert.equal(await tele2.autoExport(), null)
+    body = '<main><h1>Fakturor</h1><div tabindex="0">Faktura 9100000001 1 249,00 kr Betald</div></main>'
+    await page.goto('https://www.tele2.se/mitt-tele2/fakturor')
+    assert.equal((await tele2.status()).state, 'accounts')
+  } finally { await browser.close() }
+})
