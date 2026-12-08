@@ -18,7 +18,7 @@
 
 import type { CashAccount } from '@/types'
 import { bankLogoUrl } from '@/lib/cash-accounts/bank-logos'
-import { fetchBankFromText, type FetchBank } from './fetch-banks'
+import { fetchBankFromText, type FetchBank } from '@/lib/cash-accounts/fetch-banks'
 
 /**
  * A cash_accounts row with its connection's bank name and status embedded:
@@ -65,11 +65,19 @@ export function cashAccountLogoUrl(account: CashAccountWithBank): string | null 
   return bankLogoUrl(account.bank_connection?.bank_name, account.name)
 }
 
+/** Banks whose statements the private bank-browser worker can fetch with BankID (lib/cash-accounts/fetch-banks.ts). */
+export type { FetchBank }
+
+/** A hand-added account that Synka fetches with BankID. */
+export interface FetchAccountRef { id: string; name: string; bank: FetchBank }
+
 /**
- * The BankID fetch for a hand-added bank account, read from its bank or account name.
+ * The BankID fetch for a hand-added bank account, read from its bank name.
  * Connected (PSD2) accounts sync through their connection and company cards have no fetch.
  */
 export function cashAccountFetchBank(account: Pick<CashAccount, 'bank_name' | 'name' | 'kind' | 'bank_connection_id'>): FetchBank | null {
   if (account.kind === 'card' || account.bank_connection_id) return null
-  return fetchBankFromText(`${account.bank_name ?? ''} ${account.name ?? ''}`)
+  // The bank name says it, not the account's own name: an account disconnected from its fetch
+  // (bank name cleared) may keep "Northmill" in its name.
+  return fetchBankFromText(account.bank_name ?? '')
 }

@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import fs from 'fs'
 import path from 'path'
+
 vi.mock('server-only', () => ({}))
 
 import { BOOKING_WHY_ORIGINS } from '@/lib/suggestion-log/receipt-display'
@@ -8,7 +9,7 @@ import { FETCH_BANK_IDS } from '@/lib/cash-accounts/fetch-banks'
 
 /**
  * Keys built at runtime escape the literal t('key') check: these enumerate
- * the bank-fetch card's texts and require every member in both locales.
+ * the bank-fetch families and require every member in both locales.
  */
 
 const ROOT = path.resolve(__dirname, '../..')
@@ -29,6 +30,7 @@ describe('bank-fetch message keys', () => {
 
   it('every bank of the browser-fetch card has all of its texts, its own or the generic one', () => {
     const src = fs.readFileSync(path.join(ROOT, 'components/banking/BankFetch.tsx'), 'utf8')
+    const banks = [...FETCH_BANK_IDS, 'hallon']
     const suffixes = new Set([...src.matchAll(/\bk\('([a-z_]+)'\)/g)].map((m) => m[1]))
     const states = /state: ([^\n]+)/.exec(src)![1].match(/'([a-z]+)'/g)!.map((s) => `state_${s.slice(1, -1)}`)
     const all = [...suffixes, ...states]
@@ -36,7 +38,7 @@ describe('bank-fetch message keys', () => {
     // override (import.<bank>_<key>) exists in both locales whenever it exists in one.
     expect(missingIn('import', all.map((s) => `bank_fetch_${s}`))).toEqual([])
     const sv = load('sv').import, en = load('en').import
-    const overrides = [...FETCH_BANK_IDS, 'hallon'].flatMap((bank) => all.map((s) => `${bank}_${s}`)).filter((key) => key in sv || key in en)
+    const overrides = banks.flatMap((bank) => all.map((s) => `${bank}_${s}`)).filter((key) => key in sv || key in en)
     expect(missingIn('import', overrides)).toEqual([])
   })
 

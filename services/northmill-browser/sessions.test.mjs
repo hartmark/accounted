@@ -28,17 +28,3 @@ test('a start cancelled while Chromium opens keeps its slot until that browser h
   pending.slice(1).forEach(resolve => resolve())
   await sessions.close()
 })
-
-test('sessions route to the requested bank and keep one bank per owner', async () => {
-  const opened = []
-  const fake = name => ({ open: async (org, options) => { opened.push([name, org, options]); return { close: async () => {} } } })
-  const sessions = new Sessions({ northmill: fake('northmill'), other: fake('other') })
-  const owner = '00000000-0000-0000-0000-000000000001:00000000-0000-0000-0000-000000000002'
-  const row = await sessions.create(owner, '5560001234', 'other', { fromDate: '2026-11-01' })
-  assert.equal(row.bank, 'other')
-  await sessions.rows.get(row.id).opening
-  assert.deepEqual(opened, [['other', '5560001234', { fromDate: '2026-11-01' }]])
-  await assert.rejects(sessions.create(owner, '5560001234', 'northmill'), { code: 'SESSION_ACTIVE' })
-  await assert.rejects(sessions.create(owner, '5560001234', 'toString'), { code: 'UNKNOWN_BANK' })
-  await sessions.close()
-})
