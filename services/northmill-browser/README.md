@@ -92,6 +92,21 @@ number, or by the name Avanza shows for it) and refuses an export without any.
 The first fetch asks for the whole history; later ones start the day before the
 newest row already on the account.
 
+## Hallon receipts
+
+The `hallon` connector logs in to Hallon's Mina sidor with BankID and returns the
+receipt PDFs as a JSON bundle for the review on Utlägg, where the approved ones
+are registered as expense claims. Only payments newer than the last registered
+receipt are opened. Optional worker environment:
+
+```text
+HALLON_ARCHIVE_DIR=/path/to/bookkeeping   # files <år>/<MM - månad>/Utlägg - Hallon - NN.pdf
+HALLON_DEBUG_DIR=/private/debug/dir        # dev only: page screenshots, masked outlines, non-receipt PDFs
+```
+
+Both paths must be listed in the unit's `ReadWritePaths=` (the unit runs with
+`ProtectHome=read-only` and `ProtectSystem=strict`); otherwise writes fail with EROFS.
+
 ## Isolation and limits
 
 Every app route requires an authenticated company member with write permission;
