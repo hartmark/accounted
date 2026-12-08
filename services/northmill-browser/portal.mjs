@@ -15,6 +15,8 @@ import { readDownload, SitePage } from './site.mjs'
  *   allowedUrl    the site's own https origins (navigation, responses, PDF links)
  *   homePath      the logged-in area's path prefix (/^\/mina-sidor/i)
  *   qrSelector    the BankID QR image while logging in
+ *   loginVisible  optional (page) => Promise<boolean>: the login (or BankID wait) view is showing, for
+ *                 sites whose login lives under the logged-in area's own path
  *   documentLabel controls that open a document (a receipt, an invoice, its PDF)
  *   moreLabel     read-only list controls (more rows, older ones, the list's own tab)
  *   skipLabel     document-looking controls that are not the person's documents (terms)
@@ -102,11 +104,19 @@ export class PortalPage extends SitePage {
   }
   async status() {
     if (!this.portal.allowedUrl(this.page.url())) throw new Refusal('BANK_ORIGIN_CHANGED', 502)
-    const qr = await this.qr().isVisible().catch(() => false)
-    const loggedIn = !qr && this.loggedIn()
+    const loggedIn = this.loggedIn() && !(await this.loginShowing())
     return { state: loggedIn ? 'accounts' : 'login', actions: loggedIn ? await this.discover() : [], canExport: loggedIn }
   }
   qr() { return this.page.locator(this.portal.qrSelector).first() }
+  /** The QR code, or the site's own login or BankID wait view, is on screen. */
+  async loginShowing() {
+    if (await this.qr().isVisible().catch(() => false)) return true
+    return this.portal.loginVisible ? this.portal.loginVisible(this.page).catch(() => false) : false
+  }
+  /** Where the page is, for the log: path with numbers masked, and whether a login view shows. */
+  async where() {
+    return { path: new URL(this.page.url()).pathname.replace(/\d{4,}/g, '<n>'), loginPath: !this.loggedIn(), loginView: await this.loginShowing() }
+  }
 
   async action(input) {
     if (input?.type === 'navigate' && typeof input.id === 'string' && Object.keys(input).length === 2) {
@@ -119,11 +129,20 @@ export class PortalPage extends SitePage {
       return null
     }
     if (input?.type !== 'export' || Object.keys(input).length !== 1) throw new Refusal('INVALID_ACTION')
-    if ((await this.status()).state !== 'accounts') throw new Refusal('BANK_LAYOUT_CHANGED', 409)
+    if ((await this.status()).state !== 'accounts') {
+      console.warn(`${this.portal.name} export refused: not logged in`, await this.where())
+      await this.debugSnapshot('export-not-logged-in')
+      throw new Refusal('BANK_LAYOUT_CHANGED', 409)
+    }
     return this.collect({ stay: true })
   }
+  /** null: not logged in (yet); the caller may try again once the status says so. */
   async autoExport() {
-    if ((await this.status()).state !== 'accounts') return null
+    if ((await this.status()).state !== 'accounts') {
+      console.log(`${this.portal.name} automatic export: not logged in yet`, await this.where())
+      await this.debugSnapshot('auto-not-logged-in')
+      return null
+    }
     return this.collect({ stay: false })
   }
 

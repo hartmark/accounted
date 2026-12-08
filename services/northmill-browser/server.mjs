@@ -89,6 +89,7 @@ export function createServer(sessions, token) {
           }
           if (typeof active.browser.autoExport === 'function' && !active.autoTried && status.state === 'accounts') {
             active.autoTried = true
+            active.autoTries = (active.autoTries || 0) + 1
             active.state = 'exporting'
             return { ...sessions.public(active), actions: [], canExport: false, start: true }
           }
@@ -114,6 +115,9 @@ export function createServer(sessions, token) {
             try {
               const file = await active.browser.autoExport()
               if (file) { await fileReady(active, file); return }
+              // Not logged in after all (a login view between QR and the site): try again on a later
+              // poll that sees the logged-in area, a few times at most.
+              if (active.autoTries < 3) { active.autoTried = false; active.state = 'login'; return }
             } catch (error) {
               // Refusals (no company rows, layout change) leave the manual buttons in place.
               console.warn('Automatic export failed', { code: error?.code || error?.name })
