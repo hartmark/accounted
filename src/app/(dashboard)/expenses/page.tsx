@@ -48,6 +48,7 @@ import { ContextPicker } from '@/components/common/ContextPicker'
 import AccountCombobox from '@/components/bookkeeping/AccountCombobox'
 import InboxDocumentPicker, { type AvailableInboxDoc } from '@/components/bookkeeping/InboxDocumentPicker'
 import DocumentViewerPane from '@/components/bookkeeping/DocumentViewerPane'
+import HallonExpenseFetch from '@/components/expenses/HallonExpenseFetch'
 import LineDimensionFields from '@/components/dimensions/LineDimensionFields'
 import { useAccounts, useBookingTemplates, useCompanySettings, useEmployees } from '@/lib/reference-data/hooks'
 import type { BookingTemplateWithUsage } from '@/lib/reference-data/fetchers'
@@ -1123,6 +1124,8 @@ export default function ExpenseClaimsPage() {
           )
         }
       />
+
+      {canWrite && <HallonExpenseFetch disabled={loading} ownerName={ownerName} onRegistered={() => void load()} />}
 
       {outstandingByClaimant.length > 0 && (
         <div className="flex flex-wrap gap-x-8 gap-y-2 text-sm">
