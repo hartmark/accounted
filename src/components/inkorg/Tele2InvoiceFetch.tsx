@@ -4,7 +4,9 @@ import { useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import Link from 'next/link'
 import BankFetch from '@/components/banking/BankFetch'
+import { INKORG_FOCUS_QUERY, INKORG_HREF } from '@/lib/inkorg/flag'
 import { formatCurrency } from '@/lib/utils'
 
 interface ReviewRow {
@@ -25,12 +27,14 @@ interface Filing {
   total: number | null
   fileName: string
   outcome: 'filed' | 'already' | 'failed'
+  inboxItemId?: string
 }
 
 /**
  * Hämta fakturor från Tele2: BankID login on Mitt Tele2 through the private browser worker, then a
  * review of the fetched invoices before the chosen ones are filed in the Inkorg (supplier
- * invoices from Tele2; nothing is booked). Hidden when the worker is off.
+ * invoices from Tele2; nothing is booked). Each filed invoice links to its Inkorg item, where it is
+ * registered for payment. Hidden when the worker is off.
  */
 export default function Tele2InvoiceFetch({ disabled = false, onFiled }: { disabled?: boolean; onFiled: () => void }) {
   const t = useTranslations('import')
@@ -112,7 +116,10 @@ export default function Tele2InvoiceFetch({ disabled = false, onFiled }: { disab
         failed: results.filter(r => r.outcome === 'failed').length,
       })}</div>
       <ul className="space-y-0.5">
-        {results.map(r => <li key={r.key} className="tabular-nums">{label(r)} · {t(`tele2_outcome_${r.outcome}`)}</li>)}
+        {results.map(r => <li key={r.key} className="tabular-nums">
+          {label(r)} · {t(`tele2_outcome_${r.outcome}`)}
+          {r.inboxItemId && <>{' · '}<Link className="underline" href={`${INKORG_HREF}?${new URLSearchParams({ [INKORG_FOCUS_QUERY]: r.inboxItemId })}`}>{t('tele2_register')}</Link></>}
+        </li>)}
       </ul>
     </div>}
   </div>
