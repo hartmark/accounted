@@ -129,3 +129,19 @@ test('the login and BankID wait views under /mitt-tele2 are not the logged-in ar
     assert.equal((await tele2.status()).state, 'accounts')
   } finally { await browser.close() }
 })
+
+test('BankID on this device: from the QR view back to the first view, whose "Öppna BankID" starts BankID', async () => {
+  const { chromium } = await import('playwright')
+  const browser = await chromium.launch({ headless: true })
+  try {
+    const page = await browser.newPage()
+    const token = '0b6f3b0e-1c2d-4e5f-8a9b-0c1d2e3f4a5b'
+    const first = `<button onclick="location.href='bankid:///?autostarttoken=${token}&redirect=null'">Öppna BankID</button><button onclick="show('qr')">Använd BankID på annan enhet</button>`
+    const qr = `<img alt="QR-kod" src="data:image/gif;base64,R0lGODlhAQABAAAAACw="><button onclick="show('first')">Använd BankID på denna enhet</button>`
+    const body = `<main id="m"></main><script>const views=${JSON.stringify({ first, qr })};function show(v){document.getElementById('m').innerHTML=views[v]}show('qr')</script>`
+    await page.route('https://www.tele2.se/**', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body: `<html><body>${body}</body></html>` }))
+    await page.goto('https://www.tele2.se/logga-in/bankid')
+    const tele2 = new Tele2Page({ close: async () => {} }, page, {})
+    assert.equal(await tele2.sameDevice(), `bankid:///?autostarttoken=${token}&redirect=null`)
+  } finally { await browser.close() }
+})
