@@ -28,9 +28,9 @@ export function InboxPipeline({
 }) {
   const t = useTranslations('inbox_workspace')
   return (
-    // A phone has room for the five steps only with each name above its count, so the bar takes
-    // its own line there; from sm up the name and count sit side by side.
-    <div className="flex min-w-0 basis-full overflow-hidden sm:flex-1 sm:basis-auto" role="tablist" aria-label={t('pipe_aria')}>
+    // A phone or a narrow tablet has room for the five steps only with each name above its count,
+    // so the bar takes its own line there; from md up the name and count sit side by side.
+    <div className="flex min-w-0 basis-full overflow-hidden md:flex-1 md:basis-auto" role="tablist" aria-label={t('pipe_aria')}>
       {INBOX_PIPE_STAGES.map((s) => {
         const on = active === s
         return (
@@ -42,12 +42,12 @@ export function InboxPipeline({
             title={t(`pipe_${s}_help`)}
             onClick={() => onSelect(s)}
             className={cn(
-              'flex min-h-10 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 border-r-hairline px-1 py-1 text-xs transition-colors duration-150 last:border-r-0 sm:h-10 sm:flex-row sm:gap-2 sm:px-2 sm:py-0',
+              'flex min-h-10 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 border-r-hairline px-1 py-1 text-xs transition-colors duration-150 last:border-r-0 md:h-10 md:flex-row md:gap-2 md:px-2 md:py-0',
               on ? 'bg-secondary text-foreground shadow-[inset_0_-2px_0_hsl(var(--foreground))]' : 'text-muted-foreground hover:bg-secondary/60 hover:text-foreground',
             )}
           >
             <span className="max-w-full truncate">{t(`pipe_${s}`)}</span>
-            {AUTO.has(s) && <span className="hidden text-xs text-muted-foreground sm:inline">{t('pipe_auto')}</span>}
+            {AUTO.has(s) && <span className="hidden text-xs text-muted-foreground md:inline">{t('pipe_auto')}</span>}
             <span
               className={cn('font-medium tabular-nums', s === 'missing' && counts[s] > 0 ? 'text-warning' : 'text-foreground')}
               data-ph-mask
