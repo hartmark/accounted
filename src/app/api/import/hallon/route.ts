@@ -1,6 +1,6 @@
 import { withRouteContext } from '@/lib/api/with-route-context'
 import { bankBrowserConfigured, bankBrowserOriginAllowed, bankBrowserRequest } from '@/lib/bank-browser/client'
-import { bankSessionOrganizationNumber } from '@/lib/bank-browser/start-checks'
+import { companyOrganizationNumber } from '@/lib/bank-browser/routes'
 import { hallonFromDate, hallonKnownNumbersSince } from '@/lib/expenses/hallon-receipts'
 
 /**
@@ -14,8 +14,7 @@ export const POST = withRouteContext('hallon.start', async (request, ctx) => {
   if (!bankBrowserOriginAllowed(request)) {
     return Response.json({ error: 'ORIGIN_REFUSED' }, { status: 403 })
   }
-  // Sandbox companies refused, the number read and checked as everywhere else (start-checks.ts).
-  const organizationNumber = await bankSessionOrganizationNumber(ctx.supabase, ctx.companyId)
+  const organizationNumber = await companyOrganizationNumber(ctx)
   if (organizationNumber instanceof Response) return organizationNumber
   // Only payments newer than the last run: rows before fromDate and receipts already registered
   // are not opened again.
