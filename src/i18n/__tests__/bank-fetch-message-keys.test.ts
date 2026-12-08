@@ -1,6 +1,9 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import fs from 'fs'
 import path from 'path'
+vi.mock('server-only', () => ({}))
+
+import { BOOKING_WHY_ORIGINS } from '@/lib/suggestion-log/receipt-display'
 import { FETCH_BANK_IDS } from '@/lib/cash-accounts/fetch-banks'
 
 /**
@@ -20,6 +23,10 @@ function missingIn(namespace: string, keys: string[]) {
 }
 
 describe('bank-fetch message keys', () => {
+  it('every integration origin has its summary and document wording', () => {
+    expect(missingIn('booking_why', BOOKING_WHY_ORIGINS.flatMap((source) => [`origin_${source}`, `origin_document_${source}`]))).toEqual([])
+  })
+
   it('every bank of the browser-fetch card has all of its texts, its own or the generic one', () => {
     const src = fs.readFileSync(path.join(ROOT, 'components/banking/BankFetch.tsx'), 'utf8')
     const suffixes = new Set([...src.matchAll(/\bk\('([a-z_]+)'\)/g)].map((m) => m[1]))
@@ -29,7 +36,11 @@ describe('bank-fetch message keys', () => {
     // override (import.<bank>_<key>) exists in both locales whenever it exists in one.
     expect(missingIn('import', all.map((s) => `bank_fetch_${s}`))).toEqual([])
     const sv = load('sv').import, en = load('en').import
-    const overrides = FETCH_BANK_IDS.flatMap((bank) => all.map((s) => `${bank}_${s}`)).filter((key) => key in sv || key in en)
+    const overrides = [...FETCH_BANK_IDS, 'hallon'].flatMap((bank) => all.map((s) => `${bank}_${s}`)).filter((key) => key in sv || key in en)
     expect(missingIn('import', overrides)).toEqual([])
+  })
+
+  it('every Hallon registration outcome is worded', () => {
+    expect(missingIn('expense_claims', ['registered', 'already_registered', 'failed'].map((o) => `hallon_outcome_${o}`))).toEqual([])
   })
 })
