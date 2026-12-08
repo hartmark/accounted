@@ -6,6 +6,7 @@ vi.mock('server-only', () => ({}))
 
 import { BOOKING_WHY_ORIGINS } from '@/lib/suggestion-log/receipt-display'
 import { FETCH_BANK_IDS } from '@/lib/cash-accounts/fetch-banks'
+import { PORTAL_NAMES } from '@/lib/bank-browser/portals'
 
 /**
  * Keys built at runtime escape the literal t('key') check: these enumerate
@@ -30,7 +31,7 @@ describe('bank-fetch message keys', () => {
 
   it('every bank of the browser-fetch card has all of its texts, its own or the generic one', () => {
     const src = fs.readFileSync(path.join(ROOT, 'components/banking/BankFetch.tsx'), 'utf8')
-    const banks = [...FETCH_BANK_IDS, 'hallon']
+    const banks = [...FETCH_BANK_IDS, ...Object.keys(PORTAL_NAMES)]
     const suffixes = new Set([...src.matchAll(/\bk\('([a-z_]+)'\)/g)].map((m) => m[1]))
     const states = /state: ([^\n]+)/.exec(src)![1].match(/'([a-z]+)'/g)!.map((s) => `state_${s.slice(1, -1)}`)
     const all = [...suffixes, ...states]

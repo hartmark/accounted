@@ -1,0 +1,110 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { allowedTele2Url, parseTele2Invoice, rowInvoiceNumber, invoiceBundle, Tele2Page } from './tele2.mjs'
+
+// Neutral fixture: made-up numbers and amounts, no real customer.
+const invoiceText = ({ number = '9100000001', date = '2026-11-05', due = '2026-11-28', total = '1 249,00', vat = '249,80' } = {}) =>
+  `Tele2 Sverige AB\nFaktura\nFakturanummer ${number}\nFakturadatum ${date}\nFörfallodatum ${due}\nOCR-nummer 91000000014\nKundnummer 5000001\nSumma exkl. moms 999,20\nVarav moms 25 % ${vat}\nAtt betala ${total} kr`
+
+async function invoicePdf(text) {
+  const { PDFDocument, StandardFonts } = await import('pdf-lib')
+  const doc = await PDFDocument.create()
+  const font = await doc.embedFont(StandardFonts.Helvetica)
+  const page = doc.addPage([595, 842])
+  text.split('\n').forEach((line, i) => page.drawText(line, { x: 50, y: 790 - i * 18, size: 11, font }))
+  return Buffer.from(await doc.save())
+}
+
+test('only Tele2 https origins are allowed', () => {
+  assert.equal(allowedTele2Url('https://www.tele2.se/mitt-tele2/fakturor'), true)
+  assert.equal(allowedTele2Url('https://api-web.tele2.se/invoice/1.pdf'), true)
+  assert.equal(allowedTele2Url('https://identity.tele2.com/tele2/v3/oauth/authorize'), true)
+  assert.equal(allowedTele2Url('http://www.tele2.se/'), false)
+  assert.equal(allowedTele2Url('https://www.tele2.se.example.com/'), false)
+  assert.equal(allowedTele2Url('https://user:pw@www.tele2.se/'), false)
+  assert.equal(allowedTele2Url('https://www.tele2.se:8443/'), false)
+})
+
+test('an invoice yields number, dates, amount to pay, VAT and OCR', () => {
+  assert.deepEqual(parseTele2Invoice(invoiceText()), {
+    number: '9100000001', date: '2026-11-05', dueDate: '2026-11-28', total: 1249, vat: 249.8, ocr: '91000000014',
+  })
+})
+
+test('what cannot be read stays null, and other documents are refused', () => {
+  assert.deepEqual(parseTele2Invoice('Tele2\nFaktura\nnågot annat'), { number: null, date: null, dueDate: null, total: null, vat: null, ocr: null })
+  assert.equal(parseTele2Invoice('Hallon kvitto Totalt 9,00 kr'), null)
+  assert.equal(parseTele2Invoice('Tele2 prislista mobilabonnemang'), null)
+  // A VAT figure at or above the total is a misread, not the VAT.
+  assert.equal(parseTele2Invoice(invoiceText({ vat: '1 249,00' })).vat, null)
+})
+
+test('the invoice number in a list row is the unbroken digit run', () => {
+  assert.equal(rowInvoiceNumber('Faktura 9100000001 2026-11-05 1 249,00 kr Betald'), '9100000001')
+  assert.equal(rowInvoiceNumber('November 2026 1 249,00 kr Betald'), null)
+})
+
+test('the bundle keys an invoice by its number, or by the PDF hash when no number was read', () => {
+  const pdf = Buffer.from('%PDF-1.4 x')
+  const bundle = JSON.parse(invoiceBundle([
+    { number: '9100000001', date: '2026-11-05', dueDate: null, total: 1249, vat: 249.8, ocr: null, pdf },
+    { number: null, date: null, dueDate: null, total: null, vat: null, ocr: null, pdf },
+  ]).toString('utf8'))
+  assert.equal(bundle.source, 'tele2')
+  assert.equal(bundle.invoices[0].key, '9100000001')
+  assert.equal(bundle.invoices[0].fileName, 'Tele2 - 9100000001.pdf')
+  assert.match(bundle.invoices[1].key, /^sha256:[0-9a-f]{64}$/)
+  assert.equal(Buffer.from(bundle.invoices[0].pdf, 'base64').toString('latin1'), '%PDF-1.4 x')
+})
+
+// The PDF buttons fetch through the page (a routed response); a plain PDF link is fetched by
+// page.request with the session's cookies, which page.route does not intercept.
+test('Fakturor: invoice PDFs are fetched through the list\'s own controls; paying and help links are never touched', async () => {
+  const { chromium } = await import('playwright')
+  const browser = await chromium.launch({ headless: true })
+  try {
+    const page = await browser.newPage()
+    const pdfs = { '9100000001': await invoicePdf(invoiceText()), '9100000002': await invoicePdf(invoiceText({ number: '9100000002', date: '2026-10-05', total: '1 199,00', vat: '239,80' })) }
+    const opened = []
+    await page.route('https://www.tele2.se/**', route => {
+      const path = new URL(route.request().url()).pathname
+      opened.push(path)
+      const pdf = /^\/mitt-tele2\/fakturor\/(\d+)\.pdf$/.exec(path)?.[1]
+      if (pdf) return route.fulfill({ contentType: 'application/pdf', body: pdfs[pdf] })
+      return route.fulfill({ contentType: 'text/html; charset=utf-8', body: `<html><body>
+        <nav><a href="/mitt-tele2">Översikt</a><a href="/mitt-tele2/fakturor">Betalningar</a></nav>
+        <main><h1>Fakturor</h1>
+          <div>Faktura 9100000001 1 249,00 kr <button onclick="fetch('/mitt-tele2/fakturor/9100000001.pdf')">Ladda ner faktura</button> <button>Betala</button></div>
+          <div>Faktura 9100000002 1 199,00 kr <button onclick="fetch('/mitt-tele2/fakturor/9100000002.pdf')">Ladda ner faktura</button></div>
+          <a href="/support/betalning/fakturaguide">Förstå din faktura</a>
+        </main>
+        <footer><a href="/villkor.pdf">Allmänna villkor (PDF)</a></footer>
+      </body></html>` })
+    })
+    await page.goto('https://www.tele2.se/mitt-tele2/fakturor')
+    const tele2 = new Tele2Page({ close: async () => {} }, page, { knownNumbers: ['9100000002'] })
+    const { documents } = await tele2.controls()
+    assert.deepEqual(documents.map(c => c.label), ['Ladda ner faktura', 'Ladda ner faktura'])
+    const bundle = JSON.parse((await tele2.collect()).toString('utf8'))
+    // The known invoice was fetched but is not handed over again.
+    assert.deepEqual(bundle.invoices.map(i => [i.key, i.date, i.total, i.vat]), [['9100000001', '2026-11-05', 1249, 249.8]])
+    assert.ok(!opened.some(p => /fakturaguide|villkor/.test(p)), 'help and terms links are never opened')
+  } finally { await browser.close() }
+})
+
+test('a list whose invoices are all known is refused as nothing new; an empty one as nothing found', async () => {
+  const { chromium } = await import('playwright')
+  const browser = await chromium.launch({ headless: true })
+  try {
+    const page = await browser.newPage()
+    let body = `<main><h1>Fakturor</h1><div tabindex="0">Faktura 9100000001 1 249,00 kr Betald</div></main>`
+    await page.route('https://www.tele2.se/**', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body: `<html><body>${body}</body></html>` }))
+    await page.goto('https://www.tele2.se/mitt-tele2/fakturor')
+    const known = new Tele2Page({ close: async () => {} }, page, { knownNumbers: ['9100000001'] })
+    await assert.rejects(known.collect(), error => error.code === 'NO_NEW_RECEIPTS' && error.status === 409)
+    body = '<main><h1>Fakturor</h1><p>Inga fakturor</p></main>'
+    await page.goto('https://www.tele2.se/mitt-tele2/fakturor')
+    const empty = new Tele2Page({ close: async () => {} }, page, {})
+    await assert.rejects(empty.collect(), error => error.code === 'NO_RECEIPTS' && error.status === 409)
+  } finally { await browser.close() }
+})
