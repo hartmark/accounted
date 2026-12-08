@@ -116,3 +116,16 @@ export class SitePage {
   }
   async close() { await this.browser.close() }
 }
+
+/** Option checks shared by the connectors' parseOptions. */
+export const optionChecks = {
+  date(value, code = 'INVALID_FROM_DATE') {
+    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new Refusal(code)
+    return value
+  },
+  accountNumber(value) {
+    // Four digits and up: an Avanza kapitalförsäkring has five.
+    if (typeof value !== 'string' || !/^\d{4,12}$/.test(value)) throw new Refusal('ACCOUNT_NUMBER_REQUIRED')
+    return value
+  },
+}
