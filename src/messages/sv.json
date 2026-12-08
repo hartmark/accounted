@@ -16373,6 +16373,7 @@
     "tele2_outcome_already": "finns redan i Inkorgen",
     "tele2_outcome_failed": "misslyckades",
     "tele2_register": "Registrera",
+    "tele2_open_button": "Hämta från Tele2",
     "bank_fetch_savings_rows": "Sparkontot har transaktioner, och dem kan hämtningen inte läsa än. Sidan är sparad så att stödet kan byggas; försök igen när det är klart.",
     "bank_fetch_account_required": "Lägg först till kontot hos {bank} med dess kontonummer, under Konton → Lägg till konto.",
     "bank_fetch_no_receipts": "Inga nya kvitton hittades.",
