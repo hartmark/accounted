@@ -94,10 +94,10 @@ test('page controls: footer links are ignored, receipt controls and payment rows
     </body></html>` }))
     await page.goto('https://www.hallon.se/mina-sidor/betalningar')
     const hallon = new HallonPage({ close: async () => {} }, page, {})
-    const { receipt, row, more, nav } = await hallon.controls()
-    assert.deepEqual(receipt.map(c => c.label), ['Visa kvitto'])
-    assert.deepEqual(row.map(c => [c.date, c.receiptNumber]), [['2026-12-01', '80000002'], ['2026-11-16', '80000001']])
-    assert.deepEqual(rowsToOpen(row, { fromDate: '2026-11-19' }).map(r => r.receiptNumber), ['80000002'])
+    const { documents, row, more, nav } = await hallon.controls()
+    assert.deepEqual(documents.map(c => c.label), ['Visa kvitto'])
+    assert.deepEqual(row.map(c => [c.date, c.documentNumber]), [['2026-12-01', '80000002'], ['2026-11-16', '80000001']])
+    assert.deepEqual(rowsToOpen(row, { fromDate: '2026-11-19' }).map(r => r.documentNumber), ['80000002'])
     assert.deepEqual(rowsToOpen(row, { fromDate: '2026-12-01', known: new Set(['80000002']) }), [])
     assert.deepEqual(more.map(c => c.label), ['Visa fler'])
     assert.ok(nav.some(c => c.label === 'Betalningar') && !nav.some(c => /Ändra/.test(c.label)), 'write-like links are never offered')
@@ -143,8 +143,8 @@ test('the receipt number in a payment row is the unbroken digit run, not the spa
 })
 
 test('rows without a known date are still opened; known numbers are skipped', () => {
-  const rows = [{ date: null, receiptNumber: '1' }, { date: '2026-10-01', receiptNumber: '2' }, { date: '2026-12-02', receiptNumber: '3' }, { date: '2026-12-02', receiptNumber: '4' }]
-  assert.deepEqual(rowsToOpen(rows, { fromDate: '2026-12-01', known: new Set(['4']) }).map(r => r.receiptNumber), ['1', '3'])
+  const rows = [{ date: null, documentNumber: '1' }, { date: '2026-10-01', documentNumber: '2' }, { date: '2026-12-02', documentNumber: '3' }, { date: '2026-12-02', documentNumber: '4' }]
+  assert.deepEqual(rowsToOpen(rows, { fromDate: '2026-12-01', known: new Set(['4']) }).map(r => r.documentNumber), ['1', '3'])
 })
 
 test('a payment list with nothing new is refused at once, never handed over as an empty review', async () => {
@@ -159,6 +159,6 @@ test('a payment list with nothing new is refused at once, never handed over as a
       </main></body></html>` }))
     await page.goto('https://www.hallon.se/mina-sidor/betalningar')
     const hallon = new HallonPage({ close: async () => {} }, page, { knownNumbers: ['80000001', '80000002'] })
-    await assert.rejects(hallon.fetchReceipts(), error => error.code === 'NO_NEW_RECEIPTS' && error.status === 409)
+    await assert.rejects(hallon.collect(), error => error.code === 'NO_NEW_RECEIPTS' && error.status === 409)
   } finally { await browser.close() }
 })

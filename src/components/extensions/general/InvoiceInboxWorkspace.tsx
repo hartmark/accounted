@@ -51,6 +51,7 @@ import {
   TrashIcon,
 } from '@/components/icons'
 import Link from 'next/link'
+import Tele2InvoiceFetch from '@/components/inkorg/Tele2InvoiceFetch'
 import { cn, formatCurrency, formatDate, formatDateTime } from '@/lib/utils'
 import { QUIET_LINK_CLASS, CHECKBOX_REVEAL_CLASS, ROW_CHECKBOX_HIT_AREA_CLASS } from '@/components/ui/dry-table'
 import { useBulkSelection } from '@/lib/hooks/use-bulk-selection'
@@ -1889,6 +1890,13 @@ export default function InvoiceInboxWorkspace(_props: WorkspaceComponentProps) {
                       <ArrowTopRightOnSquareIcon className="h-3.5 w-3.5 ml-1.5" />
                     </a>
                   </Button>
+                )}
+
+                {/* Tele2: fetched with BankID through the browser worker and filed here (hidden without the worker). */}
+                {selectedPurchase.portal?.vendor === 'Tele2' && (
+                  <div className="mt-4">
+                    <Tele2InvoiceFetch onFiled={() => void fetchItems()} />
+                  </div>
                 )}
 
                 {/* Same accept list as the header input. */}

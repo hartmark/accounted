@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { CONNECTORS } from './connectors.mjs'
 
 test('every connector has the shared shape', () => {
-  assert.deepEqual(Object.keys(CONNECTORS).sort(), ['avanza', 'hallon', 'northmill'])
+  assert.deepEqual(Object.keys(CONNECTORS).sort(), ['avanza', 'hallon', 'northmill', 'tele2'])
   for (const [id, c] of Object.entries(CONNECTORS)) {
     assert.equal(c.id, id)
     assert.equal(typeof c.Adapter.prototype.open, 'function')
@@ -20,4 +20,6 @@ test('each connector checks its own options', () => {
   assert.deepEqual(CONNECTORS.northmill.parseOptions({ discover: true }), { discover: true })
   assert.throws(() => CONNECTORS.northmill.parseOptions({ discover: true, accountNumber: '6100345' }), { code: 'INVALID_ACTION' })
   assert.throws(() => CONNECTORS.hallon.parseOptions({ knownNumbers: ['x'] }), { code: 'INVALID_KNOWN_NUMBERS' })
+  assert.deepEqual(CONNECTORS.tele2.parseOptions({ fromDate: '2026-11-01', knownNumbers: ['123456789'] }), { fromDate: '2026-11-01', knownNumbers: ['123456789'] })
+  assert.throws(() => CONNECTORS.tele2.parseOptions({ knownNumbers: ['1234'] }), { code: 'INVALID_KNOWN_NUMBERS' })
 })

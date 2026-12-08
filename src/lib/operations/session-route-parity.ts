@@ -522,6 +522,11 @@ export const SESSION_ROUTE_PARITY: Record<string, ParityEntry> = {
   'POST /api/import/hallon/:id/register': gap('P3', 'registers the receipts a Hallon fetch brought in as utlägg; the fetch itself is a BankID login in person'),
   'DELETE /api/import/hallon/:id': uiOnly(BANK_BROWSER),
   'POST /api/import/hallon/:id/:resource': uiOnly(BANK_BROWSER),
+  'POST /api/import/tele2': uiOnly(BANK_BROWSER),
+  // Files only what this session's worker fetched after an in-person BankID login; the Inkorg itself has v1/MCP doors.
+  'POST /api/import/tele2/:id/file-invoices': uiOnly(BANK_BROWSER),
+  'DELETE /api/import/tele2/:id': uiOnly(BANK_BROWSER),
+  'POST /api/import/tele2/:id/:resource': uiOnly(BANK_BROWSER),
   'POST /api/import/northmill': uiOnly(BANK_BROWSER),
   'DELETE /api/import/northmill/:id': uiOnly(BANK_BROWSER),
   'POST /api/import/northmill/:id/:resource': uiOnly(BANK_BROWSER),
