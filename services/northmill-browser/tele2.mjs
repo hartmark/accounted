@@ -186,7 +186,9 @@ export class Tele2Page extends PortalPage {
       try { parsed = parseTele2Invoice(await pdfText(pdf)) } catch { /* Not a readable PDF. */ }
       if (!parsed) { others++; await this.debugPdf(pdf); continue }
       if (this.fromDate && parsed.date && parsed.date < this.fromDate) continue
-      if (parsed.number && (this.known.has(parsed.number) || invoices.some(i => i.number === parsed.number))) continue
+      // An invoice filed before is handed over too: the review shows it as already there, and
+      // choosing it again opens (and completes) its Inkorg item. Only duplicates are dropped.
+      if (parsed.number && invoices.some(i => i.number === parsed.number)) continue
       invoices.push({ ...parsed, pdf })
     }
     console.log('Tele2 invoices', { pdfs: this.pdfs.size, notInvoices: others, invoices: invoices.length, withNumber: invoices.filter(i => i.number).length, fromDate: this.fromDate })
