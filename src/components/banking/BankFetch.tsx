@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import { useSearchParams } from 'next/navigation'
 import { useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
 import { SpinnerIcon } from '@/components/icons'
@@ -43,6 +44,11 @@ export default function BankFetch({ bank, onFile, disabled, onDeliveringChange }
   const tx = (key: string) => t(key, { bank: FETCH_BANKS[bank].name })
   const expiredKey = k('expired'), failedKey = k('failed')
   const [enabled, setEnabled] = useState(false)
+  // Why the company cannot start yet (Avanza: no depå with its account number).
+  const [setupError, setSetupError] = useState<string | null>(null)
+  // Arriving from the transaction page's "Hämta från <bank>" starts the login once.
+  const autoStart = useSearchParams().get('fetch') === bank
+  const autoStarted = useRef(false)
   const [launchUrl, setLaunchUrl] = useState<string | null>(null)
   const [session, setSession] = useState<Session | null>(null)
   const [image, setImage] = useState<string | null>(null)
@@ -57,7 +63,7 @@ export default function BankFetch({ bank, onFile, disabled, onDeliveringChange }
     const controller = new AbortController()
     void fetch(ROOT, { signal: controller.signal, cache: 'no-store' })
       .then(response => response.ok ? response.json() : null)
-      .then(data => { if (!controller.signal.aborted) setEnabled(data?.enabled === true) }).catch(() => { /* Optional availability or best-effort cleanup; worker TTL closes abandoned sessions. */ })
+      .then(data => { if (!controller.signal.aborted) { setEnabled(data?.enabled === true); setSetupError(typeof data?.error === 'string' ? data.error : null) } }).catch(() => { /* Optional availability or best-effort cleanup; worker TTL closes abandoned sessions. */ })
     return () => {
       mounted.current = false
       controller.abort()
@@ -138,7 +144,7 @@ export default function BankFetch({ bank, onFile, disabled, onDeliveringChange }
       const response = await fetch(`${ROOT}/${id}/action`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       if (!response.ok) {
         const failure = await response.json().catch(() => null)
-        if (currentId.current === id && mounted.current) setError(failure?.error === 'COMPANY_MISMATCH' ? k('company') : k('layout'))
+        if (currentId.current === id && mounted.current) setError(failure?.error === 'COMPANY_MISMATCH' ? k('company') : failure?.error === 'NO_NEW_ROWS' ? k('no_new_rows') : k('layout'))
         return
       }
       const next = await response.json() as Session
@@ -173,12 +179,17 @@ export default function BankFetch({ bank, onFile, disabled, onDeliveringChange }
       onDeliveringChange?.(false)
     }
   }
+  useEffect(() => {
+    if (!autoStart || autoStarted.current || !enabled || setupError || disabled || session) return
+    autoStarted.current = true
+    void start()
+  })
 
   if (!enabled) return null
   return <section className="space-y-3 rounded-lg border p-4" aria-label={tx(k('title'))}>
     <p className="font-medium">{tx(k('title'))}</p>
     <p className="text-sm text-muted-foreground">{tx(k('description'))}</p>
-    {!session ? <Button variant="outline" onClick={() => void start()} disabled={disabled || busy} loading={busy}>{tx(k('start'))}</Button> : <>
+    {setupError?.endsWith('_ACCOUNT_REQUIRED') && !session ? <p className="text-sm text-muted-foreground">{tx(k('account_required'))}</p> : !session ? <Button variant="outline" onClick={() => void start()} disabled={disabled || busy} loading={busy}>{tx(k('start'))}</Button> : <>
       <div role="status" className="flex items-center gap-2 text-sm">
         {(session.state === 'exporting' || session.state === 'starting') && <SpinnerIcon className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />}
         {tx(k(`state_${session.state}`))}
@@ -198,6 +209,6 @@ export default function BankFetch({ bank, onFile, disabled, onDeliveringChange }
         <Button variant="ghost" disabled={busy} onClick={() => void cancel()}>{tx(k('cancel'))}</Button>
       </div>
     </>}
-    {(error || session?.error) && <p role="alert" className="text-sm text-destructive">{tx(error || (session?.error === 'COMPANY_MISMATCH' ? k('company') : k('failed')))}</p>}
+    {(error || session?.error) && <p role="alert" className="text-sm text-destructive">{tx(error || (session?.error === 'COMPANY_MISMATCH' ? k('company') : session?.error === 'NO_NEW_ROWS' ? k('no_new_rows') : k('failed')))}</p>}
   </section>
 }

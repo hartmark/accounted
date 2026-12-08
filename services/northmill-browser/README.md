@@ -80,6 +80,18 @@ navigation buttons stay available and the export can be started by hand.
 
 The downloaded CSV must name the same organization as the active company.
 
+## Avanza
+
+The `avanza` connector fetches one company depå. Add the depå as a bank account
+with bank name Avanza Bank and its account number (four to twelve digits; a
+kapitalförsäkring has five). Import > bank file then also offers Fetch from
+Avanza, and the transaction page's import menu offers it for that account. After
+BankID the worker opens the transaction list and exports it. A personal Avanza
+login also lists private accounts: the worker keeps only the depå's rows (by its
+number, or by the name Avanza shows for it) and refuses an export without any.
+The first fetch asks for the whole history; later ones start the day before the
+newest row already on the account.
+
 ## Isolation and limits
 
 Every app route requires an authenticated company member with write permission;
