@@ -199,7 +199,11 @@ export default function EmployeesPage() {
           onOpenChange={(open) => {
             if (!open) closeNewEmployee()
           }}
-          onCreated={closeNewEmployee}
+          onCreated={() => {
+            closeNewEmployee()
+            // The dialog's invalidateReferenceData('ref:employees') already re-reads this roster.
+            router.refresh()
+          }}
         />
       )}
     </div>
