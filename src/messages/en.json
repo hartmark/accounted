@@ -16359,7 +16359,7 @@
     "tele2_no_receipts": "No invoices were found on the page. Go to the invoices with the buttons below (or open an invoice) and then press Fetch invoices.",
     "tele2_no_new_receipts": "No unpaid invoices at Tele2 right now.",
     "tele2_review_title": "Invoices from Tele2",
-    "tele2_review_description": "Choose which invoices to fetch. They go to the Inbox, where you register them for payment.",
+    "tele2_review_description": "Choose which invoices to fetch. They go to the Inbox with invoice number, due date, OCR and amount filled in, so you can register them for payment. An invoice already there can be chosen again to open it.",
     "tele2_review_none": "No invoices were fetched.",
     "tele2_review_no_date": "No date",
     "tele2_review_no_number": "No number",
