@@ -47,6 +47,10 @@ export function parseTele2Invoice(text) {
     total,
     vat: vat !== null && total !== null && Math.abs(vat) >= Math.abs(total) ? null : vat,
     ocr: first(t, 'OCR(?:-nummer|-referens)?\\s*:?\\s*(\\d{5,25})'),
+    // The payee as the invoice prints it, so the Inkorg can match the supplier and its giro.
+    orgNumber: first(t, '(?:Org(?:anisations)?\\.?\\s*-?\\s*(?:nr|nummer)\\.?)\\s*:?\\s*(\\d{6}-?\\d{4})')?.replace(/^(\d{6})-?(\d{4})$/, '$1-$2') ?? null,
+    plusgiro: first(t, '(?:Plusgiro|PlusGiro|PG)\\s*(?:nr\\.?)?\\s*:?\\s*(\\d{1,7}-\\d)\\b'),
+    bankgiro: first(t, '(?:Bankgiro|BankGiro|BG)\\s*(?:nr\\.?)?\\s*:?\\s*(\\d{3,4}-\\d{4})\\b'),
   }
 }
 
@@ -64,6 +68,7 @@ export function invoiceBundle(invoices) {
       return {
         key: i.number ?? `sha256:${sha256}`,
         number: i.number, date: i.date, dueDate: i.dueDate, total: i.total, vat: i.vat, ocr: i.ocr,
+        orgNumber: i.orgNumber ?? null, plusgiro: i.plusgiro ?? null, bankgiro: i.bankgiro ?? null,
         fileName: `Tele2 - ${i.number ?? i.date ?? sha256.slice(0, 12)}.pdf`,
         sha256, pdf: i.pdf.toString('base64'),
       }
