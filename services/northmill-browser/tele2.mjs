@@ -116,8 +116,15 @@ export class Tele2Page extends PortalPage {
     this.known = new Set(knownNumbers)
     this.fromDate = /^\d{4}-\d{2}-\d{2}$/.test(fromDate || '') ? fromDate : null
   }
-  // The QR view itself offers "Använd BankID på denna enhet"; the first view "Öppna BankID".
-  sameDeviceChoice() { return this.page.getByRole('button', { name: /BankID på denna enhet|^Öppna BankID$/ }).first() }
+  // Two steps: the QR view's "Använd BankID på denna enhet" only goes back to the first view,
+  // whose "Öppna BankID" starts BankID (bankid:///?autostarttoken=...).
+  openBankId() { return this.page.getByRole('button', { name: /^Öppna BankID$/ }).first() }
+  async revealSameDeviceChoice() {
+    if (await this.openBankId().isVisible().catch(() => false)) return
+    await this.page.getByRole('button', { name: /BankID på denna enhet/ }).first().click({ timeout: 5000 })
+    await this.openBankId().waitFor({ state: 'visible', timeout: 5000 })
+  }
+  sameDeviceChoice() { return this.openBankId() }
 
   /**
    * Collect the invoices. Automatic run: open Fakturor, expand it, try its invoice controls, and
