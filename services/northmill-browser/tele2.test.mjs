@@ -90,8 +90,8 @@ test('Fakturor: invoice PDFs are fetched through the list\'s own controls; payin
     const { documents } = await tele2.controls()
     assert.deepEqual(documents.map(c => c.label), ['Ladda ner faktura', 'Ladda ner faktura'])
     const bundle = JSON.parse((await tele2.collect()).toString('utf8'))
-    // The known invoice was fetched but is not handed over again.
-    assert.deepEqual(bundle.invoices.map(i => [i.key, i.date, i.total, i.vat]), [['9100000001', '2026-11-05', 1249, 249.8]])
+    // The known invoice is handed over too: the app shows it as already filed and can open it.
+    assert.deepEqual(bundle.invoices.map(i => [i.key, i.date, i.total, i.vat]), [['9100000001', '2026-11-05', 1249, 249.8], ['9100000002', '2026-10-05', 1199, 239.8]])
     assert.ok(!opened.some(p => /fakturaguide|villkor/.test(p)), 'help and terms links are never opened')
   } finally { await browser.close() }
 })

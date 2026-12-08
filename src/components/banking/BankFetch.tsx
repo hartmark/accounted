@@ -317,7 +317,7 @@ export default function BankFetch({ onFile, onReady, disabled, bank = 'northmill
         {session.state === 'login' && !launchUrl && <Button variant="outline" disabled={disabled || busy} loading={busy} onClick={() => void act({ type: 'same_device' })}>{tx(k('same_device'))}</Button>}
         {launchUrl && session.state === 'login' && <Button asChild><a href={launchUrl}>{tx(k('open_bankid'))}</a></Button>}
         {/* The labels are the bank's own text (company names): masked in session replay. */}
-        {session.actions?.map(action => <Button key={action.id} variant="outline" data-ph-mask disabled={disabled || busy} onClick={() => void act({ type: 'navigate', id: action.id })}>{action.label}</Button>)}
+        {session.actions?.map(action => <Button key={action.id} variant="outline" data-ph-mask className="max-w-full" disabled={disabled || busy} onClick={() => void act({ type: 'navigate', id: action.id })}><span className="truncate">{action.label}</span></Button>)}
         {session.canExport && <Button disabled={disabled || busy} loading={busy} onClick={() => void act({ type: 'export' })}>{tx(k('export'))}</Button>}
         {session.state === 'ready' && (checking ? <span className="flex items-center gap-2 text-sm text-muted-foreground"><SpinnerIcon className="h-4 w-4 animate-spin" aria-hidden="true" />{tx(k('checking'))}</span> : <Button disabled={disabled || busy} loading={busy} onClick={() => void preview()}>{tx(k('preview'))}</Button>)}
         <Button variant="ghost" disabled={busy} onClick={() => void cancel()}>{tx(k('cancel'))}</Button>
