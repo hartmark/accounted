@@ -21,7 +21,6 @@ import {
   ExclamationCircleIcon,
   SpinnerIcon,
 } from '@/components/icons'
-import BankFetch from '@/components/banking/BankFetch'
 import type { BankFileFormatId } from '@/lib/import/bank-file/types'
 
 const FORMAT_NAMES: Record<string, string> = {
@@ -66,11 +65,12 @@ const EXPORT_PATH_KEYS: Partial<Record<BankFileFormatId, string>> = {
 }
 
 interface BankFileUploadStepProps {
-  onFileSelect: (file: File, formatOverride?: BankFileFormatId) => void
-  allowBankFetch?: boolean
+  onFileSelect: (file: File, formatOverride?: BankFileFormatId, origin?: { fetched?: boolean }) => void
   isLoading: boolean
   error: string | null
   errorTitle?: string | null
+  /** A neutral note shown above the bank fetches (a fetch that brought nothing new). */
+  info?: string | null
   detectedFormat?: string | null
   detectedFormatName?: string | null
   /** The uploaded file was recognized as a Skatteverket skattekontoutdrag. */
@@ -80,9 +80,9 @@ interface BankFileUploadStepProps {
 export default function BankFileUploadStep({
   onFileSelect,
   isLoading,
-  allowBankFetch = true,
   error,
   errorTitle,
+  info,
   detectedFormat,
   detectedFormatName,
   skattekontoDetected,
@@ -90,8 +90,6 @@ export default function BankFileUploadStep({
   const t = useTranslations('import')
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
   const [formatOverride, setFormatOverride] = useState<BankFileFormatId | undefined>(undefined)
-  // A fetched statement on its way into the wizard: the file picker waits for it.
-  const [fetchDelivering, setFetchDelivering] = useState(false)
 
   // A BG Max file (Bankgirot's deposit specification, crm#1170) comes as
   // .txt, .bgm, .dat or with no extension at all: the content decides what it is.
@@ -121,16 +119,10 @@ export default function BankFileUploadStep({
 
   return (
     <div className="space-y-6">
-      {allowBankFetch && <BankFetch bank="northmill" disabled={isLoading} onDeliveringChange={setFetchDelivering} onFile={file => {
-        setSelectedFile(file)
-        setFormatOverride('northmill')
-        onFileSelect(file, 'northmill')
-      }} />}
-      {allowBankFetch && <BankFetch bank="avanza" disabled={isLoading} onFile={file => {
-        setSelectedFile(file)
-        setFormatOverride('avanza')
-        onFileSelect(file, 'avanza')
-      }} />}
+      {info && (
+        <p role="status" className="rounded-lg border bg-muted/40 p-4 text-sm">{info}</p>
+      )}
+      {/* Avanza and Northmill are synced per account (Synka on Transaktioner and Konton), not here. */}
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
@@ -181,7 +173,7 @@ export default function BankFileUploadStep({
           <FileDropzone
             onFile={handleFile}
             accept={acceptedExtensions}
-            disabled={isLoading || fetchDelivering}
+            disabled={isLoading}
             invalid={!!error}
             label="Välj bankfil"
             className="relative p-8 text-center"

@@ -85,7 +85,7 @@ test('page controls: footer links are ignored, receipt controls and payment rows
     await page.route('https://www.hallon.se/**', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body: `<html><body>
       <nav><a href="/mina-sidor">Översikt</a><a href="/mina-sidor/betalningar">Betalningar</a><a href="/mina-sidor/installningar">Ändra inställningar</a></nav>
       <main><h1>Betalningar</h1>
-        <h3>2026-12-01</h3><a href="/mina-sidor/betalningar/202611180000000001">Bo 0700-00 00 02 Abonnemang För alla 5GB 80000002 Betald 9,00 kr</a>
+        <h3>2026-12-01</h3><a href="/mina-sidor/betalningar/202611180000000001">Elin 0737-08 00 83 Abonnemang För alla 5GB 80000002 Betald 9,00 kr</a>
         <h3>2026-11-16</h3><a href="/mina-sidor/betalningar/202611151111111111">Anna 0700-00 00 00 Abonnemang För alla 5GB 80000001 Betald 4,50 kr</a>
         <a href="/mina-sidor/betalningar/kvitto/80000001">Visa kvitto</a>
         <button>Betala nu</button><button>Visa fler</button>
@@ -138,7 +138,7 @@ test('the specification is filed next to its receipt, also when the receipt was 
 })
 
 test('the receipt number in a payment row is the unbroken digit run, not the spaced phone number', () => {
-  assert.equal(rowReceiptNumber('Bo 0700-00 00 02 Abonnemang För alla 5GB 80000002 Betald 9,00 kr'), '80000002')
+  assert.equal(rowReceiptNumber('Elin 0737-08 00 83 Abonnemang För alla 5GB 80000002 Betald 9,00 kr'), '80000002')
   assert.equal(rowReceiptNumber('Betald 9,00 kr'), null)
 })
 
@@ -154,7 +154,7 @@ test('a payment list with nothing new is refused at once, never handed over as a
     const page = await browser.newPage()
     await page.route('https://www.hallon.se/**', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body: `<html><body>
       <main><h1>Betalningar</h1>
-        <h3>2026-12-01</h3><a href="/mina-sidor/betalningar/202611180000000001">Bo 0700-00 00 02 Abonnemang För alla 5GB 80000002 Betald 9,00 kr</a>
+        <h3>2026-12-01</h3><a href="/mina-sidor/betalningar/202611180000000001">Elin 0737-08 00 83 Abonnemang För alla 5GB 80000002 Betald 9,00 kr</a>
         <h3>2026-11-16</h3><a href="/mina-sidor/betalningar/202611151111111111">Anna 0700-00 00 00 Abonnemang För alla 5GB 80000001 Betald 4,50 kr</a>
       </main></body></html>` }))
     await page.goto('https://www.hallon.se/mina-sidor/betalningar')

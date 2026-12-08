@@ -10,9 +10,9 @@ describe('avanza format: the statement account', () => {
   })
 
   it('reads the depå number the fetch worker tagged onto a name-only account', () => {
-    const csv = [header, '2026-11-30;Bolaget Depå (3100456);Utlåningsränta;-;-;-;-0,85;-;SEK;-;-'].join('\n')
+    const csv = [header, '2026-11-30;Bolaget Depå (4544920);Utlåningsränta;-;-;-;-0,85;-;SEK;-;-'].join('\n')
     const result = avanzaFormat.parse(csv)
-    expect(result.account?.account_number).toBe('3100456')
+    expect(result.account?.account_number).toBe('4544920')
     expect(result.transactions[0].amount).toBe(-0.85)
   })
 
