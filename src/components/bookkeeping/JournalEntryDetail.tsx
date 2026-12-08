@@ -1,7 +1,7 @@
 'use client'
 import { isLedgerCurrency } from '@/lib/bookkeeping/currency-utils'
 
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useRef } from 'react'
 import useSWR, { unstable_serialize, useSWRConfig } from 'swr'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
@@ -242,7 +242,13 @@ export default function JournalEntryDetail({ id, initialCompanyId, initialData }
   const dimensionsEnabled = settings?.dimensions_enabled === true
   const [retagLine, setRetagLine] = useState<RetagLine | null>(null)
   const [accrualPrefill, setAccrualPrefill] = useState<ManualAccrualPrefill | null>(null)
-  const retagLog = detail?.retag_log ?? []
+  // A failed log read (null) keeps the log this voucher last showed, marked with a retry; only a
+  // successful empty read clears it.
+  const lastRetagLog = useRef<{ key: string; log: NonNullable<JournalEntryDetailRead['retag_log']> } | null>(null)
+  const retagKey = `${company?.id ?? ''}:${id}`
+  if (detail?.retag_log) lastRetagLog.current = { key: retagKey, log: detail.retag_log }
+  const retagLogUnavailable = detail != null && detail.retag_log === null
+  const retagLog = detail?.retag_log ?? (lastRetagLog.current?.key === retagKey ? lastRetagLog.current.log : [])
   const fetchData = useCallback(async () => {
     try {
       await mutateDetail()
@@ -1223,8 +1229,9 @@ export default function JournalEntryDetail({ id, initialCompanyId, initialData }
                 before/after trail. Stays Swedish (voucher detail surface). Each
                 side shows the dimension's registry name and the code as logged:
                 codes are what the trail recorded, names can change later. */}
-            {dimensionsEnabled && retagLog.length > 0 && (
+            {dimensionsEnabled && (retagLog.length > 0 || retagLogUnavailable) && (
               <DetailSection kicker="Ändringshistorik för dimensioner">
+                {retagLogUnavailable && <LoadError title={t('retag_log_unavailable')} onRetry={() => void mutateDetail()} />}
                 <ul className="divide-y divide-border text-sm">
                   {retagLog.map((row) => {
                     const lineForRow = lines.find((l) => l.id === row.line_id)
