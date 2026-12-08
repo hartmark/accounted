@@ -83,6 +83,11 @@ export const TELE2_PORTAL = Object.freeze({
   skipLabel: /fakturahjälp|förstå|villkor|prislista|avtal|guide|frågor/i,
   contentPattern: /(\d+[,.]\d{2}\s*kr|\d+\s*kr\b|faktura|betalning)/i,
   rowNumber: rowInvoiceNumber,
+  // Mitt Tele2's login (choice of BankID, QR, "open the BankID app" wait) lives under /mitt-tele2 too.
+  loginVisible: async page => {
+    if (await page.getByRole('button', { name: /bankid|logga in/i }).first().isVisible()) return true
+    return page.getByText(/bankid-appen|väntar på bankid|legitimera dig|logga in på mitt tele2/i).first().isVisible()
+  },
   // A row ("Faktura 9100000001 1 249,00 kr") names the invoice too: amounts decide first.
   rowsFirst: true,
 })
