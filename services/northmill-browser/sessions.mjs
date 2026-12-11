@@ -14,15 +14,21 @@ export class Sessions {
     await this.sweep()
     const adapter = Object.hasOwn(this.adapters, bank) ? this.adapters[bank] : null
     if (!adapter) throw new Refusal('UNKNOWN_BANK')
-    const existing = [...this.rows.values()].find(row => row.owner === owner)
-    if (existing) {
+    const sameTask = row => row.bank === bank && row.paymentOrderId === options.paymentOrderId && row.paymentAttempt === (options.intent?.attempt ?? 1)
+    let existing = [...this.rows.values()].find(row => row.owner === owner)
+    if (existing && !sameTask(existing)) {
       if (existing.bank !== bank) throw new Refusal('SESSION_ACTIVE', 409)
-      return this.public(existing)
+      if (existing.state === 'failed') await this.remove(existing.id, owner)
+      else return this.handOver(existing, options)
+      // Another request may have started a session while the failed one closed.
+      existing = [...this.rows.values()].find(row => row.owner === owner)
+      if (existing && !sameTask(existing)) throw new Refusal('SESSION_ACTIVE', 409)
     }
+    if (existing) return this.public(existing)
     // A cancelled start still has Chromium opening: one browser per owner, and it counts against max.
     if ([...this.closing.values()].includes(owner)) throw new Refusal('BUSY', 409)
     if (this.rows.size + this.closing.size >= this.max) throw new Refusal('CAPACITY', 429)
-    const row = { id: randomUUID(), owner, bank, expiresAt: this.now() + this.ttl, state: 'starting', busy: false }
+    const row = { id: randomUUID(), owner, bank, paymentOrderId: options.paymentOrderId, paymentAttempt: options.intent?.attempt ?? 1, expiresAt: this.now() + this.ttl, state: 'starting', busy: false }
     this.rows.set(row.id, row)
     // Reserve before opening Chromium, including concurrent requests by the same owner.
     row.opening = adapter.open(organizationNumber, options).then(async browser => {
@@ -30,6 +36,24 @@ export class Sessions {
       row.browser = browser; row.state = 'login'
     }).catch(() => { row.state = 'failed'; row.error = 'BANK_UNAVAILABLE' })
     return this.public(row)
+  }
+  /**
+   * Continue in the owner's open bank login with another task. The session gets a new id, so
+   * whatever still holds the old one sees it as gone and can never reach the new task.
+   */
+  async handOver(row, options) {
+    const { id, owner } = row
+    const until = this.now() + 15_000
+    while (row.busy && this.now() < until) {
+      await new Promise(resolve => setTimeout(resolve, 100))
+      row = this.get(id, owner)
+    }
+    if (row.busy || !row.browser || typeof row.browser.handOver !== 'function' || !row.browser.handOver(options)) throw new Refusal('SESSION_ACTIVE', 409)
+    this.rows.delete(id)
+    const next = { id: randomUUID(), owner, bank: row.bank, paymentOrderId: options.paymentOrderId, paymentAttempt: options.intent?.attempt ?? 1,
+      expiresAt: this.now() + this.ttl, state: 'login', busy: false, browser: row.browser, opening: row.opening }
+    this.rows.set(next.id, next)
+    return this.public(next)
   }
   get(id, owner) {
     const row = this.rows.get(id)

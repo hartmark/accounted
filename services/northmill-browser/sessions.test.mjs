@@ -28,3 +28,29 @@ test('a start cancelled while Chromium opens keeps its slot until that browser h
   pending.slice(1).forEach(resolve => resolve())
   await sessions.close()
 })
+
+test('another payment continues in the open login under a new session id', async () => {
+  let opened = 0, idle = true, closed = 0
+  const taken = []
+  let release; const gate = new Promise(resolve => { release = resolve })
+  const sessions = new Sessions({ pay: { open: async () => { opened++; await gate; return { handOver: o => idle && Boolean(taken.push(o.paymentOrderId)), close: async () => { closed++ } } } },
+    other: { open: async () => ({ close: async () => {} }) } })
+  const first = await sessions.create('owner', '5566778899', 'pay', { paymentOrderId: 'one' })
+  // Still opening: nothing to hand over yet.
+  await assert.rejects(sessions.create('owner', '5566778899', 'pay', { paymentOrderId: 'two' }), { code: 'SESSION_ACTIVE' })
+  release()
+  await sessions.get(first.id, 'owner').opening
+  assert.equal((await sessions.create('owner', '5566778899', 'pay', { paymentOrderId: 'one' })).id, first.id)
+  idle = false
+  await assert.rejects(sessions.create('owner', '5566778899', 'pay', { paymentOrderId: 'two' }), { code: 'SESSION_ACTIVE' })
+  idle = true
+  await assert.rejects(sessions.create('owner', '5566778899', 'other', { paymentOrderId: 'two' }), { code: 'SESSION_ACTIVE' })
+  const second = await sessions.create('owner', '5566778899', 'pay', { paymentOrderId: 'two' })
+  assert.notEqual(second.id, first.id); assert.equal(opened, 1); assert.deepEqual(taken, ['two'])
+  assert.throws(() => sessions.get(first.id, 'owner'), { code: 'NOT_FOUND' })
+  sessions.get(second.id, 'owner').state = 'failed'
+  const third = await sessions.create('owner', '5566778899', 'pay', { paymentOrderId: 'three' })
+  await sessions.get(third.id, 'owner').opening
+  assert.equal(opened, 2); assert.equal(closed, 1)
+  await sessions.close(); assert.equal(closed, 2)
+})

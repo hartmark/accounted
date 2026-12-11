@@ -3,6 +3,8 @@ import { Refusal, allowedBankUrl, validCsv } from './policy.mjs'
 import { openSite, readDownload, SitePage, optionChecks } from './site.mjs'
 
 export const LOGIN_URL = 'https://www.northmill.com/se/foretag/app/portal/login'
+/** The start page after login: every account's card. */
+const START_URL = 'https://www.northmill.com/se/foretag/app/portal/feed'
 const ACCOUNTS_URL = 'https://www.northmill.com/se/foretag/app/portal/transactional/accounts'
 const COMPANY_PREFIX = 'LoginCompanyPortalSelectCompanyView_'
 const QR_ID = 'PortalLoginView_ScanStepQrCodeQrCodeImage'
@@ -197,6 +199,17 @@ export class BankPage extends SitePage {
     }
     // With several accounts at Northmill: the one to export (digits, without clearing).
     this.accountNumber = /^\d{4,25}$/.test(accountNumber || '') ? accountNumber : null
+  }
+  /** Export another account in the same login: the next autoExport starts over from the start page. */
+  retarget({ accountNumber, accountType = null }) {
+    this.accountNumber = /^\d{4,25}$/.test(accountNumber || '') ? accountNumber : null
+    this.accountType = accountType
+    this.savings = null; this.balance = null; this.lastStep = null; this.actions.clear()
+  }
+  async toStart() {
+    await this.page.goto(START_URL, { waitUntil: 'domcontentloaded', timeout: 25_000 })
+    await this.page.locator('[data-testid^="CompanyPortalFeedView_"]').first().waitFor({ state: 'visible', timeout: 15_000 })
+      .catch(() => { /* Logged out, or another start page: autoExport says which. */ })
   }
   async discover() {
     if (!allowedBankUrl(this.page.url())) throw new Refusal('BANK_ORIGIN_CHANGED', 502)

@@ -68,9 +68,10 @@ export function createServer(sessions, token) {
         if (!connector) throw new Refusal('UNKNOWN_BANK')
         const { organizationNumber: _org, bank: _bank, ...rest } = body
         const options = connector.parseOptions(rest)
+        if (bank === 'northmill-payment' && options.intent.companyId !== owner.split(':')[0]) throw new Refusal('COMPANY_MISMATCH')
         return json(await sessions.create(owner, body.organizationNumber, bank, options), 201)
       }
-      const match = /^\/sessions\/([0-9a-f-]{36})(?:\/(screen|file|action))?$/.exec(req.url)
+      const match = /^\/sessions\/([0-9a-f-]{36})(?:\/(screen|file|action|payment))?$/.exec(req.url)
       if (!match) throw new Refusal('NOT_FOUND', 404)
       const [, id, resource] = match
       if (!resource && req.method === 'DELETE') { await sessions.remove(id, owner); return json({ ok: true }) }
@@ -79,6 +80,11 @@ export function createServer(sessions, token) {
         if (['starting', 'failed', 'ready', 'listing', 'choose'].includes(row.state)) return json(sessions.public(row))
         const report = await sessions.use(id, owner, async active => {
           const status = await active.browser.status()
+          if (typeof active.browser.autoInspect === 'function' && !active.autoTried && status.state === 'accounts') {
+            active.autoTried = true
+            active.state = 'exporting'
+            return { ...sessions.public(active), actions: [], canExport: false, start: 'inspect' }
+          }
           // Banks that can export on their own start once the user is logged in (one attempt),
           // in the background: polls answer 'exporting' at once instead of waiting a minute.
           // Adding an account: list the accounts instead, the person picks which one to export.
@@ -95,7 +101,16 @@ export function createServer(sessions, token) {
           }
           return { ...sessions.public(active), ...status, ...(active.autoError ? { error: active.autoError } : {}) }
         })
-        if (report.start === 'list') {
+        if (report.start === 'inspect') {
+          delete report.start
+          void sessions.use(id, owner, async active => {
+            try { await active.browser.autoInspect(); active.state = 'accounts' }
+            catch (error) {
+              active.state = 'failed'; active.error = error instanceof Refusal ? error.code : 'BANK_LAYOUT_CHANGED'
+              console.warn('Bank payment inspection failed', { code: active.error })
+            }
+          }).catch(() => { /* Session closed or expired meanwhile. */ })
+        } else if (report.start === 'list') {
           delete report.start
           void sessions.use(id, owner, async active => {
             try {
@@ -127,6 +142,13 @@ export function createServer(sessions, token) {
           }).catch(() => { /* Session closed or expired meanwhile. */ })
         }
         return json(report)
+      }
+      if (resource === 'payment' && req.method === 'POST') {
+        const body = await readJson(req)
+        return json(await sessions.use(id, owner, active => {
+          if (typeof active.browser.payment !== 'function') throw new Refusal('INVALID_PAYMENT_OPERATION')
+          return active.browser.payment(body)
+        }, { wait: 15000 }))
       }
       if (resource === 'screen' && req.method === 'GET') {
         const png = await sessions.use(id, owner, active => active.browser.screen())

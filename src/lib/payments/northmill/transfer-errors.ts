@@ -1,0 +1,17 @@
+import type { TransferRefusal } from './transfer-plan'
+
+export const northmillTransferRefusals: Record<TransferRefusal, [string, string]> = {
+  savings_immediate_only: ['Uttag från sparkontot genomförs direkt. Välj dagens datum.', 'Savings withdrawals are immediate. Choose today.'],
+  savings_own_destination_required: ['Uttag från sparkontot kräver ett eget mappat konto som också är bankens förregistrerade uttagskonto.', 'Savings withdrawals require a mapped own account matching the bank-registered withdrawal account.'],
+  invalid_input: ['Kontrollera överföringens uppgifter.', 'Check the transfer details.'],
+  past_date: ['Betalningsdatumet får inte ligga i det förflutna.', 'The payment date cannot be in the past.'],
+  account_not_found: ['Ett valt konto finns inte i företaget.', 'A selected account does not belong to this company.'],
+  mapping_required: ['Båda kontona i en intern överföring måste vara mappade till aktiva bokföringskonton. Kontrollera även frånkontots koppling.', 'Both accounts in an internal transfer must map to active ledger accounts. Also check the source account mapping.'],
+  account_disabled: ['Ett valt konto är inaktiverat.', 'A selected account is disabled.'],
+  not_sek: ['Överföringen stöder för närvarande bara konton i SEK.', 'Transfers currently support SEK accounts only.'],
+  not_northmill: ['Välj ett aktivt Northmill-konto som frånkonto.', 'Choose an active Northmill account to transfer from.'],
+  same_account: ['Från- och tillkontot måste vara olika bankkonton med olika bokföringskonton.', 'The source and destination must be different bank accounts with different ledger accounts.'],
+  routing_missing: ['Kontots bankuppgifter saknas eller kan inte bekräftas mot bankens kontoidentitet. Kontrollera kontokopplingen.', 'Bank details are missing or cannot be confirmed against the bank account identity. Check the account mapping.'],
+  recipient_invalid: ['Kontrollera mottagarens clearingnummer och kontonummer.', 'Check the recipient clearing and account numbers.'],
+  mapping_changed: ['Kontokopplingen har ändrats. Granska överföringen igen före signering.', 'The account mapping changed. Review the transfer again before signing.'],
+}

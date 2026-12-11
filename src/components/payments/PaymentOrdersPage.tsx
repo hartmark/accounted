@@ -27,6 +27,8 @@ import { useBulkSelection } from '@/lib/hooks/use-bulk-selection'
 import { getErrorMessage, type ErrorLocale } from '@/lib/errors/get-error-message'
 import { cn, formatCurrency, formatDate, formatRowAmount } from '@/lib/utils'
 import { parsePaymentSigningReturn, stripPaymentSigningReturn, type PaymentSigningReturn } from '@/lib/payments/orders/return-url'
+import { paymentOrderEntry, PAYMENT_ORDER_ENTRY_PARAM } from './payment-order-entry'
+import { NorthmillTransferSettlementDialog } from './NorthmillTransferSettlementDialog'
 import { ApprovePaymentOrdersDialog } from './ApprovePaymentOrdersDialog'
 import { ResolvePaymentOrderDialog } from './ResolvePaymentOrderDialog'
 import { SignPaymentOrdersDialog } from './SignPaymentOrdersDialog'
@@ -60,6 +62,8 @@ import {
   unapprovePaymentOrders,
   ownerMustSignFor,
   signerKnownFor,
+  paymentOrderProviderAvailable,
+  northmillReconnectAvailable,
   type CompanyVerification,
   type PaymentOrder,
   type PaymentsAvailability,
@@ -96,6 +100,9 @@ export function PaymentOrdersPage() {
   // Its own dialog: it opens while the cancel dialog is still closing.
   const { dialogProps: releaseDialogProps, confirm: confirmRelease } = useDestructiveConfirm()
 
+  const [settlingTransfer, setSettlingTransfer] = useState<string | null>(null)
+  const tNative = useTranslations('northmill_signing')
+  const [northmillEnabled, setNorthmillEnabled] = useState(false)
   const [availability, setAvailability] = useState<PaymentsAvailability | null>(null)
   /**
    * The last availability read failed. Kept apart from a real "not
@@ -142,7 +149,9 @@ export function PaymentOrdersPage() {
   )
 
   const load = useCallback(async () => {
-    const [avail, list, links] = await Promise.allSettled([fetchPaymentsAvailability(), listPaymentOrders(), listOpenSigningLinks()])
+    const [avail, list, links, native] = await Promise.allSettled([fetchPaymentsAvailability(), listPaymentOrders(), listOpenSigningLinks(),
+      fetch('/api/payments/northmill/session', { cache: 'no-store' }).then(r => r.ok ? r.json() : { enabled: false })])
+    if (native.status === 'fulfilled') setNorthmillEnabled(native.value.enabled === true)
     const availabilityValue = avail.status === 'fulfilled' ? avail.value : null
     if (availabilityValue) setAvailability(availabilityValue)
     else setAvailability((current) => current ?? { available: false, reason: null, provider: null, accounts: [], signer_known: false })
@@ -213,6 +222,7 @@ export function PaymentOrdersPage() {
   // parameters. The URL carries a flag, never the outcome; the poll tells the truth.
   const searchParams = useSearchParams()
   const returnHandled = useRef(false)
+  const entryHandled = useRef<string | null>(null)
   useEffect(() => {
     if (returnHandled.current || orders === null || availability === null) return
     const parsed = parsePaymentSigningReturn(searchParams)
@@ -226,6 +236,26 @@ export function PaymentOrdersPage() {
     window.history.replaceState(window.history.state, '', stripPaymentSigningReturn(window.location.href))
   }, [orders, availability, searchParams])
 
+  // An invoice names its existing order. Awaiting BankID is polled, never recreated.
+  useEffect(() => {
+    const id = searchParams.get(PAYMENT_ORDER_ENTRY_PARAM)
+    if (!id || entryHandled.current === id || returnHandled.current || parsePaymentSigningReturn(searchParams) ||
+        orders === null || availability === null || !canWrite) return
+    entryHandled.current = id
+    const entry = paymentOrderEntry(id, orders, availability, northmillEnabled)
+    if (entry?.kind === 'approve') setApproving(entry.orders)
+    else if (entry?.kind === 'resolve') setResolving(entry.order)
+    else if (entry) {
+      if (entry.kind === 'follow') setResume({ batchId: entry.batchId, result: 'ok', code: null })
+      if (entry.kind === 'restart') setSignAgainBatch(entry.batchId)
+      if (entry.kind === 'second') setSecondSignatureBatch(entry.batchId)
+      setSigning(entry.orders)
+    }
+    const url = new URL(window.location.href)
+    url.searchParams.delete(PAYMENT_ORDER_ENTRY_PARAM)
+    window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash)
+  }, [orders, availability, northmillEnabled, canWrite, searchParams])
+
   // No explicit clear: an order that signing, approval or a resolve moves out
   // of "Att signera" leaves the selection when the reload lands.
   const refresh = useCallback(() => {
@@ -234,7 +264,7 @@ export function PaymentOrdersPage() {
     })
   }, [load])
 
-  const available = availability?.available ?? false
+  const available = (availability?.available ?? false) || northmillEnabled
   const linkByOrder = useMemo(() => openLinksByOrder(openLinks), [openLinks])
   const bySection = useMemo(() => {
     const groups = new Map<PaymentOrderSection, PaymentOrder[]>()
@@ -248,14 +278,14 @@ export function PaymentOrdersPage() {
   const toSign = useMemo(() => bySection.get('to_sign') ?? [], [bySection])
   // The selection holds only orders still waiting to be signed: a reload that
   // moves one on (signed elsewhere, refused) drops it from the bar.
-  const toSignIds = useMemo(() => (available && canWrite ? toSign.map((o) => o.id) : []), [toSign, available, canWrite])
+  const toSignIds = useMemo(() => (canWrite ? toSign.filter(o => o.provider !== 'northmill' && paymentOrderProviderAvailable(o, availability, northmillEnabled)).map(o => o.id) : []), [toSign, availability, northmillEnabled, canWrite])
   const selection = useBulkSelection(toSignIds)
   const selected = selection.selectedIds
   const selectedOrders = toSign.filter((o) => selected.has(o.id))
   // One signing = one account and one currency (the server refuses a mix):
   // the first selected order decides which others may join.
   const anchor = selectedOrders[0] ?? null
-  const selectable = (o: PaymentOrder) => !anchor || (o.cash_account_id === anchor.cash_account_id && o.currency === anchor.currency)
+  const selectable = (o: PaymentOrder) => o.provider !== 'northmill' && paymentOrderProviderAvailable(o, availability, northmillEnabled) && (!anchor || (o.cash_account_id === anchor.cash_account_id && o.currency === anchor.currency))
   const selectableToSign = toSign.filter(selectable)
   const allSelected = selectableToSign.length > 0 && selectableToSign.every((o) => selected.has(o.id))
 
@@ -422,16 +452,19 @@ export function PaymentOrdersPage() {
       title={t('title')}
       help={<HelpPopover>{t('help_body')}</HelpPopover>}
       action={
-        available && canWrite ? (
+        canWrite && (northmillEnabled || availability?.available) ? (
           <div className="flex flex-wrap items-center gap-2">
-            <Button size="toolbar" variant="outline" onClick={() => setEnteringPayment(true)}>
-              <PlusIcon className="h-4 w-4" />
-              {t('new_manual_payment')}
-            </Button>
-            <Button size="toolbar" variant="outline" onClick={() => setPayingSkattekonto(true)}>
-              <PlusIcon className="h-4 w-4" />
-              {t('new_skattekonto_payment')}
-            </Button>
+            {northmillEnabled && <Button asChild size="toolbar" variant="outline"><Link href="/northmill-transfers"><PlusIcon className="h-4 w-4" />{tNative('new_transfer')}</Link></Button>}
+            {availability?.available && availability.provider !== 'northmill' && <>
+              <Button size="toolbar" variant="outline" onClick={() => setEnteringPayment(true)}>
+                <PlusIcon className="h-4 w-4" />
+                {t('new_manual_payment')}
+              </Button>
+              <Button size="toolbar" variant="outline" onClick={() => setPayingSkattekonto(true)}>
+                <PlusIcon className="h-4 w-4" />
+                {t('new_skattekonto_payment')}
+              </Button>
+            </>}
           </div>
         ) : undefined
       }
@@ -652,12 +685,21 @@ export function PaymentOrdersPage() {
                       )
                       const actions = canWrite && (
                         <>
-                          {order.status === 'draft' && available && (
+                          {northmillReconnectAvailable(order) && northmillEnabled && (
+                            <button type="button" className={QUIET_LINK_CLASS} onClick={() => setSigning([order])}>{tNative('reconnect')}</button>
+                          )}
+                          {order.provider === 'northmill' && order.status === 'awaiting_signature' && order.batch_id && northmillEnabled && (
+                            <button type="button" className={QUIET_LINK_CLASS} onClick={() => { setSignAgainBatch(order.batch_id); setSigning([order]) }}>{tNative('follow_signing')}</button>
+                          )}
+                          {order.provider === 'northmill' && order.transfer_snapshot?.kind === 'internal' && ['accepted', 'executed'].includes(order.status) && !order.matched_credit_transaction_id && (
+                            <button type="button" className={QUIET_LINK_CLASS} onClick={() => setSettlingTransfer(order.id)}>{tNative('settle')}</button>
+                          )}
+                          {order.status === 'draft' && (order.provider === 'northmill' || paymentOrderProviderAvailable(order, availability, northmillEnabled)) && (
                             <button type="button" className={QUIET_LINK_CLASS} onClick={() => setApproving([order])} disabled={busyId !== null}>
                               {t('approve_one')}
                             </button>
                           )}
-                          {order.status === 'approved' && available && (
+                          {order.status === 'approved' && paymentOrderProviderAvailable(order, availability, northmillEnabled) && (
                             <button type="button" className={QUIET_LINK_CLASS} onClick={() => setSigning([order])} disabled={busyId !== null}>
                               {t('sign_one')}
                             </button>
@@ -667,17 +709,17 @@ export function PaymentOrdersPage() {
                               {t('unapprove')}
                             </button>
                           )}
-                          {order.sign_again && available && (
+                          {order.sign_again && paymentOrderProviderAvailable(order, availability, northmillEnabled) && (
                             <button type="button" className={QUIET_LINK_CLASS} onClick={() => signAgain(order)} disabled={busyId !== null}>
-                              {t('sign_again')}
+                              {order.provider === 'northmill' ? tNative('sign_payment') : t('sign_again')}
                             </button>
                           )}
-                          {order.sign_second && available && (
+                          {order.sign_second && paymentOrderProviderAvailable(order, availability, northmillEnabled) && (
                             <button type="button" className={QUIET_LINK_CLASS} onClick={() => signSecond(order)} disabled={busyId !== null}>
                               {t('sign_second')}
                             </button>
                           )}
-                          {held && available && (
+                          {held && paymentOrderProviderAvailable(order, availability, northmillEnabled) && (
                             <button type="button" className={QUIET_LINK_CLASS} onClick={() => setResolving(order)} disabled={busyId !== null}>
                               {t('resolve')}
                             </button>
@@ -799,6 +841,7 @@ export function PaymentOrdersPage() {
 
       <DestructiveConfirmDialog {...dialogProps} />
       <DestructiveConfirmDialog {...releaseDialogProps} />
+      {settlingTransfer && <NorthmillTransferSettlementDialog orderId={settlingTransfer} onClose={() => setSettlingTransfer(null)} onDone={() => void load()} />}
       {approving && (
         <ApprovePaymentOrdersDialog
           orders={approving}
