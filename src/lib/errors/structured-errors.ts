@@ -14784,6 +14784,11 @@ const PAYMENT_ORDERS: Record<string, StructuredErrorEntry> = {
     message_sv: 'Det valda kontot kan inte användas för betalningar via banken. Välj ett svenskt kronkonto med IBAN.',
     message_en: 'The selected account cannot be used for bank payments. Choose a Swedish krona account with an IBAN.',
   },
+  PAYMENT_TRANSFER_REVIEW_REQUIRED: {
+    httpStatus: 409,
+    message_sv: 'Betalningens uppgifter och kontokopplingar behöver granskas och bekräftas igen innan du godkänner.',
+    message_en: 'Review and confirm the payment details and account mappings again before approving.',
+  },
   PAYMENT_ORDERS_PAYEE_CONFIRMATION_REQUIRED: {
     httpStatus: 409,
     message_sv: 'Kontot har inte bekräftats för leverantören än, eller skiljer sig från kontot på leverantörskortet. Kontrollera kontot och bekräfta det för varje faktura innan du godkänner.',

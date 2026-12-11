@@ -6,9 +6,7 @@ export function bankBrowserOriginAllowed(request: Request) {
   return request.headers.get('origin') === getCanonicalAppOrigin()
 }
 
-export function bankBrowserConfigured() {
-  return Boolean(process.env.NORTHMILL_BROWSER_SOCKET && process.env.NORTHMILL_BROWSER_TOKEN)
-}
+export { bankBrowserConfigured } from './config'
 
 /** Private Unix socket: no public browser-worker port and no browser-held worker token. */
 export async function bankBrowserRequest(companyId: string, userId: string, path: string, method = 'GET', body?: unknown) {

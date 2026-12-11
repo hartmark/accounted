@@ -19,6 +19,8 @@ import type { PaymentPacksView, ScheduledPacks } from '@/lib/stripe/payment-pack
 export type { PaymentOrderStatus, VerificationState, PaymentsReadiness, PaymentPacksView, ScheduledPacks, SkattekontoPaymentWarning }
 
 export interface PayableAccount {
+  provider?: string
+
   id: string
   name: string | null
   ledger_account: string
@@ -80,11 +82,13 @@ export interface StartedVerification {
   state: VerificationState
 }
 
-export type PayeeType = 'bankgiro' | 'plusgiro' | 'bank_account' | 'iban'
+export type PayeeType = 'bankgiro' | 'plusgiro' | 'bank_account' | 'iban' | 'own_account'
 export type PayeeCheck = 'unchecked' | 'known' | 'new' | 'changed'
 
 /** A payment_orders row as GET /api/payments/orders lists it (named columns, never internals). */
 export interface PaymentOrder {
+  purpose?: 'supplier_invoice' | 'skattekonto' | 'salary' | 'account_transfer'
+  transfer_snapshot?: import('@/lib/payments/northmill/transfer-plan').NorthmillTransferPlan | null
   id: string
   supplier_invoice_id: string | null
   /** The salary run and employee a salary payment pays; null for every other payment. */
@@ -111,7 +115,7 @@ export interface PaymentOrder {
    * pay on a salary run; manual: a payment a person entered by hand under
    * Betalningar (none of them has a supplier invoice).
    */
-  payee_source: 'invoice' | 'supplier' | 'skatteverket' | 'employee' | 'manual'
+  payee_source: 'invoice' | 'supplier' | 'skatteverket' | 'employee' | 'manual' | 'transfer'
   payee_check: PayeeCheck
   reference_type: 'ocr' | 'message'
   reference: string
@@ -131,6 +135,7 @@ export interface PaymentOrder {
   signed_at: string | null
   executed_at: string | null
   cancelled_at: string | null
+  matched_credit_transaction_id?: string | null
   matched_at: string | null
   created_at: string
   updated_at: string
@@ -287,6 +292,14 @@ export class PaymentsClientError extends Error {
     const code = (this.body as { error?: { code?: unknown } } | null)?.error?.code
     return typeof code === 'string' ? code : null
   }
+}
+
+/** Native worker refusals and provider refusals share the same translated vocabulary. */
+export function northmillFailureCode(error: unknown): string | null {
+  if (!(error instanceof PaymentsClientError)) return null
+  const body = error.body as { error?: string | { code?: string; details?: { provider_code?: string } } } | null
+  const value = body?.error
+  return typeof value === 'string' ? value : value?.details?.provider_code ?? value?.code ?? null
 }
 
 async function send<T>(input: string, init?: RequestInit): Promise<T> {
@@ -455,7 +468,7 @@ export function fetchPaymentsAvailability(): Promise<PaymentsAvailability> {
 export function paymentReadinessFor(availability: PaymentsAvailability, account: PayableAccount | null): PaymentsReadiness {
   return paymentsReadiness({
     available: availability.available,
-    accounts: account ? [{ payable: account.payable, account_context: account.account_context ?? 'corporate' }] : [],
+    accounts: account ? [{ provider: account.provider, payable: account.payable, account_context: account.account_context ?? 'corporate' }] : [],
     verification: availability.verification ?? null,
   })
 }
@@ -701,6 +714,7 @@ export function approvePaymentOrders(input: {
   confirmedPayeeInvoiceIds: string[]
   /** Orders without an invoice (a manual payment) whose new account the person confirmed. */
   confirmedPayeeOrderIds?: string[]
+  confirmedTransferDigests?: Record<string, string>
 }): Promise<{ approved: string[] }> {
   return send<{ approved: string[] }>('/api/payments/orders/approve', {
     method: 'POST',
@@ -708,6 +722,7 @@ export function approvePaymentOrders(input: {
       order_ids: input.orderIds,
       confirmed_payee_invoice_ids: input.confirmedPayeeInvoiceIds,
       ...(input.confirmedPayeeOrderIds?.length ? { confirmed_payee_order_ids: input.confirmedPayeeOrderIds } : {}),
+      confirmed_transfer_digests: input.confirmedTransferDigests,
     }),
   })
 }
@@ -880,9 +895,12 @@ export function orderGiroForLookup(order: Pick<PaymentOrder, 'payee_type' | 'pay
 export function payeeLabel(
   order: Pick<PaymentOrder, 'payee_type' | 'payee_bankgiro' | 'payee_plusgiro' | 'payee_clearing' | 'payee_account' | 'payee_iban'> & {
     payee_source?: PaymentOrder['payee_source']
+    payee_name?: string
   },
 ): string {
   switch (order.payee_type) {
+    case 'own_account':
+      return order.payee_name ?? ''
     case 'bankgiro': {
       const bg = order.payee_bankgiro ?? ''
       return bg.length > 4 ? `BG ${bg.slice(0, -4)}-${bg.slice(-4)}` : `BG ${bg}`
@@ -897,6 +915,19 @@ export function payeeLabel(
     case 'iban':
       return order.payee_iban ?? ''
   }
+}
+
+/** An order with a recorded provider cannot be signed through another provider's availability. */
+export function paymentOrderProviderAvailable(
+  order: Pick<PaymentOrder, 'provider'>, availability: Pick<PaymentsAvailability, 'available' | 'provider'> | null, northmill = false,
+): boolean {
+  if (order.provider === 'northmill') return northmill || availability?.available === true && availability.provider === 'northmill'
+  return availability?.available === true && (!order.provider || order.provider === availability.provider)
+}
+
+/** Existing native payments can reopen the bank connection for status reads and cancellation. */
+export function northmillReconnectAvailable(order: Pick<PaymentOrder, 'provider' | 'status'>): boolean {
+  return order.provider === 'northmill' && (order.status === 'submitted' || order.status === 'accepted')
 }
 
 /** The name the list shows for an order: the supplier, then the invoice number. */

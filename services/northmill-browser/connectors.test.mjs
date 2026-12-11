@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { CONNECTORS } from './connectors.mjs'
 
 test('every connector has the shared shape', () => {
-  assert.deepEqual(Object.keys(CONNECTORS).sort(), ['avanza', 'hallon', 'northmill', 'tele2'])
+  assert.deepEqual(Object.keys(CONNECTORS).sort(), ['avanza', 'hallon', 'northmill', 'northmill-payment', 'northmill-payment-inspection', 'tele2'])
   for (const [id, c] of Object.entries(CONNECTORS)) {
     assert.equal(c.id, id)
     assert.equal(typeof c.Adapter.prototype.open, 'function')

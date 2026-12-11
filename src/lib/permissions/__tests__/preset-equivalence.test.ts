@@ -56,6 +56,11 @@ const HAND_ROLLED_GATES: Readonly<Record<string, Gate>> = {
   'POST /api/import/hallon/:id/:resource': 'write',
   'DELETE /api/import/tele2/:id': 'write',
   'POST /api/import/tele2/:id/:resource': 'write',
+  'DELETE /api/import/northmill-payment-inspection/:id': 'write',
+  'POST /api/import/northmill-payment-inspection/:id/:resource': 'write',
+  // northmillSessionResource (lib/payments/northmill/session-route.ts) passes requireWrite.
+  'DELETE /api/payments/northmill/session/:id': 'write',
+  'POST /api/payments/northmill/session/:id/:resource': 'write',
   // The assistant: requireAuth and a membership; the handler refuses only the invoicer.
   'POST /api/agent/ask': 'reader',
   'POST /api/agent/invoke': 'reader',
