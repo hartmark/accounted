@@ -381,7 +381,10 @@ const KNOWN_STALE_ON_CONFLICT: Record<string, string> = {}
 // buildInvoiceWriteData's invoiceFields and its row insert spreads the
 // builder's items, exactly as POST /api/invoices does, so each copy writes
 // the columns the shared builder writes for a new invoice.
-const UNRESOLVED_CEILING = 473
+// 475 (2026-12-11): +2 for the payout recipients route
+// (app/api/payments/northmill/recipients/route.ts): one account object both
+// looks the recipient up and is stored with it, so the two cannot differ.
+const UNRESOLVED_CEILING = 475
 
 /**
  * Floor on statically resolved column references. Guards the guard: if a change
