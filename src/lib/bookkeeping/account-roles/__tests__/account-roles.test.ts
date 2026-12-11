@@ -51,6 +51,7 @@ const SE_EXPECTED: Record<AccountRole, { account: string; name: string }> = {
   output_vat_reverse_charge_25: { account: '2614', name: 'Utgående moms omvänd betalskyldighet, 25 %' },
   payment_provider_balance: { account: '1686', name: 'Fordringar för kontokort och kuponger' },
   staff_wellness: { account: '7699', name: 'Övriga personalkostnader' },
+  salary_liability: { account: '2821', name: 'Löneskulder' },
 }
 
 function caught(fn: () => unknown): AccountRoleError {

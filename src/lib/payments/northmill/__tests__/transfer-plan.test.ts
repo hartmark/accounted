@@ -1,5 +1,7 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createQueuedMockSupabase } from '@/tests/helpers'
+const { pots } = vi.hoisted(() => ({ pots: vi.fn() }))
+vi.mock('../payout-pots', () => ({ payoutPots: pots }))
 import { planNorthmillTransfer, revalidateNorthmillTransfer } from '../transfer-plan'
 
 const { supabase, enqueue, reset } = createQueuedMockSupabase()
@@ -15,7 +17,8 @@ function seed(rows: unknown[] = [source(), target()], ledgers = ['1930', '1931']
   enqueue({ data: ledgers.map(account_number => ({ account_number })), error: null })
 }
 const plan = (body: unknown = input()) => planNorthmillTransfer(supabase as never, 'company-1', body, today)
-beforeEach(() => reset())
+const held = (available_ore: number) => [{ type: 'expense', available_ore }, { type: 'dividend', available_ore: 0 }, { type: 'salary', available_ore: 0 }]
+beforeEach(() => { reset(); pots.mockReset().mockResolvedValue(held(1_000_000)) })
 
 describe('Northmill transfer review planning', () => {
   it('resolves both own accounts and their active mappings from the same company', async () => {
@@ -38,8 +41,12 @@ describe('Northmill transfer review planning', () => {
     expect(await plan()).toEqual({ ok: false, reason: 'savings_immediate_only' })
     reset(); seed([savings, business])
     expect((await plan({ ...input(), execution_date: today })).ok).toBe(true)
+    for (const patch of [{ bank_name: 'Avanza Bank' }, { bank_name: null }, { external_uid: 'ocr:9876543210' }]) {
+      reset(); seed([savings, { ...business, ...patch }])
+      expect(await plan({ ...input(), execution_date: today })).toEqual({ ok: false, reason: 'savings_own_destination_required' })
+    }
     reset(); seed([savings])
-    expect(await plan({ kind: 'external', from_cash_account_id: fromId, amount_ore: 1000, execution_date: today, message: 'Fixture transfer', recipient: { name: 'Other', clearing: '1234', account: '1234567' } }))
+    expect(await plan({ kind: 'external', payout_type: 'other', from_cash_account_id: fromId, amount_ore: 1000, execution_date: today, message: 'Fixture transfer', recipient: { name: 'Other', clearing: '1234', account: '1234567' } }))
       .toEqual({ ok: false, reason: 'savings_own_destination_required' })
   })
   it('refuses either missing mapping and accounts outside the company', async () => {
@@ -69,12 +76,12 @@ describe('Northmill transfer review planning', () => {
   })
   it('validates external bank routing without requiring a destination mapping', async () => {
     seed([source()], ['1930'])
-    const result = await plan({ kind: 'external', from_cash_account_id: fromId, amount_ore: 125050, execution_date: '2026-12-15', message: 'Ersättning',
+    const result = await plan({ kind: 'external', payout_type: 'other', from_cash_account_id: fromId, amount_ore: 125050, execution_date: '2026-12-15', message: 'Ersättning',
       recipient: { name: 'Mottagaren', clearing: '1234', account: '123 4567' } })
     expect(result.ok).toBe(true)
     if (result.ok) { expect(result.plan.to).toBeNull(); expect(result.plan.recipient).toEqual({ name: 'Mottagaren', clearing: '1234', account: '1234567' }) }
     reset(); seed([source()], ['1930'])
-    expect(await plan({ kind: 'external', from_cash_account_id: fromId, amount_ore: 125050, execution_date: '2026-12-15', message: 'Ersättning',
+    expect(await plan({ kind: 'external', payout_type: 'other', from_cash_account_id: fromId, amount_ore: 125050, execution_date: '2026-12-15', message: 'Ersättning',
       recipient: { name: 'Mottagaren', clearing: 'xx', account: '1234567' } })).toEqual({ ok: false, reason: 'recipient_invalid' })
   })
   it('supports a mapped own account in another bank when physical routing is known', async () => {
@@ -110,5 +117,41 @@ describe('Northmill transfer review planning', () => {
   it('fails visibly on database read failures', async () => {
     enqueue({ data: null, error: { code: 'database_unavailable' } })
     await expect(plan()).rejects.toMatchObject({ code: 'database_unavailable' })
+  })
+  describe('payouts', () => {
+    const payout = (patch: Record<string, unknown> = {}) => ({ kind: 'external', payout_type: 'expense', from_cash_account_id: fromId, amount_ore: 125050,
+      execution_date: '2026-12-15', message: 'Payout', recipient: { name: 'Anna', clearing: '1234', account: '1234567' }, ...patch })
+    const employee = { first_name: 'Anna', last_name: 'Test', clearing_number: '1234', bank_account_number: '123 4567' }
+    const run = (patch?: Record<string, unknown>) => { reset(); seed([source()], ['1930']); enqueue({ data: [employee] }); return plan(payout(patch)) }
+    it('requires a type for every external transfer and refuses one on an internal transfer', async () => {
+      expect(await run({ payout_type: undefined })).toEqual({ ok: false, reason: 'payout_type_required' })
+      expect(await run({ payout_type: 'bonus' })).toEqual({ ok: false, reason: 'invalid_input' })
+      expect(await plan({ ...input(), payout_type: 'expense' })).toEqual({ ok: false, reason: 'invalid_input' })
+    })
+    it('pays up to exactly what the chosen pot has left, never from another pot', async () => {
+      pots.mockResolvedValue(held(125050))
+      expect(await run()).toMatchObject({ ok: true, plan: { payout_type: 'expense' } })
+      expect(await run({ amount_ore: 125051 })).toEqual({ ok: false, reason: 'payout_not_covered' })
+      expect(await run({ payout_type: 'dividend', amount_ore: 1 })).toEqual({ ok: false, reason: 'payout_not_covered' })
+    })
+    it('refuses rather than pays when the books cannot be read', async () => {
+      pots.mockRejectedValue(new Error('unreadable'))
+      await expect(run()).rejects.toThrow('unreadable')
+    })
+    it('makes the type part of the reviewed digest', async () => {
+      const a = await run(); pots.mockResolvedValue([{ type: 'salary', available_ore: 1_000_000 }]); const b = await run({ payout_type: 'salary' })
+      expect(a.ok && b.ok && a.plan.digest !== b.plan.digest).toBe(true)
+    })
+    it('pays a pot only to an employee', async () => {
+      for (const payout_type of ['expense', 'dividend', 'salary']) {
+        reset(); seed([source()], ['1930']); enqueue({ data: [{ ...employee, bank_account_number: '7654321' }] })
+        expect(await plan(payout({ payout_type }))).toEqual({ ok: false, reason: 'payout_employee_required' })
+      }
+    })
+    it('refuses another payment to the account of an employee', async () => {
+      expect(await run({ payout_type: 'other' })).toEqual({ ok: false, reason: 'payout_type_employee' })
+      reset(); seed([source()], ['1930']); enqueue({ data: [] })
+      expect((await plan(payout({ payout_type: 'other' }))).ok).toBe(true)
+    })
   })
 })

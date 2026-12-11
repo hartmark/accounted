@@ -376,7 +376,10 @@ const KNOWN_STALE_ON_CONFLICT: Record<string, string> = {}
 // lines embed only with ?include=lines, so a request without it runs the
 // query it ran before. Both arms are the file's JE_COLUMNS and
 // JE_LINE_COLUMNS constants.
-const UNRESOLVED_CEILING = 471
+// 473 (2026-12-11): +2 for the payout recipients route
+// (app/api/payments/northmill/recipients/route.ts): one account object both
+// looks the recipient up and is stored with it, so the two cannot differ.
+const UNRESOLVED_CEILING = 473
 
 /**
  * Floor on statically resolved column references. Guards the guard: if a change

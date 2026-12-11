@@ -69,6 +69,8 @@ export const SE_BAS_ACCOUNT_ROLES: Readonly<Record<AccountRole, string>> = Objec
   payment_provider_balance: '1686',
   /** 7699 Övriga personalkostnader. */
   staff_wellness: '7699',
+  /** 2821 Löneskulder. */
+  salary_liability: '2821',
 })
 
 /**

@@ -27,7 +27,7 @@ export function NorthmillSigningFlow({ orders, closeButton, onSentToBank, onStag
   const failureText = (error: unknown) => providerCodeText(t, northmillFailureCode(error)) ?? t('failed')
   const canSign = orders[0]?.status === 'approved' || Boolean(pendingBatchId && orders[0]?.status === 'submitted' && session?.payment?.state === 'draft_created')
   // Opened only to read the payment's status: no signing can start from here.
-  const statusOnly = !pendingBatchId && !resume && ['submitted', 'accepted'].includes(orders[0]?.status ?? '')
+  const statusOnly = !pendingBatchId && !resume && (orders[0]?.status === 'submitted' || orders[0]?.status === 'accepted')
   const followBatchId = orders[0]?.status === 'awaiting_signature' ? pendingBatchId : null
   const root = `/api/payments/northmill/session/${orderId}`
   async function send(url: string, data?: unknown) {
