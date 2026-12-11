@@ -95,6 +95,8 @@ export const ACCOUNT_ROLES = [
    * for a sale until its payout reaches the bank.
    */
   'payment_provider_balance',
+  /** Net pay owed to employees and not paid out yet. */
+  'salary_liability',
 ] as const
 
 export type AccountRole = (typeof ACCOUNT_ROLES)[number]

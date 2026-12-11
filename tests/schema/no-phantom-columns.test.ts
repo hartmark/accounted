@@ -364,7 +364,10 @@ const KNOWN_STALE_ON_CONFLICT: Record<string, string> = {}
 // (lib/salary/pay-inputs.ts): one statement for every row of a request,
 // mapped from the resolved rows like the worked-days upsert, so a retry
 // converges in one write. Its columns are literals in that one mapping.
-const UNRESOLVED_CEILING = 468
+// 470 (2026-12-11): +2 for the payout recipients route
+// (app/api/payments/northmill/recipients/route.ts): one account object both
+// looks the recipient up and is stored with it, so the two cannot differ.
+const UNRESOLVED_CEILING = 470
 
 /**
  * Floor on statically resolved column references. Guards the guard: if a change

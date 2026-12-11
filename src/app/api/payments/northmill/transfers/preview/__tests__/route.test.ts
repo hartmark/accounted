@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createQueuedMockSupabase } from '@/tests/helpers'
-const { supabase } = createQueuedMockSupabase()
+const { supabase, enqueue } = createQueuedMockSupabase()
 const auth = vi.fn(), write = vi.fn(), plan = vi.fn()
 vi.mock('@/lib/auth/require-auth', () => ({ requireAuth: (...args: unknown[]) => auth(...args) }))
 vi.mock('@/lib/auth/require-write', () => ({ requireWritePermission: (...args: unknown[]) => write(...args) }))
@@ -43,6 +43,11 @@ describe('Northmill transfer preview route', () => {
     expect(response.headers.get('cache-control')).toBe('no-store')
     expect(await response.json()).toEqual({ data: { digest: 'review', kind: 'internal' } })
     expect(plan).toHaveBeenCalledWith(supabase, 'company-1', input)
+  })
+  it('warns when earlier payments to the recipient went to another account', async () => {
+    plan.mockResolvedValueOnce({ ok: true, plan: { digest: 'review', kind: 'external', recipient: { name: 'Anna', clearing: '9751', account: '7654321' } } })
+    enqueue({ data: [{ payee_name: 'Anna', payee_clearing: '9751', payee_account: '1234567', transfer_snapshot: { kind: 'external' } }] })
+    expect((await (await POST(request(), params)).json()).recipient_check).toEqual({ status: 'changed', previous: '9751-1234567' })
   })
   it('returns 404 for a foreign or missing account and a structured mapping refusal', async () => {
     plan.mockResolvedValueOnce({ ok: false, reason: 'account_not_found' })

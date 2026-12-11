@@ -35,7 +35,8 @@ export interface TransferAccountSnapshot {
   native_ocr: string | null
 }
 export type TransferRefusal = 'savings_immediate_only' | 'savings_own_destination_required' | 'invalid_input' | 'past_date' | 'account_not_found' | 'mapping_required' |
-  'account_disabled' | 'not_sek' | 'not_northmill' | 'same_account' | 'routing_missing' | 'recipient_invalid' | 'mapping_changed'
+  'account_disabled' | 'not_sek' | 'not_northmill' | 'same_account' | 'routing_missing' | 'recipient_invalid' | 'mapping_changed' |
+  'payout_type_required' | 'payout_type_employee' | 'payout_employee_required' | 'payout_not_covered'
 export function snapshot(row: MappedAccount): TransferAccountSnapshot {
   const routing = resolveDomesticBankAccount(row.clearing_number, row.account_number)
   // Connected accounts' printable payee fields may name a DIFFERENT account. Use them only

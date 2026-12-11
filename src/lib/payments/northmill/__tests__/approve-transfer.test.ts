@@ -34,6 +34,12 @@ describe('approving a saved Northmill transfer', () => {
       .toMatchObject({ ok: false, code: 'PAYMENT_TRANSFER_REVIEW_REQUIRED', details: { reason: 'mapping_changed' } })
     expect(db.findCalls('payment_orders', 'update')).toEqual([])
   })
+  it('says why when the books no longer cover the payout', async () => {
+    revalidate.mockResolvedValueOnce({ ok: false, reason: 'payout_not_covered' })
+    expect(await approvePaymentOrders(ctx, { orderIds: ['transfer-1'], confirmedTransferDigests: { 'transfer-1': digest } }))
+      .toMatchObject({ ok: false, messageSv: expect.stringContaining('enligt bokföringen'), details: { reason: 'payout_not_covered' } })
+    expect(db.findCalls('payment_orders', 'update')).toEqual([])
+  })
   it('approves with the shared lifecycle and audit while preserving the reviewed weekend date', async () => {
     const result = await approvePaymentOrders(ctx, { orderIds: ['transfer-1'], confirmedTransferDigests: { 'transfer-1': digest }, today: '2030-01-05' })
     expect(result).toEqual({ ok: true, data: { approved: ['transfer-1'] } })

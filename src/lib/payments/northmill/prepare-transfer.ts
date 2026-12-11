@@ -18,7 +18,7 @@ export async function prepareNorthmillTransfer(
   const parsed = prepareNorthmillTransferInput.safeParse(raw)
   if (!parsed.success) return { ok: false, reason: 'invalid_input' }
   const body = parsed.data
-  const review = await revalidateNorthmillTransfer(ctx.supabase, ctx.companyId, body.input, body.review_digest)
+  const review = await revalidateNorthmillTransfer(ctx.supabase, ctx.companyId, body.input, body.review_digest, undefined, { idempotencyKey: body.idempotency_key })
   if (!review.ok) return review
   const { data, error } = await createServiceClient().rpc('create_northmill_transfer_order', {
     p_company_id: ctx.companyId, p_user_id: ctx.userId, p_plan: review.plan,

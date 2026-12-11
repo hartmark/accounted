@@ -419,6 +419,8 @@ const SUPPLIER_INVOICES_AND_PAYMENTS: PackageDoors = {
     'POST /api/betala/:token/signing/:id/poll',
     'POST /api/betala/:token/signing/:id/restart',
     'POST /api/payments/allowance-requests',
+    'POST /api/payments/northmill/recipients',
+    'DELETE /api/payments/northmill/recipients/:id',
     'POST /api/payments/northmill/session',
     'DELETE /api/payments/northmill/session/:id',
     'POST /api/payments/northmill/session/:id/:resource',

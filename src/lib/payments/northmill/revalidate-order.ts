@@ -12,6 +12,6 @@ export async function revalidateNorthmillOrder(
   }
   const input = { kind: plan.kind, from_cash_account_id: plan.from.cash_account_id,
     amount_ore: plan.amount_ore, execution_date: plan.execution_date, message: plan.message,
-    ...(plan.kind === 'internal' ? { to_cash_account_id: plan.to?.cash_account_id } : { recipient: plan.recipient }) }
-  return revalidateNorthmillTransfer(supabase, companyId, input, plan.digest, today)
+    ...(plan.kind === 'internal' ? { to_cash_account_id: plan.to?.cash_account_id } : { recipient: plan.recipient, payout_type: plan.payout_type }) }
+  return revalidateNorthmillTransfer(supabase, companyId, input, plan.digest, today, { orderId: order.id })
 }

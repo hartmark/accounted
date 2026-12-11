@@ -30,6 +30,7 @@ import { logPaymentOrderEvents, type PaymentOrderRow } from './types'
 import { executionDateFor } from '@/lib/payments/bank-days'
 import { todayIsoStockholm } from '@/lib/dates/iso'
 import { nativeInvoiceSourceCurrent } from '@/lib/payments/northmill/debtor'
+import { northmillTransferRefusals } from '@/lib/payments/northmill/transfer-errors'
 import { revalidateNorthmillOrder } from '@/lib/payments/northmill/revalidate-order'
 import { dayTakenRefusal, isDayTakenError, skattekontoDayRefusal } from './skattekonto-day'
 import { payeeAccountGroups, payeeAccountShown, type PayeeAccountFields } from './person-approval'
@@ -383,7 +384,10 @@ export async function approvePaymentOrders(
   }
   for (const order of orders.filter(o => o.purpose === 'account_transfer')) {
     const reviewed = await revalidateNorthmillOrder(ctx.supabase, ctx.companyId, order, input.today)
-    if (!reviewed.ok) return { ok: false, code: 'PAYMENT_TRANSFER_REVIEW_REQUIRED', details: { reason: reviewed.reason, payment_order_id: order.id } }
+    if (!reviewed.ok) {
+      const [messageSv, messageEn] = northmillTransferRefusals[reviewed.reason]
+      return { ok: false, code: 'PAYMENT_TRANSFER_REVIEW_REQUIRED', messageSv, messageEn, details: { reason: reviewed.reason, payment_order_id: order.id } }
+    }
   }
   const writer = createServiceClient()
   const now = new Date().toISOString()

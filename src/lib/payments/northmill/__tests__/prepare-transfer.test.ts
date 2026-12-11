@@ -31,7 +31,7 @@ describe('persisting Northmill transfer reviews', () => {
   })
   it('saves only the server-resolved plan and authenticated company and actor', async () => {
     expect(await prepareNorthmillTransfer(ctx, body)).toEqual({ ok: true, order: { id: 'order', status: 'draft', replayed: false } })
-    expect(revalidate).toHaveBeenCalledWith(ctx.supabase, ctx.companyId, input, body.review_digest)
+    expect(revalidate).toHaveBeenCalledWith(ctx.supabase, ctx.companyId, input, body.review_digest, undefined, { idempotencyKey: body.idempotency_key })
     expect(rpc).toHaveBeenCalledWith('create_northmill_transfer_order', { p_company_id: 'company', p_user_id: 'writer',
       p_plan: { digest: body.review_digest, company_id: 'company' }, p_idempotency_key: body.idempotency_key })
   })

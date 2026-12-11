@@ -72,6 +72,7 @@ import {
 import { bankPaymentsAllowanceRefusal } from '@/lib/payments/allowance'
 import { resolveDomesticBankAccount } from '@/lib/payments/bank-account'
 import { nativeInvoiceSourceCurrent } from '@/lib/payments/northmill/debtor'
+import { northmillTransferRefusals } from '@/lib/payments/northmill/transfer-errors'
 import { revalidateNorthmillOrder } from '@/lib/payments/northmill/revalidate-order'
 import { openPaymentsDoor } from './switched-on'
 import { crossBorderPaymentsAdmitted } from './pilot'
@@ -1096,7 +1097,10 @@ export async function startPaymentSigning(
   }
   for (const order of previewOrders.filter(o => o.purpose === 'account_transfer')) {
     const reviewed = await revalidateNorthmillOrder(ctx.supabase, ctx.companyId, order, input.today)
-    if (!reviewed.ok) return { ok: false, code: 'VALIDATION_ERROR', details: { reason: reviewed.reason, payment_order_id: order.id } }
+    if (!reviewed.ok) {
+      const [messageSv, messageEn] = northmillTransferRefusals[reviewed.reason]
+      return { ok: false, code: 'VALIDATION_ERROR', messageSv, messageEn, details: { reason: reviewed.reason, payment_order_id: order.id } }
+    }
   }
   // A payment abroad: only for a company the cross-border pilot names, one
   // per BankID (each is created under its own quote, and a bank's basket

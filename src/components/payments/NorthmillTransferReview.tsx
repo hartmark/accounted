@@ -11,6 +11,7 @@ export function NorthmillTransferReview({ plan }: { plan: NorthmillTransferPlan 
     <div><dt className="text-muted-foreground">{t('kind')}</dt><dd>{t(plan.kind)}</dd></div>
     <div><dt className="text-muted-foreground">{t('from')}</dt><dd>{plan.from.name} ({plan.from.ledger_account})</dd></div>
     <div><dt className="text-muted-foreground">{t('to')}</dt><dd>{plan.to ? `${plan.to.name} (${plan.to.ledger_account})` : `${plan.recipient?.name}, ${plan.recipient?.clearing}-${plan.recipient?.account}`}</dd></div>
+    {plan.payout_type && <div><dt className="text-muted-foreground">{t('payout_type')}</dt><dd>{t(`payout_${plan.payout_type}`)}</dd></div>}
     <div><dt className="text-muted-foreground">{t('amount')}</dt><dd>{formatCurrency(plan.amount_ore / 100)}</dd></div>
     <div><dt className="text-muted-foreground">{t('date')}</dt><dd>{plan.execution_date}</dd></div>
     <div><dt className="text-muted-foreground">{t('message')}</dt><dd>{plan.message}</dd></div>
