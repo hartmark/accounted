@@ -26,7 +26,7 @@
     "invoicing -> supplier-invoices": 4,
     "payments -> capital": 1,
     "payments -> expenses": 1,
-    "payments -> import": 3,
+    "payments -> import": 7,
     "payments -> invoicing": 1,
     "supplier-invoices -> invoicing": 4,
     "transactions -> collections": 1,

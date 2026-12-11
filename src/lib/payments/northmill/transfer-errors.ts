@@ -2,6 +2,7 @@ import type { TransferRefusal } from './transfer-plan'
 
 export const northmillTransferRefusals: Record<TransferRefusal, [string, string]> = {
   savings_immediate_only: ['Uttag från sparkontot genomförs direkt. Välj dagens datum.', 'Savings withdrawals are immediate. Choose today.'],
+  savings_message_too_long: ['Meddelandet får vara högst 12 tecken vid uttag från sparkontot.', 'The message of a savings withdrawal can have at most 12 characters.'],
   savings_own_destination_required: ['Uttag från sparkontot kan bara göras till företagskontot hos Northmill.', 'Savings withdrawals can only go to the business account at Northmill.'],
   invalid_input: ['Kontrollera överföringens uppgifter.', 'Check the transfer details.'],
   past_date: ['Betalningsdatumet får inte ligga i det förflutna.', 'The payment date cannot be in the past.'],

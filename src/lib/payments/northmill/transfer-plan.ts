@@ -8,7 +8,8 @@ import { cashAccountFetchBank } from '@/lib/cash-accounts/labels'
 import { resolveDomesticBankAccount } from '@/lib/payments/bank-account'
 import { payoutPots, type OwnPayout } from './payout-pots'
 import { PAYOUT_TYPES, type PayoutType } from './payout-types'
-import { takesSavingsWithdrawal } from './transfer-capabilities'
+import { cleanOwnNote, OWN_NOTE_MAX } from './own-note'
+import { SAVINGS_MESSAGE_MAX, takesSavingsWithdrawal, TRANSFER_MESSAGE_MAX } from './transfer-capabilities'
 import { isEmployeeAccount } from './recipients'
 import { mappedAccounts, snapshot, routed, type TransferAccountSnapshot, type TransferRefusal } from './mapped-accounts'
 export { resolveNorthmillSource } from './mapped-accounts'
@@ -18,7 +19,8 @@ const common = {
   from_cash_account_id: z.uuid(),
   amount_ore: z.number().int().positive().max(999_999_999_999),
   execution_date: saneIsoDateSchema,
-  message: z.string().trim().min(1).max(120),
+  message: z.string().trim().min(1).max(TRANSFER_MESSAGE_MAX),
+  own_note: z.string().trim().max(OWN_NOTE_MAX).refine(value => cleanOwnNote(value) === value).optional(),
 }
 export const northmillTransferInput = z.discriminatedUnion('kind', [
   z.object({ ...common, kind: z.literal('internal'), to_cash_account_id: z.uuid() }).strict(),
@@ -37,6 +39,8 @@ export type NorthmillTransferPlan = {
   amount_ore: number
   execution_date: string
   message: string
+  /** The payer's own note, shown on the paying account only. Absent when empty. */
+  own_note?: string
   /** What an external transfer pays off. Absent on an internal one. */
   payout_type?: PayoutType
   /** Must be revalidated against live mappings immediately before a payment can be signed. */
@@ -62,6 +66,7 @@ export async function planNorthmillTransfer(
   const fromSnapshot = snapshot(from), toSnapshot = to ? snapshot(to) : null
   if (fromSnapshot.native_ocr && (!to || !takesSavingsWithdrawal(to))) return { ok: false, reason: 'savings_own_destination_required' }
   if (fromSnapshot.native_ocr && input.execution_date !== today) return { ok: false, reason: 'savings_immediate_only' }
+  if (fromSnapshot.native_ocr && input.message.length > SAVINGS_MESSAGE_MAX) return { ok: false, reason: 'savings_message_too_long' }
   if (!routed(fromSnapshot) || (toSnapshot && !routed(toSnapshot))) return { ok: false, reason: 'routing_missing' }
   if (to && (to.ledger_account === from.ledger_account ||
     (physicalAccountKey(from) !== null && physicalAccountKey(from) === physicalAccountKey(to)) ||
@@ -85,6 +90,7 @@ export async function planNorthmillTransfer(
   }
   const plan = { company_id: companyId, kind: input.kind, from: fromSnapshot, to: toSnapshot, recipient,
     amount_ore: input.amount_ore, execution_date: input.execution_date, message: input.message,
+    ...(input.own_note ? { own_note: input.own_note } : {}),
     ...(input.kind === 'external' ? { payout_type: input.payout_type } : {}) }
   return { ok: true, plan: { ...plan, digest: createHash('sha256').update(JSON.stringify(plan)).digest('hex') } }
 }

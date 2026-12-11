@@ -21,6 +21,15 @@ const held = (available_ore: number) => [{ type: 'expense', available_ore }, { t
 beforeEach(() => { reset(); pots.mockReset().mockResolvedValue(held(1_000_000)) })
 
 describe('Northmill transfer review planning', () => {
+  it('keeps an own note in the review, and leaves an empty one out', async () => {
+    seed(); seed(); seed()
+    const without = await plan(), noted = await plan({ ...input(), own_note: ' Lön december ' }), empty = await plan({ ...input(), own_note: ' ' })
+    if (!without.ok || !noted.ok || !empty.ok) throw new Error('refused')
+    expect(noted.plan.own_note).toBe('Lön december')
+    expect(noted.plan.digest).not.toBe(without.plan.digest)
+    expect(empty.plan).toEqual(without.plan); expect(without.plan).not.toHaveProperty('own_note')
+    for (const own_note of ['a-b', 'x'.repeat(121)]) expect(await plan({ ...input(), own_note })).toEqual({ ok: false, reason: 'invalid_input' })
+  })
   it('resolves both own accounts and their active mappings from the same company', async () => {
     seed()
     const result = await plan()
@@ -40,14 +49,16 @@ describe('Northmill transfer review planning', () => {
     seed([savings, business])
     expect(await plan()).toEqual({ ok: false, reason: 'savings_immediate_only' })
     reset(); seed([savings, business])
-    expect((await plan({ ...input(), execution_date: today })).ok).toBe(true)
+    expect((await plan({ ...input(), message: 'Till företag', execution_date: today })).ok).toBe(true)
     for (const patch of [{ bank_name: 'Avanza Bank' }, { bank_name: null }, { external_uid: 'ocr:9876543210' }]) {
       reset(); seed([savings, { ...business, ...patch }])
-      expect(await plan({ ...input(), execution_date: today })).toEqual({ ok: false, reason: 'savings_own_destination_required' })
+      expect(await plan({ ...input(), message: 'Till företag', execution_date: today })).toEqual({ ok: false, reason: 'savings_own_destination_required' })
     }
     reset(); seed([savings])
     expect(await plan({ kind: 'external', payout_type: 'other', from_cash_account_id: fromId, amount_ore: 1000, execution_date: today, message: 'Fixture transfer', recipient: { name: 'Other', clearing: '1234', account: '1234567' } }))
       .toEqual({ ok: false, reason: 'savings_own_destination_required' })
+    reset(); seed([savings, business])
+    expect(await plan({ ...input(), message: 'Till företage', execution_date: today })).toEqual({ ok: false, reason: 'savings_message_too_long' })
   })
   it('refuses either missing mapping and accounts outside the company', async () => {
     for (const ledgers of [['1930'], ['1931'], []]) {

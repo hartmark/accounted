@@ -38,6 +38,17 @@ test('native create variables bind the exact account, recipient, amount and refe
   vars.request.recipientDetails.accountNumber = '1234-7654321'
   assert(!matchesCreate(intent(), vars))
 })
+test('the own note is sent as the payer wrote it, and a different one at the bank is refused', () => {
+  const noted = paymentIntent({ ...intent(), note: 'Löneskuld december' }), id = '44444444-4444-4444-8444-444444444444'
+  const vars = nativeCreateVariables(noted, id)
+  assert.equal(vars.request.note, 'Löneskuld december'); assert.equal(vars.request.message, 'Transfer test')
+  assert(matchesCreate(noted, vars)); assert(!matchesCreate(intent(), vars))
+  assert.notEqual(paymentDigest(noted), paymentDigest(intent()))
+  const read = note => nativeReadVariables(noted, { transactionRequestId: id, amount: { amount: 10 }, executionDate: '2030-01-15', message: 'Transfer test', note, transferMethod: 'SwedishBankAccount', recipientDetails: vars.request.recipientDetails })
+  for (const note of ['Löneskuld december', '', null, undefined]) assert(matchesCreate(noted, read(note)))
+  assert(!matchesCreate(noted, read('Annat')))
+  for (const note of ['', ' a', 'a-b', 'a\nb', 'x'.repeat(121), 1, null]) assert.throws(() => paymentIntent({ ...intent(), note }), /INVALID_PAYMENT_INTENT/)
+})
 test('a wrong review cannot create a payment and a duplicate never reaches the bank twice', async t => {
   const f = await fixture(t)
   await assert.rejects(f.job.create('wrong'), /APPROVAL_MISMATCH/)
@@ -173,4 +184,37 @@ test('native status normalization tolerates presentation but rejects financial c
     { ocrNumber: '9999999999' }, { message: 'A new message' }, { recipientDetails: { ...row.recipientDetails, accountNumber: '5564-3812' } }]) {
     assert(!matchesCreate(approved, nativeReadVariables(approved, { ...row, ...patch })))
   }
+})
+
+test('one BankID signs several drafts by exact ids and sum, and one answer moves them all', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'northmill-group-')); t.after(() => rm(root, { recursive: true, force: true }))
+  const claims = new PaymentClaims(root), journal = new PaymentJournal(root), rows = new Map(), signs = []
+  let batch = { signatureStatus: 'InProgress', transferBatchStatus: 'Pending' }
+  const execute = async (operation, _query, variables) => {
+    if (operation === CREATE) { rows.set(variables.request.transactionRequestId, variables.request); return { data: { data: { transactionRequestId: variables.request.transactionRequestId, amount: variables.request.amount } } } }
+    if (operation === SIGN) { signs.push(variables); return { data: { data: { transferBatchId: variables.batchId, retrieveToken: 'token', autoStartToken: null } } } }
+    if (operation === STATUS) return { data: { data: { ...batch, qrCode: null } } }
+    const row = rows.get(variables.transferRequestId)
+    return { data: { data: { editTransactionsData: [{ ...row, amount: { amount: row.amount, currencyCode: 'SEK' }, executionDate: '2030-01-15', status: 'Pending' }] } } }
+  }
+  const second = paymentIntent({ ...intent(), orderId: '55555555-5555-4555-8555-555555555555', amountOre: 2055 })
+  const make = value => new NativePaymentJob(value, claims, journal, execute)
+  const a = make(intent()), b = make(second)
+  await a.create(paymentDigest(intent()))
+  await assert.rejects(a.sign('qr', [b]), /SIGN_REFUSED/); assert.equal(signs.length, 0)
+  await b.create(paymentDigest(second))
+  await assert.rejects(a.sign('qr', [a]), /SIGN_REFUSED/)
+  assert.equal((await a.sign('qr', [b])).state, 'awaiting_signature')
+  assert.deepEqual(signs[0].request.TransferIds, [a.gate.transactionId, b.gate.transactionId]); assert.equal(signs[0].request.TotalAmount, 30.55)
+  assert.equal(b.public().state, 'awaiting_signature'); await assert.rejects(b.sign('qr'), /SIGN_REFUSED/); assert.equal(signs.length, 1)
+  batch = { signatureStatus: 'Completed', transferBatchStatus: 'Processed' }
+  assert.equal((await b.poll()).state, 'accepted'); assert.equal(a.public().state, 'accepted')
+  for (const value of [intent(), second]) assert.equal((await journal.read(value)).state, 'accepted')
+})
+test('payments from different accounts are never signed together', async t => {
+  const f = await fixture(t), g = await fixture(t)
+  await f.job.create(paymentDigest(intent()))
+  const other = paymentIntent({ ...intent(), accountId: 'other-account' }), foreign = new NativePaymentJob(other, g.claims, g.journal, g.execute)
+  await foreign.create(paymentDigest(other))
+  await assert.rejects(f.job.sign('qr', [foreign]), /SIGN_REFUSED/); assert.equal(f.calls.filter(c => c.operation === SIGN).length, 0)
 })

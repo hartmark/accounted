@@ -158,3 +158,23 @@ before opening the next reviewed attempt; it never resets claim files.
 Savings and the full authenticated bank execution remain user-test items. The
 synthetic Chromium fixture verifies savings readiness and refusal of page-driven
 mutations without contacting a real bank.
+
+## Payment sync
+
+Payments has one Sync payments button. It opens a login (or continues in the
+user's open one) and reads the bank's own payment list, Pending, Scheduled and
+Failed, per business account. The document is Northmill's published
+`B2b_businessAccount_paymentInfoData`. Nothing is written at the bank, except the
+cancel described below.
+
+- A payment sent from here that the bank calls Canceled, or that is neither
+  listed nor found before its execution day, is cancelled here too. From its day
+  on it may have been paid, so it is only reported as missing. A list that cannot
+  be read in full changes nothing.
+- A payment made at the bank becomes a `bank_payment` order, or a
+  `supplier_invoice` order when it is scheduled and pays exactly one unpaid
+  invoice in full (same giro, OCR or number, and amount). It cannot be signed
+  here; a change at the bank replaces it.
+- Cancelling a payment made at the bank is a sync with `cancel`: after the list is
+  read, the worker deletes that one request if it is still Pending or Scheduled with
+  the amount and day the person saw. Only an explicit `true` from the bank counts.

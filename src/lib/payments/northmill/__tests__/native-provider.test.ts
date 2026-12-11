@@ -89,4 +89,33 @@ describe('Northmill initiation adapter', () => {
     const result = await makeNorthmillProvider().startSigning(party, { kind: 'payment', providerPaymentId: row().id, product: 'northmill-native' }, 'qr')
     expect(result).toMatchObject({ state: 'pending', challenge: { qrImage: 'data:image/png;base64,fixture' } })
   })
+  describe('several payments signed by one BankID', () => {
+    const a = row().id, b = '22222222-2222-4222-8222-222222222222', basket = { kind: 'basket' as const, providerBasketId: 'batch' }
+    const digests = { [a]: 'a'.repeat(64), [b]: 'a'.repeat(64) }, group: PaymentPartyContext = { ...party, northmillDigest: undefined, northmillDigests: digests }
+    beforeEach(() => { db.setTable('payment_orders', { data: [{ id: a }, { id: b }] }) })
+    it('names every payment of the signing, and only those', async () => {
+      const provider = makeNorthmillProvider()
+      expect((await provider.getBankCapabilities(group)).basket).toEqual({ supported: true, maxPayments: 20 })
+      expect(await provider.createSigningBasket(group, [a, b], 'batch')).toEqual({ providerBasketId: 'batch' })
+      browser.mockResolvedValueOnce(Response.json({ orderId: a, state: 'awaiting_signature', challenge: { qrData: 'qr' } }))
+      expect(await provider.startSigning(group, basket, 'qr')).toMatchObject({ state: 'pending', challenge: { qrData: 'qr' } })
+      expect(browser).toHaveBeenCalledWith('company', 'bank-owner', '/sessions/session/payment', 'POST', { operation: 'sign', orderId: a, orderIds: [a, b], method: 'qr' })
+      expect(db.findCalls('payment_orders', 'eq')).toContainEqual(['batch_id', 'batch'])
+    })
+    it('refuses a payment whose review is missing, before the bank is asked', async () => {
+      await expect(makeNorthmillProvider().startSigning({ ...group, northmillDigests: { [a]: digests[a] } }, basket, 'qr')).rejects.toMatchObject({ code: 'NORTHMILL_REVIEW_REQUIRED' })
+      db.setTable('payment_orders', { data: [] })
+      await expect(makeNorthmillProvider().startSigning(group, basket, 'qr')).rejects.toMatchObject({ code: 'NORTHMILL_ORDER_REQUIRED' })
+      expect(browser).not.toHaveBeenCalled()
+    })
+    it('counts a partly processed batch as signed, each payment read on its own', async () => {
+      browser.mockResolvedValueOnce(Response.json({ orderId: a, state: 'needs_review' }))
+      expect((await makeNorthmillProvider().pollSigning(group, basket, a, 'qr')).state).toBe('finalised')
+    })
+    it('needs every payment verified in the login', async () => {
+      const verified = (ids: string[]) => Response.json({ paymentReady: true, payment: { orderId: a }, group: ids.map(orderId => ({ orderId, digest: 'a'.repeat(64) })) })
+      browser.mockResolvedValueOnce(verified([a, b])); expect((await makeNorthmillProvider().getCompanyVerification(group)).status).toBe('valid')
+      browser.mockResolvedValueOnce(verified([a])); expect((await makeNorthmillProvider().getCompanyVerification(group)).status).toBe('unknown')
+    })
+  })
 })

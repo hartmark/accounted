@@ -77,7 +77,7 @@ function checkedPayee(input, debtorMapping) {
 /** An immutable instruction from Accounted's approved order, never from a browser form. */
 export function paymentIntent(input) {
   if (!exactKeys(input, ['companyId', 'orderId', 'organizationNumber', 'accountId', 'amountOre', 'executionDate', 'payee', 'reference',
-    ...(input?.debtorMapping ? ['debtorMapping'] : []), ...(input?.attempt !== undefined ? ['attempt'] : [])])) fail('INVALID_PAYMENT_INTENT')
+    ...(input?.debtorMapping ? ['debtorMapping'] : []), ...(input?.note !== undefined ? ['note'] : []), ...(input?.attempt !== undefined ? ['attempt'] : [])])) fail('INVALID_PAYMENT_INTENT')
   const payee = checkedPayee(input.payee, input.debtorMapping)
   const transfer = ['bank_account', 'internal_account'].includes(payee.type)
   if (!UUID.test(input.companyId) || !UUID.test(input.orderId) || !/^\d{10}$/.test(input.organizationNumber) ||
@@ -87,6 +87,8 @@ export function paymentIntent(input) {
       typeof input.executionDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(input.executionDate) ||
       !Number.isFinite(Date.parse(input.executionDate)) || new Date(input.executionDate).toISOString().slice(0, 10) !== input.executionDate ||
       (input.debtorMapping && !validMapping(input.debtorMapping)) ||
+      // Northmill's own form takes no other characters in the payer's own note.
+      (input.note !== undefined && (typeof input.note !== 'string' || !/^[a-zA-Z0-9 åäöÅÄÖ]{1,120}$/.test(input.note) || input.note !== input.note.trim())) ||
       (payee.type === 'internal_account' && payee.accountId === input.accountId) ||
       !exactKeys(input.reference, ['type', 'value']) || !['ocr', 'message'].includes(input.reference.type) ||
       (transfer && input.reference.type !== 'message') ||
@@ -96,7 +98,7 @@ export function paymentIntent(input) {
   // Explicit order makes the approval independent of JSON property insertion order.
   return Object.freeze({ companyId: input.companyId.toLowerCase(), orderId: input.orderId.toLowerCase(),
     organizationNumber: input.organizationNumber, accountId: input.accountId, amountOre: input.amountOre,
-    executionDate: input.executionDate, payee, ...(input.attempt ? { attempt: input.attempt } : {}),
+    executionDate: input.executionDate, payee, ...(input.attempt ? { attempt: input.attempt } : {}), ...(input.note ? { note: input.note } : {}),
     reference: Object.freeze({ type: input.reference.type, value: input.reference.value }),
     ...(input.debtorMapping ? { debtorMapping: Object.freeze({ cashAccountId: input.debtorMapping.cashAccountId, ledgerAccount: input.debtorMapping.ledgerAccount }) } : {}) })
 }
@@ -162,7 +164,7 @@ export function matchesCreate(intent, variables) {
   if (variables.accountId !== intent.accountId || variables.isSaveRecipient !== false || variables.isEditTransaction !== false ||
       !exactKeys(request, ['amount', 'valueDate', 'message', 'referenceNumber', 'note', 'transferMethod', 'transferType', 'recipientDetails', 'transactionRequestId'])) return false
   const recipient = request.recipientDetails
-  if (!(request.amount === intent.amountOre / 100 && request.valueDate === intent.executionDate && request.note === '' &&
+  if (!(request.amount === intent.amountOre / 100 && request.valueDate === intent.executionDate && request.note === (intent.note ?? '') &&
       request.transferType === 'BankTransfer' && UUID.test(request.transactionRequestId) &&
       exactKeys(recipient, ['id', 'accountNumber', 'name', 'accountNumberType', 'type', 'identity', 'accountId']) &&
       recipient.id === null && recipient.type === null && recipient.identity === null &&
@@ -239,18 +241,7 @@ export class NorthmillPaymentGate {
       return
     }
     if (operationName === SIGN) {
-      const request = variables?.request
-      if (this.state !== 'draft_created' || this.signStarted || !this.transactionId ||
-          !exactKeys(variables, ['accountId', 'batchId', 'request']) || variables.accountId !== this.intent.accountId || !UUID.test(variables.batchId) ||
-          !exactKeys(request, ['AuthenticationType', 'TotalAmount', 'TransferIds', 'UseFakeBankId']) ||
-          ![1, 2].includes(request.AuthenticationType) || request.UseFakeBankId !== null ||
-          request.TotalAmount !== this.intent.amountOre / 100 || !Array.isArray(request.TransferIds) ||
-          request.TransferIds.length !== 1 || request.TransferIds[0] !== this.transactionId) fail('PAYMENT_SIGN_REFUSED')
-      this.signStarted = true
-      this.state = 'sign_unknown'
-      await this.claims.claim(this.intent, 'sign')
-      this.batchId = variables.batchId
-      return
+      return authorizeSigning([this], variables)
     }
     fail('PAYMENT_OPERATION_REFUSED')
   }
@@ -269,6 +260,22 @@ export class NorthmillPaymentGate {
       if (next === 'signature_failed' || !['accepted', 'needs_review'].includes(this.state)) this.state = next
     }
   }
+}
+
+/** One BankID over exactly these approved drafts of one company and account: their ids in order and their whole sum. */
+export async function authorizeSigning(gates, variables) {
+  const request = variables?.request, [first] = gates, ids = gates.map(gate => gate.transactionId)
+  if (!first || gates.some(gate => !gate.approved || gate.state !== 'draft_created' || gate.signStarted || !gate.transactionId ||
+        gate.intent.companyId !== first.intent.companyId || gate.intent.accountId !== first.intent.accountId) || new Set(ids).size !== ids.length ||
+      !exactKeys(variables, ['accountId', 'batchId', 'request']) || variables.accountId !== first.intent.accountId || !UUID.test(variables.batchId) ||
+      !exactKeys(request, ['AuthenticationType', 'TotalAmount', 'TransferIds', 'UseFakeBankId']) ||
+      ![1, 2].includes(request.AuthenticationType) || request.UseFakeBankId !== null ||
+      request.TotalAmount !== gates.reduce((sum, gate) => sum + gate.intent.amountOre, 0) / 100 || !Array.isArray(request.TransferIds) ||
+      request.TransferIds.length !== ids.length || ids.some((id, i) => request.TransferIds[i] !== id)) fail('PAYMENT_SIGN_REFUSED')
+  // Set synchronously before awaiting disk: concurrent requests cannot pass together.
+  for (const gate of gates) { gate.signStarted = true; gate.state = 'sign_unknown' }
+  for (const gate of gates) await gate.claims.claim(gate.intent, 'sign')
+  for (const gate of gates) gate.batchId = variables.batchId
 }
 
 /**

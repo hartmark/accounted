@@ -49,6 +49,7 @@ import { paymentAccountContext, type DebtorSnapshot } from './debtor'
 export interface SignerInput {
   northmillSessionId?: string
   northmillDigest?: string
+  northmillDigests?: Record<string, string>
 
   /** Typed in the signing dialog; used when the person has no BankID login on file. */
   personalNumber: string | null
@@ -202,6 +203,7 @@ export async function buildPartyContext(
     ctx: {
       northmillSessionId: signer.northmillSessionId,
       northmillDigest: signer.northmillDigest,
+      northmillDigests: signer.northmillDigests,
       northmillOrderId: order.id,
       companyId: ctx.companyId,
       companyOrgNumber: orgNumber,

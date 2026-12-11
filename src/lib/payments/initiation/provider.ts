@@ -38,6 +38,8 @@ export type PaymentProviderId = 'open_payments' | 'northmill'
 export interface PaymentPartyContext {
   northmillSessionId?: string
   northmillDigest?: string
+  /** The reviewed digest per order, when one BankID signs several. */
+  northmillDigests?: Record<string, string>
   northmillOrderId?: string
 
   companyId: string

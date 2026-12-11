@@ -5,6 +5,8 @@ import { z } from 'zod'
 import { applyProviderState } from '@/lib/payments/orders/apply-state'
 import { nativeProviderState } from './provider'
 
+type BankPayment = { digest: string; accountId: string; orderId: string; transactionId?: string; state?: string }
+
 /** Session resources are order-scoped, company-scoped and signer-owned. Never proxy arbitrary worker paths. */
 export const northmillSessionResource = withRouteContext<{ params: Promise<Record<string, string>> }>('northmill.payment.session', async (request, ctx, params) => {
   const { id, resource } = await params.params as { id: string; resource?: string }
@@ -28,21 +30,24 @@ export const northmillSessionResource = withRouteContext<{ params: Promise<Recor
     if (expired.error) throw expired.error
   }
   if (resource || request.method !== 'GET' || !response.ok) return response
-  const report = await response.json() as { paymentReady?: boolean; payment?: { digest: string; accountId: string; orderId: string; transactionId?: string; state?: string } }
-  if (report.paymentReady && (report.payment?.orderId !== id || !/^[0-9a-f]{64}$/.test(report.payment.digest))) return Response.json({ error: 'SESSION_BINDING_MISMATCH' }, { status: 502 })
-  if (report.paymentReady && report.payment) {
-    const saved = await writer.from('payment_order_native_bindings').update({ bound_digest: report.payment.digest, native_account_id: report.payment.accountId })
-      .eq('company_id', ctx.companyId).eq('payment_order_id', id).eq('session_id', data.session_id).eq('user_id', ctx.user.id)
+  const report = await response.json() as { paymentReady?: boolean; payment?: BankPayment; group?: BankPayment[] }
+  // Several payments signed together: the one this address names leads.
+  if (report.group) report.payment = report.group.find(row => row.orderId === id)
+  if (report.paymentReady && (report.payment?.orderId !== id || (report.group ?? [report.payment]).some(row => !/^[0-9a-f]{64}$/.test(row.digest)))) return Response.json({ error: 'SESSION_BINDING_MISMATCH' }, { status: 502 })
+  for (const payment of report.paymentReady && report.payment ? report.group ?? [report.payment] : []) {
+    const orderId = payment.orderId
+    const saved = await writer.from('payment_order_native_bindings').update({ bound_digest: payment.digest, native_account_id: payment.accountId })
+      .eq('company_id', ctx.companyId).eq('payment_order_id', orderId).eq('session_id', data.session_id).eq('user_id', ctx.user.id)
     if (saved.error) throw saved.error
-    if (report.payment.transactionId && ['draft_created', 'awaiting_signature', 'processing', 'accepted', 'cancelled'].includes(report.payment.state ?? '')) {
+    if (payment.transactionId && ['draft_created', 'awaiting_signature', 'processing', 'accepted', 'cancelled'].includes(payment.state ?? '')) {
       const recovery = await writer.rpc('recover_northmill_payment_handle', { p_company_id: ctx.companyId, p_user_id: ctx.user.id,
-        p_order_id: id, p_session_id: data.session_id, p_digest: report.payment.digest })
+        p_order_id: orderId, p_session_id: data.session_id, p_digest: payment.digest })
       if (recovery.error) throw recovery.error
       const loaded = await writer.from('payment_orders').select('id,company_id,status').eq('company_id', ctx.companyId)
-        .eq('id', id).eq('provider', 'northmill').eq('provider_payment_id', id).maybeSingle()
+        .eq('id', orderId).eq('provider', 'northmill').eq('provider_payment_id', orderId).maybeSingle()
       if (loaded.error) throw loaded.error
-      if (loaded.data) await applyProviderState(writer, loaded.data, nativeProviderState({ orderId: id, digest: report.payment.digest,
-        transactionId: report.payment.transactionId, state: report.payment.state! }), ctx.user.id, ctx.log)
+      if (loaded.data) await applyProviderState(writer, loaded.data, nativeProviderState({ orderId, digest: payment.digest,
+        transactionId: payment.transactionId, state: payment.state! }), ctx.user.id, ctx.log)
     }
   }
   return Response.json(report, { headers: { 'Cache-Control': 'no-store' } })

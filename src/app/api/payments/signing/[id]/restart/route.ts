@@ -18,6 +18,7 @@ const RestartSchema = z.object({
   method: z.enum(['same_device', 'qr', 'redirect']),
   northmill_session_id: z.uuid().optional(),
   northmill_digest: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+  northmill_digests: z.record(z.uuid(), z.string().regex(/^[0-9a-f]{64}$/)).optional(),
   personal_number: z.string().max(20).nullish(),
   /** Nordea Corporate Netbank: the signer's own logon id, when they use it. Sent with a Nordea signing only, never stored. */
   psu_authoriser_id: z.string().max(100).nullish(),
@@ -30,14 +31,15 @@ export const POST = withRouteContext<{ params: Promise<{ id: string }> }>(
     const { id } = await params
     const validation = await validateBody(request, RestartSchema)
     if (!validation.success) return validation.response
-    if ((validation.data.northmill_session_id || validation.data.northmill_digest) && !bankBrowserOriginAllowed(request)) return Response.json({ error: 'ORIGIN_REFUSED' }, { status: 403 })
+    if ((validation.data.northmill_session_id || validation.data.northmill_digest || validation.data.northmill_digests) && !bankBrowserOriginAllowed(request)) return Response.json({ error: 'ORIGIN_REFUSED' }, { status: 403 })
     const outcome = await restartPaymentSigning(
       { supabase, companyId, userId: user.id, log },
       {
         batchId: id,
         method: validation.data.method,
         signer: { ...signerFromRequest(request, validation.data.personal_number, validation.data.psu_authoriser_id),
-          northmillSessionId: validation.data.northmill_session_id, northmillDigest: validation.data.northmill_digest },
+          northmillSessionId: validation.data.northmill_session_id, northmillDigest: validation.data.northmill_digest,
+          northmillDigests: validation.data.northmill_digests },
         returnOrigin: await resolveRequestAppOrigin(request, { onLookupFailure: 'canonical' }),
       },
     )

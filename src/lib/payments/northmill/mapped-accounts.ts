@@ -34,7 +34,7 @@ export interface TransferAccountSnapshot {
   /** A Northmill savings account is identified by its bank-issued OCR, not a made-up bank number. */
   native_ocr: string | null
 }
-export type TransferRefusal = 'savings_immediate_only' | 'savings_own_destination_required' | 'invalid_input' | 'past_date' | 'account_not_found' | 'mapping_required' |
+export type TransferRefusal = 'savings_immediate_only' | 'savings_message_too_long' | 'savings_own_destination_required' | 'invalid_input' | 'past_date' | 'account_not_found' | 'mapping_required' |
   'account_disabled' | 'not_sek' | 'not_northmill' | 'same_account' | 'routing_missing' | 'recipient_invalid' | 'mapping_changed' |
   'payout_type_required' | 'payout_type_employee' | 'payout_employee_required' | 'payout_not_covered'
 export function snapshot(row: MappedAccount): TransferAccountSnapshot {

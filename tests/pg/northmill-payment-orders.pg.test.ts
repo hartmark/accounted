@@ -59,6 +59,18 @@ describe('durable Northmill transfer orders', () => {
     await expect(withUserContext(ctx.userId, client => client.query('SELECT public.create_northmill_transfer_order($1,$2,$3,$4)',
       [ctx.companyId, ctx.userId, JSON.stringify(ctx.plan), randomUUID()]))).rejects.toMatchObject({ code: '42501' })
   })
+  it('holds a payment made at the bank, never as something to approve or sign here', async () => {
+    const ctx = await fixture()
+    const insert = (purpose: string, status: string, payeeSource: string, payeeType = 'own_account') => getPool().query(`INSERT INTO public.payment_orders
+      (company_id,user_id,purpose,status,amount,requested_execution_date,cash_account_id,debtor_snapshot,payee_type,payee_bankgiro,payee_name,payee_source,reference_type,reference,idempotency_key,provider,provider_payment_id)
+      VALUES ($1,$2,$3,$4,10,current_date,$5,'{}',$6,'50501055','Payee',$7,'message','Test',$8,'northmill',$8) RETURNING id`,
+    [ctx.companyId, ctx.userId, purpose, status, ctx.to, payeeType, payeeSource, randomUUID()])
+    expect((await insert('bank_payment', 'accepted', 'bank')).rows).toHaveLength(1)
+    expect((await insert('bank_payment', 'submitted', 'bank', 'bankgiro')).rows).toHaveLength(1)
+    await expect(insert('bank_payment', 'approved', 'bank')).rejects.toMatchObject({ code: '23514' })
+    await expect(insert('bank_payment', 'accepted', 'supplier')).rejects.toMatchObject({ code: '23514' })
+    await expect(insert('account_transfer', 'accepted', 'bank')).rejects.toMatchObject({ code: '23514' })
+  })
   it('freezes the full review even in draft and refuses inconsistent instruction columns', async () => {
     const ctx = await fixture(), { order } = await create(ctx)
     await expect(getPool().query("UPDATE public.payment_orders SET transfer_snapshot=jsonb_set(transfer_snapshot,'{message}','\"changed\"') WHERE id=$1", [order.id])).rejects.toMatchObject({ code: '23514' })

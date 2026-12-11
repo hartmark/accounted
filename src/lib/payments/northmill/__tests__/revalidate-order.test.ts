@@ -22,6 +22,14 @@ describe('revalidating stored transfer reviews', () => {
     expect(revalidate).toHaveBeenCalledWith(supabase, 'company', { kind: 'internal', from_cash_account_id: 'source', to_cash_account_id: 'target',
       amount_ore: 1000, execution_date: '2030-01-05', message: 'Transfer' }, 'review', '2030-01-05', { orderId: 'order' })
   })
+  it('never expires a savings withdrawal, which has no day of its own', async () => {
+    await revalidateNorthmillOrder(supabase, 'company', order({ transfer_snapshot: { ...review, from: { cash_account_id: 'source', native_ocr: '12345' } } }), '2030-02-01')
+    expect(revalidate.mock.calls[0][4]).toBe('2030-01-05')
+  })
+  it('keeps the own note, which the review digest covers', async () => {
+    await revalidateNorthmillOrder(supabase, 'company', order({ transfer_snapshot: { ...review, own_note: 'Min anteckning' } }))
+    expect(revalidate.mock.calls[0][2]).toMatchObject({ own_note: 'Min anteckning', message: 'Transfer' })
+  })
   it('preserves the external recipient and an authoritative stale-review refusal', async () => {
     revalidate.mockResolvedValueOnce({ ok: false, reason: 'mapping_changed' })
     const recipient = { name: 'Recipient', clearing: '1234', account: '1234567' }

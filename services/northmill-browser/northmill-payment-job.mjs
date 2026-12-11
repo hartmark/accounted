@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { Refusal } from './policy.mjs'
-import { NorthmillPaymentGate, PAYMENT_QUERIES, matchesCreate, paymentDigest, paymentIntent } from './northmill-payments.mjs'
+import { authorizeSigning, NorthmillPaymentGate, PAYMENT_QUERIES, matchesCreate, paymentDigest, paymentIntent } from './northmill-payments.mjs'
 import { NATIVE_PAYMENT_READS, NATIVE_CANCEL } from './northmill-native-documents.mjs'
 const CREATE = 'B2b_businessAccount_createUpdateTransaction', SIGN = 'bankAccounts_transferBatches_sign'
 const STATUS = 'bankAccounts_transferBatches_signStatus', DETAILS = 'B2b_businessAccount_paymentAndTransferScreenData'
@@ -9,7 +9,7 @@ const refuse = code => { throw new Refusal(code, 409) }
 export function nativeCreateVariables(intent, transactionId) {
   const p = intent.payee, internal = p.type === 'internal_account', account = p.type === 'bank_account'
   return { accountId: intent.accountId, isSaveRecipient: false, isEditTransaction: false, request: {
-    amount: intent.amountOre / 100, valueDate: intent.executionDate, note: '', transferType: 'BankTransfer', transactionRequestId: transactionId,
+    amount: intent.amountOre / 100, valueDate: intent.executionDate, note: intent.note ?? '', transferType: 'BankTransfer', transactionRequestId: transactionId,
     transferMethod: internal ? 'Internal' : account ? 'SwedishBankAccount' : p.type === 'bankgiro' ? 'BankGiro' : 'PlusGiro',
     message: internal || account ? intent.reference.value : null, referenceNumber: internal || account ? null : intent.reference.value,
     recipientDetails: { id: null, name: p.name || 'Recipient', type: null, identity: null,
@@ -46,7 +46,8 @@ export function nativeReadVariables(intent, row) {
     amount: typeof amount === 'string' && /^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/.test(amount) ? Number(amount) : amount,
     valueDate: nativeExecutionDay(row.executionDate), message: expected.message === null ? echoed : row.message,
     referenceNumber: intent.reference.type === 'ocr' ? reference ?? ocr : reference,
-    note: row.note ?? '', transferMethod: row.transferMethod, recipientDetails: recipient,
+    // The note is the payer's own and moves no money: one the bank leaves out is no difference.
+    note: blankToNull(row.note) ?? expected.note, transferMethod: row.transferMethod, recipientDetails: recipient,
   })
   // Conflicting bank reference fields are not a formatting difference.
   if (intent.reference.type === 'ocr' && reference && ocr && reference !== ocr) expected.referenceNumber = null
@@ -58,6 +59,8 @@ export class NativePaymentJob {
   constructor(intent, claims, journal, execute, recipientName = null, defaultAccountId = intent.accountId) {
     this.gate = new NorthmillPaymentGate(intent, claims, { organizationNumber: intent.organizationNumber, accountId: intent.accountId })
     this.journal = journal; this.execute = execute; this.challenge = null; this.cancelled = false; this.cancelStarted = false; this.recipientName = recipientName; this.defaultAccountId = defaultAccountId
+    // Every payment the same BankID signs: one answer moves them all.
+    this.signedWith = [this]
   }
   get intent() { return this.gate.intent }
   async restore() {
@@ -81,10 +84,12 @@ export class NativePaymentJob {
   async call(operation, variables) {
     await this.gate.authorize(operation, variables)
     // Persist chosen request IDs before the write, including a request whose answer is lost.
-    if (operation === CREATE || operation === SIGN) await this.journal.write(this.intent, this.gate)
+    if (operation === CREATE) await this.journal.write(this.intent, this.gate)
     const answer = await this.execute(operation, PAYMENT_QUERIES[operation], variables)
-    this.gate.observe(operation, answer)
-    if (operation !== STATUS || !['awaiting_signature', 'processing'].includes(this.gate.state)) await this.journal.write(this.intent, this.gate)
+    for (const job of operation === STATUS ? this.signedWith.filter(job => !job.cancelled) : [this]) {
+      job.gate.observe(operation, answer)
+      if (operation !== STATUS || !['awaiting_signature', 'processing'].includes(job.gate.state)) await job.journal.write(job.intent, job.gate)
+    }
     return answer
   }
   async create(digest) {
@@ -99,15 +104,23 @@ export class NativePaymentJob {
     if (this.gate.state !== 'draft_created') refuse('PAYMENT_OUTCOME_UNKNOWN')
     return this.public()
   }
-  async sign(method) {
-    if (!['qr', 'same_device'].includes(method) || this.gate.signStarted || !this.gate.createStarted) refuse('PAYMENT_SIGN_REFUSED')
-    await this.readState()
-    if (this.gate.state === 'accepted') return this.public()
-    if (this.gate.state !== 'draft_created') refuse('PAYMENT_SIGN_REFUSED')
-    const answer = await this.call(SIGN, { accountId: this.intent.accountId, batchId: randomUUID(), request: {
-      AuthenticationType: method === 'qr' ? 1 : 2, TotalAmount: this.intent.amountOre / 100,
-      TransferIds: [this.gate.transactionId], UseFakeBankId: null,
-    } })
+  /** One BankID for this payment and any others from the same account. */
+  async sign(method, others = []) {
+    const jobs = [this, ...others]
+    if (!['qr', 'same_device'].includes(method) || jobs.some(job => job.cancelled || job.gate.signStarted || !job.gate.createStarted)) refuse('PAYMENT_SIGN_REFUSED')
+    for (const job of jobs) await job.readState()
+    if (jobs.every(job => job.gate.state === 'accepted')) return this.public()
+    if (jobs.some(job => job.gate.state !== 'draft_created')) refuse('PAYMENT_SIGN_REFUSED')
+    const variables = { accountId: this.intent.accountId, batchId: randomUUID(), request: {
+      AuthenticationType: method === 'qr' ? 1 : 2, TotalAmount: jobs.reduce((sum, job) => sum + job.intent.amountOre, 0) / 100,
+      TransferIds: jobs.map(job => job.gate.transactionId), UseFakeBankId: null,
+    } }
+    await authorizeSigning(jobs.map(job => job.gate), variables)
+    for (const job of jobs) job.signedWith = jobs
+    // Persist the batch before the write, including a request whose answer is lost.
+    for (const job of jobs) await job.journal.write(job.intent, job.gate)
+    const answer = await this.execute(SIGN, PAYMENT_QUERIES[SIGN], variables)
+    for (const job of jobs) { job.gate.observe(SIGN, answer); await job.journal.write(job.intent, job.gate) }
     if (this.gate.state !== 'awaiting_signature') refuse('PAYMENT_OUTCOME_UNKNOWN')
     const token = answer?.data?.data?.autoStartToken
     this.challenge = { autostartToken: typeof token === 'string' && /^[0-9a-f-]{36}$/i.test(token) ? token : null, qrData: null }
@@ -125,6 +138,7 @@ export class NativePaymentJob {
     }
     this.challenge = this.gate.state === 'awaiting_signature' ? { ...this.challenge, qrImage,
       qrData: typeof qr === 'string' && /^bankid\.[A-Za-z0-9.\-_]+$/.test(qr) ? qr : null } : null
+    for (const job of this.signedWith) if (!job.cancelled) job.challenge = this.challenge
     return this.public()
   }
   async readState() {

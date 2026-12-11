@@ -54,3 +54,25 @@ test('another payment continues in the open login under a new session id', async
   assert.equal(opened, 2); assert.equal(closed, 1)
   await sessions.close(); assert.equal(closed, 2)
 })
+
+test('a finished signing closes its login and keeps the outcome for its owner', async () => {
+  let time = 0, done = false, closed = 0
+  const sessions = new Sessions({ pay: { open: async () => ({ followSigning: async () => done, results: () => ({ one: { orderId: 'one', state: 'accepted' } }), close: async () => { closed++ } }) } }, { now: () => time })
+  const row = await sessions.create('owner', '5566778899', 'pay', { paymentOrderId: 'one' })
+  assert.equal(row.task, 'one'); await sessions.get(row.id, 'owner').opening
+  await sessions.tidy(); assert.equal(closed, 0)
+  done = true; await sessions.tidy(); assert.equal(closed, 1)
+  assert.throws(() => sessions.get(row.id, 'owner'), { code: 'NOT_FOUND' })
+  assert.equal(sessions.result(row.id, 'owner', 'one').state, 'accepted')
+  assert.equal(sessions.result(row.id, 'other', 'one'), null); assert.equal(sessions.result(row.id, 'owner', 'two'), null); assert.equal(sessions.result(row.id, 'owner', 'toString'), null)
+  time += 31 * 60_000; assert.equal(sessions.result(row.id, 'owner', 'one'), null)
+})
+test('an owner closes their own open login, whatever it is doing', async () => {
+  const closed = []
+  const sessions = new Sessions({ open: async () => ({ close: async () => { closed.push(1) } }) })
+  const mine = await sessions.create('mine', '5566778899'), other = await sessions.create('other', '5566778899')
+  await sessions.removeAll('mine'); await tick()
+  assert.equal(closed.length, 1); assert.throws(() => sessions.get(mine.id, 'mine')); assert(sessions.get(other.id, 'other'))
+  assert.equal((await sessions.create('mine', '5566778899')).state, 'starting')
+  await sessions.close()
+})

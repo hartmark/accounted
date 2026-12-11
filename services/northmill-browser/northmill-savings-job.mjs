@@ -3,6 +3,8 @@ import { Refusal } from './policy.mjs'
 import { paymentIntent, paymentDigest } from './northmill-payments.mjs'
 import { SAVINGS_WITHDRAW_READ, SAVINGS_WITHDRAW_CREATE } from './northmill-native-documents.mjs'
 const READ = 'B2b_savingsFeature_withdrawScreenData', CREATE = 'BankAccounts_private_postTransaction'
+// The bank's own withdrawal form takes no longer message.
+const MESSAGE_MAX = 12
 const refuse = code => { throw new Refusal(code, 409) }
 export const savingsToday = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Stockholm' }).format(new Date())
 const digits = value => typeof value === 'string' && /^[\d\s-]+$/.test(value) ? value.replace(/[\s-]/g, '') : null
@@ -49,6 +51,7 @@ export class NativeSavingsJob {
   async create(digest) {
     if (digest !== paymentDigest(this.intent)) refuse('PAYMENT_APPROVAL_MISMATCH')
     if (this.createStarted) refuse('PAYMENT_ALREADY_ATTEMPTED')
+    if (this.intent.reference.value.length > MESSAGE_MAX) refuse('SAVINGS_MESSAGE_TOO_LONG')
     await this.claims.claim(this.intent, 'create')
     this.createStarted = true
     this.gate.transactionId = randomUUID(); this.gate.state = 'draft_created'
@@ -57,7 +60,6 @@ export class NativeSavingsJob {
   }
   async sign(method) {
     if (!['qr', 'same_device'].includes(method) || !this.createStarted || this.signStarted || this.gate.state !== 'draft_created') refuse('PAYMENT_SIGN_REFUSED')
-    if (this.intent.executionDate !== savingsToday()) refuse('SAVINGS_IMMEDIATE_ONLY')
     const answer = await this.execute(READ, SAVINGS_WITHDRAW_READ, { accountId: this.intent.accountId })
     if (answer?.errors?.length) refuse('PAYMENT_STATUS_UNKNOWN')
     const verified = savingsWithdrawalBinding(this.intent, null, answer?.data?.data)
@@ -67,8 +69,10 @@ export class NativeSavingsJob {
     this.signStarted = true; this.gate.state = 'sign_unknown'
     await this.journal.write(this.intent, this.gate)
     const result = await this.execute(CREATE, SAVINGS_WITHDRAW_CREATE, { accountId: this.intent.accountId, request: {
-      transactionRequestId: this.gate.transactionId, amount: this.intent.amountOre / 100, message: this.intent.reference.value, note: '',
-      transferMethod: 'SwedishBankAccount', transferType: 'Withdrawal', valueDate: this.intent.executionDate,
+      transactionRequestId: this.gate.transactionId, amount: this.intent.amountOre / 100, message: this.intent.reference.value, note: this.intent.note ?? '',
+      transferMethod: 'SwedishBankAccount', transferType: 'Withdrawal',
+      // The bank withdraws at once: the day is the one it is submitted, not the one it was prepared.
+      valueDate: savingsToday(),
       recipientDetails: { name: this.account.bankName, id: null, accountNumber: this.account.number, accountNumberType: 'SwedishAccountNumber', type: 'PrivatePerson', identity: null },
     } })
     const receipt = result?.data?.bankAccounts_private_postTransaction

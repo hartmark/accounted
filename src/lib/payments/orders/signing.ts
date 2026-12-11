@@ -1102,6 +1102,10 @@ export async function startPaymentSigning(
       return { ok: false, code: 'VALIDATION_ERROR', messageSv, messageEn, details: { reason: reviewed.reason, payment_order_id: order.id } }
     }
   }
+  // A savings withdrawal is submitted at the bank at once, without a BankID of its own to share.
+  if (ids.length > 1 && previewOrders.some((o) => o.transfer_snapshot?.from.native_ocr)) {
+    return { ok: false, code: 'PAYMENT_SIGNING_BASKET_UNSUPPORTED', details: { max: 1 } }
+  }
   // A payment abroad: only for a company the cross-border pilot names, one
   // per BankID (each is created under its own quote, and a bank's basket
   // rules for the product are not known), and with the supplier card whole.

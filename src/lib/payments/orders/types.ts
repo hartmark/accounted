@@ -15,8 +15,9 @@ export interface PaymentOrderRow {
    * salary: one employee's net pay on a salary run, to the account on the employee card (migration 20261027100000).
    * manual: a payment a person entered by hand, booked against counter_account when its debit arrives (migration 20261208210000).
    * None of them has a supplier invoice.
+   * bank_payment: made in the online bank and read from there (Northmill sync).
    */
-  purpose: 'supplier_invoice' | 'skattekonto' | 'salary' | 'manual' | 'account_transfer'
+  purpose: 'supplier_invoice' | 'skattekonto' | 'salary' | 'manual' | 'account_transfer' | 'bank_payment'
   /** Frozen review, including both cash-account mappings for an own transfer. */
   transfer_snapshot?: NorthmillTransferPlan | null
   supplier_invoice_id: string | null
@@ -38,7 +39,7 @@ export interface PaymentOrderRow {
   payee_iban: string | null
   payee_bic: string | null
   payee_name: string
-  payee_source: 'invoice' | 'supplier' | 'skatteverket' | 'employee' | 'manual' | 'transfer'
+  payee_source: 'invoice' | 'supplier' | 'skatteverket' | 'employee' | 'manual' | 'transfer' | 'bank'
   payee_check: 'unchecked' | 'known' | 'new' | 'changed'
   reference_type: 'ocr' | 'message'
   reference: string

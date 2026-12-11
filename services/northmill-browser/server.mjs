@@ -3,12 +3,13 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { authenticated, Refusal, validateOwner } from './policy.mjs'
 import { CONNECTORS } from './connectors.mjs'
+import { sessionParty } from './northmill-payment-session.mjs'
 
-async function readJson(req) {
+async function readJson(req, max = 4096) {
   const parts = []; let size = 0
   for await (const part of req) {
     size += part.length
-    if (size > 4096) throw new Refusal('BODY_TOO_LARGE', 413)
+    if (size > max) throw new Refusal('BODY_TOO_LARGE', 413)
     parts.push(part)
   }
   try { return JSON.parse(Buffer.concat(parts).toString() || '{}') }
@@ -60,21 +61,32 @@ export function createServer(sessions, token) {
       if (!authenticated(req.headers.authorization, token)) throw new Refusal('UNAUTHORIZED', 401)
       if (req.url === '/health' && req.method === 'GET') return json({ ok: true })
       const owner = validateOwner(req.headers['x-session-owner'])
+      if (req.url === '/sessions' && req.method === 'DELETE') { await sessions.removeAll(owner); return json({ ok: true }) }
       if (req.url === '/sessions' && req.method === 'POST') {
-        const body = await readJson(req)
+        // Up to 20 payments for one BankID.
+        const body = await readJson(req, 32_768)
         if (typeof body.organizationNumber !== 'string' || !/^\d{10}$/.test(body.organizationNumber)) throw new Refusal('COMPANY_NUMBER_REQUIRED')
         const bank = body.bank === undefined ? 'northmill' : body.bank
         const connector = typeof bank === 'string' && Object.hasOwn(CONNECTORS, bank) ? CONNECTORS[bank] : null
         if (!connector) throw new Refusal('UNKNOWN_BANK')
         const { organizationNumber: _org, bank: _bank, ...rest } = body
         const options = connector.parseOptions(rest)
-        if (bank === 'northmill-payment' && options.intent.companyId !== owner.split(':')[0]) throw new Refusal('COMPANY_MISMATCH')
+        if (bank === 'northmill-payment' && sessionParty(options).companyId !== owner.split(':')[0]) throw new Refusal('COMPANY_MISMATCH')
         return json(await sessions.create(owner, body.organizationNumber, bank, options), 201)
       }
-      const match = /^\/sessions\/([0-9a-f-]{36})(?:\/(screen|file|action|payment))?$/.exec(req.url)
+      const match = /^\/sessions\/([0-9a-f-]{36})(?:\/(screen|file|action|payment|statements))?$/.exec(req.url)
       if (!match) throw new Refusal('NOT_FOUND', 404)
       const [, id, resource] = match
       if (!resource && req.method === 'DELETE') { await sessions.remove(id, owner); return json({ ok: true }) }
+      if (resource === 'payment' && req.method === 'POST') {
+        const body = await readJson(req)
+        const kept = ['poll', 'state'].includes(body?.operation) && typeof body.orderId === 'string' ? sessions.result(id, owner, body.orderId) : null
+        if (kept) return json(kept)
+        return json(await sessions.use(id, owner, active => {
+          if (typeof active.browser.payment !== 'function') throw new Refusal('INVALID_PAYMENT_OPERATION')
+          return active.browser.payment(body)
+        }, { wait: 15000 }))
+      }
       const row = sessions.get(id, owner)
       if (!resource && req.method === 'GET') {
         if (['starting', 'failed', 'ready', 'listing', 'choose'].includes(row.state)) return json(sessions.public(row))
@@ -143,16 +155,13 @@ export function createServer(sessions, token) {
         }
         return json(report)
       }
-      if (resource === 'payment' && req.method === 'POST') {
-        const body = await readJson(req)
-        return json(await sessions.use(id, owner, active => {
-          if (typeof active.browser.payment !== 'function') throw new Refusal('INVALID_PAYMENT_OPERATION')
-          return active.browser.payment(body)
-        }, { wait: 15000 }))
-      }
       if (resource === 'screen' && req.method === 'GET') {
         const png = await sessions.use(id, owner, active => active.browser.screen())
         res.writeHead(200, { 'Content-Type': 'image/png' }); return res.end(png)
+      }
+      if (resource === 'statements' && req.method === 'GET') {
+        if (!row.browser?.statements) throw new Refusal('FILE_NOT_READY', 409)
+        return json({ statements: row.browser.statements })
       }
       if (resource === 'file' && req.method === 'GET') {
         if (!row.file) throw new Refusal('FILE_NOT_READY', 409)

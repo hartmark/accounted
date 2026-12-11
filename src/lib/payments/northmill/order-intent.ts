@@ -30,6 +30,7 @@ export function northmillOrderIntent(order: PaymentOrderRow, organizationNumber:
   const payload = { accountNumber, sourceClearing: from.clearing, ...(from.native_ocr ? { accountType: 'savings' } : {}), destination,
     intent: { companyId: order.company_id, orderId: order.id, organizationNumber, accountId: 'unbound',
       ...(attempt > 1 ? { attempt } : {}), amountOre: multiplyOre(Number(order.amount), 100), executionDate: order.requested_execution_date,
+      ...(order.transfer_snapshot?.own_note ? { note: order.transfer_snapshot.own_note } : {}),
       debtorMapping: mapping, payee, reference: { type: order.reference_type, value: order.reference } } }
   return { payload, digest: createHash('sha256').update(JSON.stringify(payload)).digest('hex') }
 }

@@ -7,6 +7,7 @@
  * person signing and is rendered, never printed.
  */
 
+import { todayIsoStockholm } from '@/lib/dates/iso'
 import type { BankPaymentsAllowanceDetails } from '@/lib/payments/allowance'
 import type { PaymentOrderStatus } from '@/lib/payments/orders/status'
 import type { VerificationState } from '@/lib/payments/orders/verification-state'
@@ -87,7 +88,9 @@ export type PayeeCheck = 'unchecked' | 'known' | 'new' | 'changed'
 
 /** A payment_orders row as GET /api/payments/orders lists it (named columns, never internals). */
 export interface PaymentOrder {
-  purpose?: 'supplier_invoice' | 'skattekonto' | 'salary' | 'account_transfer'
+  purpose?: 'supplier_invoice' | 'skattekonto' | 'salary' | 'account_transfer' | 'bank_payment'
+  /** Made in the online bank: followed here, changed there, cancelled in the person's own bank login. */
+  made_at_bank?: boolean
   transfer_snapshot?: import('@/lib/payments/northmill/transfer-plan').NorthmillTransferPlan | null
   id: string
   supplier_invoice_id: string | null
@@ -115,7 +118,7 @@ export interface PaymentOrder {
    * pay on a salary run; manual: a payment a person entered by hand under
    * Betalningar (none of them has a supplier invoice).
    */
-  payee_source: 'invoice' | 'supplier' | 'skatteverket' | 'employee' | 'manual' | 'transfer'
+  payee_source: 'invoice' | 'supplier' | 'skatteverket' | 'employee' | 'manual' | 'transfer' | 'bank'
   payee_check: PayeeCheck
   reference_type: 'ocr' | 'message'
   reference: string
@@ -928,6 +931,27 @@ export function paymentOrderProviderAvailable(
 /** Existing native payments can reopen the bank connection for status reads and cancellation. */
 export function northmillReconnectAvailable(order: Pick<PaymentOrder, 'provider' | 'status'>): boolean {
   return order.provider === 'northmill' && (order.status === 'submitted' || order.status === 'accepted')
+}
+
+/** Close the signed-in user's own open bank login, so another can start. */
+export async function closeNorthmillLogin(): Promise<void> {
+  await send('/api/payments/northmill/session', { method: 'DELETE' })
+}
+
+/** A savings withdrawal is submitted without a BankID of its own, so it is never signed together with others. */
+export function northmillSignsAlone(order: Pick<PaymentOrder, 'provider' | 'transfer_snapshot'>): boolean {
+  return order.provider === 'northmill' && Boolean(order.transfer_snapshot?.from.native_ocr)
+}
+
+/** The day a payment is made. A savings withdrawal has none until it is signed: it is made at once. */
+export function paymentOrderDay(order: Pick<PaymentOrder, 'provider' | 'transfer_snapshot' | 'requested_execution_date' | 'signed_at'>): string | null {
+  if (!northmillSignsAlone(order)) return order.requested_execution_date
+  return order.signed_at ? todayIsoStockholm(new Date(order.signed_at)) : null
+}
+
+/** The bank's answer needs a login that is closed, expired or used for something else. */
+export function northmillLoginNeeded(code: string | null): boolean {
+  return code !== null && ['NORTHMILL_LOGIN_REQUIRED', 'NOT_FOUND', 'EXPIRED', 'PAYMENT_NOT_READY', 'BANK_AUTHENTICATION_REQUIRED'].includes(code)
 }
 
 /** The name the list shows for an order: the supplier, then the invoice number. */
