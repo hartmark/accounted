@@ -54,6 +54,8 @@ const HAND_ROLLED_GATES: Readonly<Record<string, Gate>> = {
   'POST /api/import/avanza/:id/:resource': 'write',
   'DELETE /api/import/hallon/:id': 'write',
   'POST /api/import/hallon/:id/:resource': 'write',
+  'DELETE /api/import/tele2/:id': 'write',
+  'POST /api/import/tele2/:id/:resource': 'write',
   // The assistant: requireAuth and a membership; the handler refuses only the invoicer.
   'POST /api/agent/ask': 'reader',
   'POST /api/agent/invoke': 'reader',
