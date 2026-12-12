@@ -4117,7 +4117,11 @@ export const CreateCashAccountSchema = z.object({
   currency: CurrencySchema,
   ledger_account: z.string().regex(/^19[2-9]\d$/, 'Bankkonton bokförs på 1920-1999').optional(),
   invoice_payee: z.boolean().optional(),
-  payee: InvoicePaymentAccountSchema.optional(),
+  // An account that is never shown on invoices may carry a bank's own shorter number (an Avanza
+  // kapitalförsäkring has five digits); one customers pay to keeps 6-12, checked below.
+  payee: InvoicePaymentAccountSchema.extend({
+    account_number: z.string().regex(/^\d{4,12}$/, 'Kontonummer måste vara 4-12 siffror').nullable().optional().or(z.literal('')),
+  }).optional(),
 }).strict()
 
 const CARD_LEDGER_MESSAGE = `Ett företagskort bokförs på ${CARD_LEDGER_RANGE_TEXT}`
@@ -4175,6 +4179,9 @@ export const CreateCashAccountRequestSchema = CreateCashAccountSchema.extend({
   }
   if (value.ledger_account !== undefined && !/^19[2-9]\d$/.test(value.ledger_account)) {
     issue('ledger_account', 'Bankkonton bokförs på 1920-1999')
+  }
+  if (value.invoice_payee !== false && value.payee?.account_number && !/^\d{6,12}$/.test(value.payee.account_number)) {
+    issue('payee', 'Kontonummer måste vara 6-12 siffror för ett konto som visas på fakturor')
   }
   if (value.card_issuer !== undefined) issue('card_issuer', 'Bara ett företagskort har kortutgivare')
   if (value.card_last4 !== undefined) issue('card_last4', 'Bara ett företagskort har kortsiffror')

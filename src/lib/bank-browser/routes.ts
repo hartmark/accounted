@@ -1,6 +1,6 @@
 import 'server-only'
 import { z } from 'zod'
-import { withRouteContext } from '@/lib/api/with-route-context'
+import { withRouteContext, type RouteContext } from '@/lib/api/with-route-context'
 import { bankBrowserConfigured, bankBrowserOriginAllowed, bankBrowserRequest } from './client'
 import { bankSessionOrganizationNumber } from './start-checks'
 import type { FetchBank } from '@/lib/cash-accounts/fetch-banks'
@@ -18,17 +18,28 @@ type ResourceParams = { params: Promise<{ id: string; resource: string }> }
 
 const SESSION_ID = z.uuid()
 
+/**
+ * What a bank needs besides the organization number (Avanza: the depå's number and the date to
+ * fetch from), or why the company cannot start yet (shown by the card before any login).
+ */
+export type StartOptions = (ctx: RouteContext) => Promise<{ options: Record<string, string> } | { error: string }>
+
 /** GET availability, POST start a login against the active company's organization number. */
-export function fetchBankStartRoutes(bank: FetchBank) {
-  const GET = withRouteContext(`${bank}.available`, async () =>
-    Response.json({ enabled: bankBrowserConfigured() }, { headers: { 'Cache-Control': 'no-store' } }), { requireWrite: true })
+export function fetchBankStartRoutes(bank: FetchBank, startOptions?: StartOptions) {
+  const GET = withRouteContext(`${bank}.available`, async (_request, ctx) => {
+    if (!bankBrowserConfigured()) return Response.json({ enabled: false }, { headers: { 'Cache-Control': 'no-store' } })
+    const start = startOptions ? await startOptions(ctx) : null
+    return Response.json({ enabled: true, ...(start && 'error' in start ? { error: start.error } : {}) }, { headers: { 'Cache-Control': 'no-store' } })
+  }, { requireWrite: true })
 
   const POST = withRouteContext(`${bank}.start`, async (request, ctx) => {
     if (!bankBrowserOriginAllowed(request)) return Response.json({ error: 'ORIGIN_REFUSED' }, { status: 403 })
     // Sandbox companies refused, the number read and checked as everywhere else (start-checks.ts).
     const organizationNumber = await bankSessionOrganizationNumber(ctx.supabase, ctx.companyId)
     if (organizationNumber instanceof Response) return organizationNumber
-    return bankBrowserRequest(ctx.companyId, ctx.user.id, '/sessions', 'POST', { organizationNumber, bank })
+    const start = startOptions ? await startOptions(ctx) : { options: {} }
+    if ('error' in start) return Response.json({ error: start.error }, { status: 400 })
+    return bankBrowserRequest(ctx.companyId, ctx.user.id, '/sessions', 'POST', { organizationNumber, bank, ...start.options })
   }, { requireWrite: true })
 
   return { GET, POST }
