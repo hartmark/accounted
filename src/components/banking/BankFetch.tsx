@@ -1,10 +1,10 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
 import { SpinnerIcon } from '@/components/icons'
-import { FETCH_BANKS, type FetchBank } from '@/lib/cash-accounts/fetch-banks'
+import { FETCH_BANKS, isFetchBank, type FetchBank } from '@/lib/cash-accounts/fetch-banks'
 
 interface Session {
   id: string
@@ -20,16 +20,21 @@ interface Session {
 const BANKID_LAUNCH = /^bankid:\/\/\/\?autostarttoken=[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}&redirect=null$/
 
 /**
- * One card for every bank the private browser worker serves (lib/cash-accounts/fetch-banks.ts):
- * BankID login (QR or this device), the worker's automatic export or its read-only navigation,
- * then the file for the existing wizard, which owns preview, account matching and import
- * confirmation. Texts are the generic import.bank_fetch_* with {bank}; a bank overrides one with
+ * One card for every site the private browser worker serves (lib/cash-accounts/fetch-banks.ts,
+ * plus Hallon's receipts): BankID login (QR or this device), the worker's automatic export or its
+ * read-only navigation, then either the file for the existing wizard (onFile), which owns preview,
+ * account matching and import confirmation, or the ready session for the caller (onReady).
+ * Texts are the generic import.bank_fetch_* with {bank}; a site overrides one with
  * import.<bank>_<key>.
  */
-export default function BankFetch({ bank, onFile, disabled, onDeliveringChange }: {
-  bank: FetchBank
-  onFile: (file: File) => void
+export default function BankFetch({ bank, onFile, onReady, disabled, children, onDeliveringChange }: {
+  bank: FetchBank | 'hallon'
+  onFile?: (file: File) => void
+  /** Instead of handing over a CSV file: the caller takes the ready session (Hallon registers receipts). */
+  onReady?: (sessionId: string) => Promise<void>
   disabled: boolean
+  /** Extra fields shown inside the card, below the description. */
+  children?: ReactNode
   /**
    * True while a fetched file is on its way into the wizard (read, session closed, handed over):
    * the step keeps its own file picker shut meanwhile, so two files never race into one preview.
@@ -40,7 +45,7 @@ export default function BankFetch({ bank, onFile, disabled, onDeliveringChange }
   const ROOT = `/api/import/${bank}`
   // The bank's own wording when it has one, else the generic text.
   const k = (key: string) => (t.has(`${bank}_${key}`) ? `${bank}_${key}` : `bank_fetch_${key}`)
-  const tx = (key: string) => t(key, { bank: FETCH_BANKS[bank].name })
+  const tx = (key: string) => t(key, { bank: isFetchBank(bank) ? FETCH_BANKS[bank].name : 'Hallon' })
   const expiredKey = k('expired'), failedKey = k('failed')
   const [enabled, setEnabled] = useState(false)
   const [launchUrl, setLaunchUrl] = useState<string | null>(null)
@@ -48,6 +53,8 @@ export default function BankFetch({ bank, onFile, disabled, onDeliveringChange }
   const [image, setImage] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Nothing new since the last fetch: said in the card, the session closed, no review offered.
+  const [notice, setNotice] = useState<string | null>(null)
   const currentId = useRef<string | null>(null)
   const mounted = useRef(true)
   const imageUrl = useRef<string | null>(null)
@@ -108,6 +115,14 @@ export default function BankFetch({ bank, onFile, disabled, onDeliveringChange }
     return () => { controller.abort(); clearTimeout(timer) }
   }, [ROOT, sessionId, sessionState, expiredKey, failedKey])
 
+  // Hallon with every receipt fetched before: the worker refuses, the card says so and closes.
+  const sessionError = session?.error
+  useEffect(() => {
+    if (sessionError !== 'NO_NEW_RECEIPTS') return
+    void cancel().then(() => { if (mounted.current) setNotice(k('no_new_receipts')) })
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- once per refused session
+  }, [sessionError])
+
   async function cancel() {
     const id = currentId.current
     currentId.current = null
@@ -119,7 +134,7 @@ export default function BankFetch({ bank, onFile, disabled, onDeliveringChange }
     if (id) await fetch(`${ROOT}/${id}`, { method: 'DELETE', keepalive: true }).catch(() => { /* Optional availability or best-effort cleanup; worker TTL closes abandoned sessions. */ })
   }
   async function start() {
-    setBusy(true); setError(null)
+    setBusy(true); setError(null); setNotice(null)
     try {
       const response = await fetch(ROOT, { method: 'POST' })
       if (!response.ok) throw new Error('start')
@@ -138,7 +153,7 @@ export default function BankFetch({ bank, onFile, disabled, onDeliveringChange }
       const response = await fetch(`${ROOT}/${id}/action`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       if (!response.ok) {
         const failure = await response.json().catch(() => null)
-        if (currentId.current === id && mounted.current) setError(failure?.error === 'COMPANY_MISMATCH' ? k('company') : k('layout'))
+        if (currentId.current === id && mounted.current) setError(failure?.error === 'COMPANY_MISMATCH' ? k('company') : failure?.error === 'NO_RECEIPTS' ? k('no_receipts') : k('layout'))
         return
       }
       const next = await response.json() as Session
@@ -159,6 +174,14 @@ export default function BankFetch({ bank, onFile, disabled, onDeliveringChange }
     setBusy(true)
     onDeliveringChange?.(true)
     try {
+      if (onReady) {
+        // The caller owns the worker session from here (review, then register or cancel): forget it
+        // first, so this card unmounting while the caller shows its review does not close it.
+        currentId.current = null
+        setSession(null); setImage(null); setLaunchUrl(null)
+        await onReady(id)
+        return
+      }
       const response = await fetch(`${ROOT}/${id}/file`, { cache: 'no-store' })
       if (!response.ok) throw new Error('file')
       const blob = await response.blob()
@@ -166,7 +189,7 @@ export default function BankFetch({ bank, onFile, disabled, onDeliveringChange }
       await cancel()
       // Cancelling waits on the worker: the step may have gone meanwhile (a card target chosen).
       if (!mounted.current) return
-      onFile(new File([blob], `${bank}.csv`, { type: 'text/csv' }))
+      onFile?.(new File([blob], `${bank}.csv`, { type: 'text/csv' }))
     } catch { if (mounted.current) setError(k('failed')) }
     finally {
       if (mounted.current) setBusy(false)
@@ -178,6 +201,7 @@ export default function BankFetch({ bank, onFile, disabled, onDeliveringChange }
   return <section className="space-y-3 rounded-lg border p-4" aria-label={tx(k('title'))}>
     <p className="font-medium">{tx(k('title'))}</p>
     <p className="text-sm text-muted-foreground">{tx(k('description'))}</p>
+    {children}
     {!session ? <Button variant="outline" onClick={() => void start()} disabled={disabled || busy} loading={busy}>{tx(k('start'))}</Button> : <>
       <div role="status" className="flex items-center gap-2 text-sm">
         {(session.state === 'exporting' || session.state === 'starting') && <SpinnerIcon className="h-4 w-4 shrink-0 animate-spin" aria-hidden="true" />}
@@ -198,6 +222,7 @@ export default function BankFetch({ bank, onFile, disabled, onDeliveringChange }
         <Button variant="ghost" disabled={busy} onClick={() => void cancel()}>{tx(k('cancel'))}</Button>
       </div>
     </>}
-    {(error || session?.error) && <p role="alert" className="text-sm text-destructive">{tx(error || (session?.error === 'COMPANY_MISMATCH' ? k('company') : k('failed')))}</p>}
+    {notice && !session && <p role="status" className="text-sm">{tx(notice)}</p>}
+    {(error || session?.error) && <p role="alert" className="text-sm text-destructive">{tx(error || (session?.error === 'NO_RECEIPTS' ? k('no_receipts') : session?.error === 'COMPANY_MISMATCH' ? k('company') : k('failed')))}</p>}
   </section>
 }

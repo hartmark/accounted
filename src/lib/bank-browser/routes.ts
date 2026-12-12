@@ -10,7 +10,8 @@ import type { FetchBank } from '@/lib/cash-accounts/fetch-banks'
  *   /api/import/<bank>                  GET availability, POST start
  *   /api/import/<bank>/<id>             GET status, DELETE close
  *   /api/import/<bank>/<id>/<resource>  GET screen|file, POST action
- * A bank's route files only call these with its id (lib/cash-accounts/fetch-banks.ts).
+ * A bank's route files only call these with its id (lib/cash-accounts/fetch-banks.ts). Hallon's
+ * receipts use the session and resource routes; its start and register routes are its own.
  */
 
 type IdParams = { params: Promise<{ id: string }> }
@@ -35,7 +36,7 @@ export function fetchBankStartRoutes(bank: FetchBank) {
 }
 
 /** GET status, DELETE close: sessions are owner-scoped and bank-agnostic in the worker. */
-export function fetchSessionRoutes(bank: FetchBank) {
+export function fetchSessionRoutes(bank: FetchBank | 'hallon') {
   const GET = withRouteContext<IdParams>(`${bank}.status`, async (_request, ctx, { params }) => {
     const { id } = await params
     if (!SESSION_ID.safeParse(id).success) return Response.json({ error: 'INVALID_ID' }, { status: 400 })
@@ -60,7 +61,7 @@ const ACTION = z.discriminatedUnion('type', [
 ])
 
 /** GET screen|file, POST action. */
-export function fetchResourceRoutes(bank: FetchBank) {
+export function fetchResourceRoutes(bank: FetchBank | 'hallon') {
   const GET = withRouteContext<ResourceParams>(`${bank}.resource`, async (_request, ctx, { params }) => {
     const { id, resource } = await params
     if (!SESSION_ID.safeParse(id).success) return Response.json({ error: 'INVALID_ID' }, { status: 400 })
