@@ -494,6 +494,8 @@ const DEFINITIONS: readonly ModuleDefinition[] = [
     uses: ['parties', 'vat'],
     libFolders: [
       'arkiv',
+      // Invoices fetched from a supplier's own site into the inbox (Tele2).
+      'supplier-portals',
       // The new Inkorg page's rollout flag and its pure view logic (views,
       // doors, queue order, the focus view's decision and keyboard map, the
       // field panel's labels, formatting and correction payloads).
@@ -625,7 +627,7 @@ const DEFINITIONS: readonly ModuleDefinition[] = [
     dependsOn: [],
     layer: 'composite',
     uses: ['bank-feed', 'invoicing', 'parties', 'skatteverket', 'transactions', 'vat'],
-    libFolders: ['import', 'providers', 'onboarding-books'],
+    libFolders: ['import', 'providers', 'onboarding-books', 'bank-browser'],
     operationPrefixes: ['imports'],
     v1Segments: ['imports'],
     jurisdictions: SE,

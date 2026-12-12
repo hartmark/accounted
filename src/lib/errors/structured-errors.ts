@@ -6227,6 +6227,13 @@ const BANK_FILE: Record<string, StructuredErrorEntry> = {
     message_en:
       'This file looks like a Skatteverket tax account statement. Use the skattekonto import instead.',
   },
+  BANK_FILE_PDF_UNSUPPORTED: {
+    httpStatus: 400,
+    message_sv:
+      'PDF-filen är inget kontoutdrag som kan läsas. Som PDF läses bara Bokio Företagskontos kontoutdrag; exportera annars kontoutdraget som CSV, Excel eller camt.053 från banken.',
+    message_en:
+      'This PDF is not a statement that can be read. Only Bokio Företagskonto statements are read as PDF; otherwise export the statement as CSV, Excel or camt.053 from the bank.',
+  },
   BANK_FILE_DEPOSIT_SPEC_DETECTED: {
     httpStatus: 400,
     message_sv:
@@ -14726,6 +14733,11 @@ const PAYMENT_ORDERS: Record<string, StructuredErrorEntry> = {
     message_sv: 'Välj minst en faktura eller betalning.',
     message_en: 'Select at least one invoice or payment.',
   },
+  PAYMENT_ORDER_NOT_ARCHIVABLE: {
+    httpStatus: 409,
+    message_sv: 'Bara avbrutna betalningar kan tas bort från listan. Uppdatera sidan och försök igen.',
+    message_en: 'Only cancelled payments can be removed from the list. Refresh and try again.',
+  },
   PAYMENT_ORDER_NOT_FOUND: {
     httpStatus: 404,
     message_sv: 'Betalningen hittades inte.',
@@ -14771,6 +14783,11 @@ const PAYMENT_ORDERS: Record<string, StructuredErrorEntry> = {
     httpStatus: 400,
     message_sv: 'Det valda kontot kan inte användas för betalningar via banken. Välj ett svenskt kronkonto med IBAN.',
     message_en: 'The selected account cannot be used for bank payments. Choose a Swedish krona account with an IBAN.',
+  },
+  PAYMENT_TRANSFER_REVIEW_REQUIRED: {
+    httpStatus: 409,
+    message_sv: 'Betalningens uppgifter och kontokopplingar behöver granskas och bekräftas igen innan du godkänner.',
+    message_en: 'Review and confirm the payment details and account mappings again before approving.',
   },
   PAYMENT_ORDERS_PAYEE_CONFIRMATION_REQUIRED: {
     httpStatus: 409,

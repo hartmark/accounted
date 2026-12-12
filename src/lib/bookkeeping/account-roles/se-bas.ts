@@ -67,6 +67,8 @@ export const SE_BAS_ACCOUNT_ROLES: Readonly<Record<AccountRole, string>> = Objec
   output_vat_reverse_charge_25: '2614',
   /** 1686 Fordringar för kontokort och kuponger. */
   payment_provider_balance: '1686',
+  /** 2821 Löneskulder. */
+  salary_liability: '2821',
 })
 
 /**
@@ -79,3 +81,8 @@ export const SE_BAS_2025_ROLE_ACCOUNTS: Readonly<Partial<Record<AccountRole, str
   /** 1580 Fordringar för kontokort och kuponger: 1686 from BAS 2026. */
   payment_provider_balance: '1580',
 })
+
+/** Bokio historical receipt review: the Swedish short-term receivable and cash groups. */
+export function historicalReceiptLeg(account:string):'receivable'|'bank'|null {
+  return account.startsWith('15') ? 'receivable' : account.startsWith('19') ? 'bank' : null
+}

@@ -44,6 +44,27 @@ type Gate = 'none' | 'write' | 'admin' | 'owner' | 'reader' | 'all'
 
 /** Routes whose handler checks a role itself, or whose wrapper the parser cannot read. */
 const HAND_ROLLED_GATES: Readonly<Record<string, Gate>> = {
+  // The bank fetch routes come from fetchBankStartRoutes, fetchSessionRoutes and fetchResourceRoutes
+  // (lib/bank-browser/routes.ts), which pass requireWrite to withRouteContext.
+  'POST /api/import/northmill': 'write',
+  'DELETE /api/import/northmill/:id': 'write',
+  'POST /api/import/northmill/:id/:resource': 'write',
+  'POST /api/import/avanza': 'write',
+  'DELETE /api/import/avanza/:id': 'write',
+  'POST /api/import/avanza/:id/:resource': 'write',
+  'DELETE /api/import/hallon/:id': 'write',
+  'POST /api/import/hallon/:id/:resource': 'write',
+  'DELETE /api/import/tele2/:id': 'write',
+  'POST /api/import/tele2/:id/:resource': 'write',
+  'DELETE /api/import/northmill-payment-inspection/:id': 'write',
+  'POST /api/import/northmill-payment-inspection/:id/:resource': 'write',
+  // northmillSessionResource (lib/payments/northmill/session-route.ts) passes requireWrite.
+  'DELETE /api/payments/northmill/session/:id': 'write',
+  'POST /api/payments/northmill/session/:id/:resource': 'write',
+  // northmillSyncResource (lib/payments/northmill/sync-route.ts) passes requireWrite.
+  'POST /api/payments/northmill/sync/:id': 'write',
+  'DELETE /api/payments/northmill/sync/:id': 'write',
+  'POST /api/payments/northmill/sync/:id/:resource': 'write',
   // The assistant: requireAuth and a membership; the handler refuses only the invoicer.
   'POST /api/agent/ask': 'reader',
   'POST /api/agent/invoke': 'reader',

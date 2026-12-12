@@ -1,7 +1,8 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { Logger } from '@/lib/logger'
-import { PaymentProviderError, type SigningTarget } from '@/lib/payments/initiation/provider'
+import { PaymentProviderError, type PaymentProviderId, type SigningTarget } from '@/lib/payments/initiation/provider'
 import type { DebtorSnapshot } from './debtor'
+import type { NorthmillTransferPlan } from '@/lib/payments/northmill/transfer-plan'
 import type { PaymentOrderStatus } from './status'
 
 /** A payment_orders row (migration 20261010090000). */
@@ -14,8 +15,11 @@ export interface PaymentOrderRow {
    * salary: one employee's net pay on a salary run, to the account on the employee card (migration 20261027100000).
    * manual: a payment a person entered by hand, booked against counter_account when its debit arrives (migration 20261208210000).
    * None of them has a supplier invoice.
+   * bank_payment: made in the online bank and read from there (Northmill sync).
    */
-  purpose: 'supplier_invoice' | 'skattekonto' | 'salary' | 'manual'
+  purpose: 'supplier_invoice' | 'skattekonto' | 'salary' | 'manual' | 'account_transfer' | 'bank_payment'
+  /** Frozen review, including both cash-account mappings for an own transfer. */
+  transfer_snapshot?: NorthmillTransferPlan | null
   supplier_invoice_id: string | null
   /** The salary run and employee a salary payment pays; null for every other purpose. */
   salary_run_id: string | null
@@ -27,7 +31,7 @@ export interface PaymentOrderRow {
   requested_execution_date: string
   cash_account_id: string
   debtor_snapshot: DebtorSnapshot
-  payee_type: 'bankgiro' | 'plusgiro' | 'bank_account' | 'iban'
+  payee_type: 'bankgiro' | 'plusgiro' | 'bank_account' | 'iban' | 'own_account'
   payee_bankgiro: string | null
   payee_plusgiro: string | null
   payee_clearing: string | null
@@ -35,7 +39,7 @@ export interface PaymentOrderRow {
   payee_iban: string | null
   payee_bic: string | null
   payee_name: string
-  payee_source: 'invoice' | 'supplier' | 'skatteverket' | 'employee' | 'manual'
+  payee_source: 'invoice' | 'supplier' | 'skatteverket' | 'employee' | 'manual' | 'transfer' | 'bank'
   payee_check: 'unchecked' | 'known' | 'new' | 'changed'
   reference_type: 'ocr' | 'message'
   reference: string
@@ -47,7 +51,7 @@ export interface PaymentOrderRow {
   counter_account?: string | null
   end_to_end_id: string
   idempotency_key: string
-  provider: 'open_payments' | null
+  provider: PaymentProviderId | null
   provider_payment_id: string | null
   provider_payment_product: string | null
   provider_status: string | null
@@ -80,6 +84,7 @@ export interface PaymentOrderRow {
   cancelled_at: string | null
   matched_transaction_id: string | null
   supplier_invoice_payment_id: string | null
+  matched_credit_transaction_id?: string | null
   matched_at: string | null
   created_at: string
   updated_at: string
@@ -99,7 +104,7 @@ export interface PaymentOrderBatchRow {
   id: string
   company_id: string
   user_id: string
-  provider: 'open_payments'
+  provider: PaymentProviderId
   signing_target: 'payment' | 'basket'
   provider_batch_id: string | null
   status: PaymentOrderBatchStatus

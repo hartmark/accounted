@@ -45,7 +45,11 @@ import {
 } from '@/lib/skatteverket/skattekonto-account'
 import { isOpenSkattekontoRow, skattekontoRowsInBooks } from '@/lib/skatteverket/skattekonto-open-rows'
 import { CategoryPopover } from '@/components/transactions/CategoryPopover'
-import { cashAccountKontoLabel, cashAccountLogoUrl } from '@/lib/cash-accounts/labels'
+import { cashAccountFetchBank, cashAccountKontoLabel, cashAccountLogoUrl, type FetchAccountRef } from '@/lib/cash-accounts/labels'
+import { BankFetchSyncDialog, FileSyncDialog } from '@/components/banking/BankFetchSync'
+import { compareBooked } from '@/components/common/BookedBalanceMark'
+import { listedOrCachedBalance, type ListedBalance } from '@/lib/cash-accounts/listed-balance'
+import { onBankSyncUpdated } from '@/lib/transactions/bank-sync-signal'
 import type { RowProposal } from '@/components/transactions/TransactionInboxCard'
 import { underlagForReview, type CarriedUnderlag, type ReviewUnderlag } from '@/components/transactions/review-underlag'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -137,7 +141,7 @@ import { cn, formatCurrency, formatDate } from '@/lib/utils'
 import { roundOre } from '@/lib/money'
 import type { TransactionCategory, CreateTransactionInput, Invoice, Customer, SupplierInvoice, Supplier, VatTreatment, EntityType, BookingTemplateLibrary } from '@/types'
 import type { ReverseChargeKind } from '@/lib/bookkeeping/vat-entries'
-import { mutate as globalMutate } from 'swr'
+import useSWR, { mutate as globalMutate } from 'swr'
 import { rowProposal, type SuggestedTemplate } from '@/lib/transactions/category-suggestions'
 import { readIsFresh, type AssistantRead } from '@/lib/agent/categorize/read-shape'
 import { reviewRequired, type DirectBookingSettings } from '@/lib/transactions/direct-booking'
@@ -293,6 +297,21 @@ interface QuickReviewState {
   picked: boolean
   /** Underlag attached in the review that "Byt" closed, carried into this one. */
   underlag: ReviewUnderlag | null
+}
+
+/** account_key → its balance and booked balance from the Konton list (no status, no manual accounts). */
+/** The balances Konton lists, and the books beside them: revalidated after any ledger change here. */
+const LISTED_BALANCES_KEY = '/api/reconciliation/accounts?with_status=false&include_manual=false'
+const refreshListedBalances = () => void globalMutate(LISTED_BALANCES_KEY)
+
+async function fetchListedBalances(url: string): Promise<Map<string, ListedBalance>> {
+  const res = await fetch(url)
+  if (!res.ok) throw new Error(`${url} ${res.status}`)
+  const json = (await res.json()) as { data?: { accounts?: Array<{ account_key: string; balance?: number | null; booked_balance?: number | null }> } }
+  return new Map((json.data?.accounts ?? []).map((a) => [a.account_key, {
+    balance: a.balance == null ? null : Number(a.balance),
+    booked: a.booked_balance == null ? null : Number(a.booked_balance),
+  }]))
 }
 
 export default function TransactionsPage() {
@@ -656,15 +675,30 @@ export default function TransactionsPage() {
   // the param's value, not the whole query: a sort click rewrites the query
   // and must not reset a source the user picked since.
   const urlSource = searchParams.get('source')
+  const urlKonto = searchParams.get('konto')
   useEffect(() => {
     if (!companyId) return
+    // ?konto=1930 names a bank account by its ledger account; it resolves once the
+    // accounts are known (konto effect below).
+    if (urlKonto) return
     setSourceFilter(isSourceFilter(urlSource) ? urlSource : readStoredSourceFilter(companyId))
-  }, [companyId, urlSource])
+  }, [companyId, urlSource, urlKonto])
 
+  // Each account's ledger account, for the ?konto= deep link (filled once the accounts load).
+  const ledgerByAccountRef = useRef(new Map<string, string>())
   const handleSourceFilterChange = useCallback(
     (next: SourceFilter) => {
       setSourceFilter(next)
       if (companyId) writeStoredSourceFilter(companyId, next)
+      // The choice is in the address too, so the view can be linked and bookmarked:
+      // ?konto=<ledger account> for a bank account, ?source=<source> otherwise, nothing for all.
+      const params = new URLSearchParams(window.location.search)
+      params.delete('konto'); params.delete('source')
+      const ledger = next.startsWith('acct:') ? ledgerByAccountRef.current.get(next.slice(5)) : undefined
+      if (ledger) params.set('konto', ledger)
+      else if (next !== 'all') params.set('source', next)
+      const query = params.toString()
+      window.history.replaceState(null, '', `${window.location.pathname}${query ? `?${query}` : ''}`)
     },
     [companyId],
   )
@@ -693,7 +727,27 @@ export default function TransactionsPage() {
   // Registered, enabled cash accounts for the account chooser: session-cached
   // and seeded by the dashboard layout (lib/reference-data), so the chooser
   // renders populated on the first paint. Bank sync invalidates the entry.
-  const { cashAccounts } = useCashAccounts({ enabledOnly: true })
+  const { cashAccounts: everyCashAccount } = useCashAccounts()
+  // Enabled accounts, plus an archived one while it is the chosen source: Konton links an
+  // archived account's rows here (they are never removed).
+  const cashAccounts = useMemo(
+    () => everyCashAccount.filter((a) => a.enabled || `acct:${a.id}` === sourceFilter),
+    [everyCashAccount, sourceFilter],
+  )
+  useEffect(() => {
+    ledgerByAccountRef.current = new Map(everyCashAccount.map((a) => [a.id, a.ledger_account]))
+  }, [everyCashAccount])
+  // ?konto=1930: the bank account on that ledger account (an enabled one first), this visit only.
+  const kontoAccountId = useMemo(() => {
+    if (!urlKonto) return null
+    const matches = everyCashAccount.filter((a) => a.ledger_account === urlKonto)
+    return (matches.find((a) => a.enabled) ?? matches[0])?.id ?? null
+  }, [everyCashAccount, urlKonto])
+  const [appliedKonto, setAppliedKonto] = useState<string | null>(null)
+  if (kontoAccountId && appliedKonto !== `${urlKonto}:${kontoAccountId}`) {
+    setAppliedKonto(`${urlKonto}:${kontoAccountId}`)
+    setSourceFilter(`acct:${kontoAccountId}`)
+  }
   // v2 column texts. Konto = the account's bank plus its last digits (or its
   // ledger account), from lib/cash-accounts/labels.ts: the connection's bank,
   // never the payee columns an invoice prints. Kategori = the match hint the
@@ -941,13 +995,30 @@ export default function TransactionsPage() {
   // one figure would be a lie); null hides the annotation entirely. A company
   // card's balance is a debt, not cash: "Alla konton" never nets it against
   // the bank (the card keeps its own figure in the picker).
+  // The balances Konton shows: the bank's own figure, or for an account without a bank connection
+  // the saldo of its newest imported row (Northmill), and the skattekonto's from Skatteverket.
+  const { data: listedBalances } = useSWR(LISTED_BALANCES_KEY, fetchListedBalances)
+  // A sync can change only the bank's balance, without new rows for realtime to see.
+  useEffect(() => onBankSyncUpdated(refreshListedBalances), [])
+  // Once an account's entry is here its balance is the one shown and compared with its booked
+  // balance: both come from one read, while the cash-account cache can lag behind.
+  const balanceOf = useCallback(
+    (account: { id: string; balance?: number | null }) => listedOrCachedBalance(listedBalances?.get(`bank:${account.id}`), account.balance),
+    [listedBalances],
+  )
+  const sekBalances = useMemo(() => cashAccounts.filter(
+    (a) => a.enabled && a.currency === 'SEK' && balanceOf(a) != null && (a.kind ?? 'bank') === 'bank',
+  ), [cashAccounts, balanceOf])
   const totalSourceBalance = useMemo(() => {
-    const sekBalances = cashAccounts.filter(
-      (a) => a.currency === 'SEK' && a.balance != null && (a.kind ?? 'bank') === 'bank',
-    )
     if (sekBalances.length === 0) return null
-    return sekBalances.reduce((sum, a) => sum + (a.balance ?? 0), 0)
-  }, [cashAccounts])
+    return sekBalances.reduce((sum, a) => sum + (balanceOf(a) ?? 0), 0)
+  }, [sekBalances, balanceOf])
+  // The same accounts in the books: compared only when every one of them has its booked balance.
+  const totalBookedBalance = useMemo(() => {
+    const booked = sekBalances.map((a) => listedBalances?.get(`bank:${a.id}`)?.booked ?? null)
+    if (sekBalances.length === 0 || booked.some((b) => b == null)) return null
+    return booked.reduce<number>((sum, b) => sum + (b ?? 0), 0)
+  }, [sekBalances, listedBalances])
 
   // The picker is shared by both view modes (convention 8), so 'bank:other'
   // must surface when EITHER dataset holds unassigned rows: history can hold
@@ -970,14 +1041,16 @@ export default function TransactionsPage() {
         id: 'all',
         label: t('source_all_label'),
         annotation: totalSourceBalance != null ? formatCurrency(totalSourceBalance) : undefined,
+        booked: compareBooked(totalSourceBalance, totalBookedBalance, (n) => formatCurrency(n)),
       },
     ]
     for (const account of cashAccounts) {
       items.push({
         id: `acct:${account.id}`,
-        label: `${account.name || t('source_account_fallback')} ${account.ledger_account}`,
-        annotation:
-          account.balance != null ? formatCurrency(account.balance, account.currency) : undefined,
+        label: `${account.name || t('source_account_fallback')} ${account.ledger_account}${account.enabled ? '' : ` · ${t('source_archived')}`}`,
+        // An archived account's last bank balance is history, not a balance: none shown.
+        annotation: account.enabled && balanceOf(account) != null ? formatCurrency(balanceOf(account) ?? 0, account.currency) : undefined,
+        booked: account.enabled ? compareBooked(balanceOf(account), listedBalances?.get(`bank:${account.id}`)?.booked, (n) => formatCurrency(n, account.currency)) : undefined,
       })
     }
     if (cashAccounts.length === 0 && showSkvSource) {
@@ -987,10 +1060,17 @@ export default function TransactionsPage() {
       items.push({ id: 'bank:other', label: t('source_bank_other') })
     }
     if (showSkvSource) {
-      items.push({ id: 'skatteverket', label: t('source_skatteverket_label') })
+      const skv = listedBalances?.get('skattekonto')
+      items.push({
+        id: 'skatteverket',
+        // Named with its ledger account like the bank accounts above (Skattekonto 1630).
+        label: `${t('source_skatteverket_label')} ${skvAccount}`,
+        annotation: skv?.balance != null ? formatCurrency(skv.balance) : undefined,
+        booked: compareBooked(skv?.balance, skv?.booked, (n) => formatCurrency(n)),
+      })
     }
     return items
-  }, [cashAccounts, hasUnassignedBankRows, skvNeedsReconnect, skvRows.length, t, totalSourceBalance])
+  }, [cashAccounts, hasUnassignedBankRows, skvAccount, skvNeedsReconnect, skvRows.length, t, totalSourceBalance, totalBookedBalance, balanceOf, listedBalances])
 
   // What the page actually filters by. A narrowed filter whose source is not
   // (yet) among the items, because cash accounts / skv rows / transactions
@@ -1007,6 +1087,31 @@ export default function TransactionsPage() {
       ),
     [sourceFilter, sourceItems],
   )
+
+  // Synka (BankID) for the chosen account, or for every Avanza/Northmill account when all sources show.
+  const fetchAccounts = useMemo<FetchAccountRef[]>(() => {
+    const accounts = effectiveSourceFilter === 'all'
+      ? cashAccounts.filter((a) => a.enabled)
+      : cashAccounts.filter((a) => `acct:${a.id}` === effectiveSourceFilter)
+    return accounts.flatMap((a) => {
+      const bank = cashAccountFetchBank(a)
+      return bank ? [{ id: a.id, bank, name: a.name || `${t('source_account_fallback')} ${a.ledger_account}` }] : []
+    })
+  }, [cashAccounts, effectiveSourceFilter, t])
+  const [syncingAccount, setSyncingAccount] = useState<FetchAccountRef | null>(null)
+  // Bank accounts in view without any connection: Synka reads the bank's statement file.
+  const fileAccounts = useMemo(() => {
+    const accounts = effectiveSourceFilter === 'all'
+      ? cashAccounts.filter((a) => a.enabled)
+      : cashAccounts.filter((a) => `acct:${a.id}` === effectiveSourceFilter && a.enabled)
+    return accounts
+      .filter((a) => (a.kind ?? 'bank') === 'bank' && !a.bank_connection_id && !cashAccountFetchBank(a))
+      .map((a) => ({ id: a.id, name: `${a.name || t('source_account_fallback')} ${a.ledger_account}` }))
+  }, [cashAccounts, effectiveSourceFilter, t])
+  const [fileSyncAccount, setFileSyncAccount] = useState<{ id: string; name: string } | null>(null)
+  // The bank connection is what Synka runs when every source shows or a connected account is chosen.
+  const connectedInView = effectiveSourceFilter === 'all'
+    || cashAccounts.some((a) => `acct:${a.id}` === effectiveSourceFilter && Boolean(a.bank_connection_id))
 
   // The company card the source picker narrows to, if it is one.
   const emptyCardSource = useMemo(
@@ -1756,6 +1861,8 @@ export default function TransactionsPage() {
       // The nav badge has no channel of its own any more: this one, live
       // while the user looks at the inbox, moves it.
       refreshWorklistBadges()
+      // A booking or an undo, here or elsewhere, moves the booked balance beside each account.
+      refreshListedBalances()
       await refreshTransactions()
     }
 
@@ -1919,6 +2026,8 @@ export default function TransactionsPage() {
     undoneIdsRef.current.delete(id)
 
     setExitingIds((prev) => new Set(prev).add(id))
+    // Only a booking that reached the ledger moves the booked balance.
+    if (journalEntryCreated) refreshListedBalances()
 
     if (silent) {
       // No per-row toast: fall through to the delayed state patch below.
@@ -1933,6 +2042,7 @@ export default function TransactionsPage() {
               if (undoRes.ok) {
                 undone = true
                 undoneIdsRef.current.add(id)
+                refreshListedBalances()
                 setTransactions((prev) =>
                   prev.map((t) =>
                     t.id === id
@@ -2523,6 +2633,8 @@ export default function TransactionsPage() {
       setTransactions((prev) =>
         prev.map((t) => (t.id === transactionId ? { ...t, is_ignored: false } : t))
       )
+      // The matcher proposed a verifikat for the restored row: read the rows again to show it.
+      if (result.proposed_journal_entry_id) void fetchTransactions(false, false, true)
     } catch {
       toast({ title: 'Kunde inte återställa transaktionen', variant: 'destructive' })
     }
@@ -3090,6 +3202,7 @@ export default function TransactionsPage() {
     openRowCount: pendingRowCount,
     onMarked: handlePreviousSystemMarked,
     onShowIgnored: showIgnoredRows,
+    onMatched: () => { void fetchTransactions(false, false, true) },
   })
 
   function handleSelectInvoiceFromPicker(invoice: Invoice & { customer?: Customer }) {
@@ -4260,6 +4373,7 @@ export default function TransactionsPage() {
     // the booked shape over the restore below.
     for (const undoneId of undoneIds) undoneIdsRef.current.add(undoneId)
     if (undoneIds.size > 0) {
+      refreshListedBalances()
       setTransactions((prev) =>
         prev.map((tx) =>
           undoneIds.has(tx.id)
@@ -4616,7 +4730,9 @@ export default function TransactionsPage() {
   return (
     <div className="space-y-8">
       {/* Page header (concept scene 10): title + Importera split button */}
-      <TransactionStatusBar onOpenCreateDialog={() => setIsDialogOpen(true)} />
+      <TransactionStatusBar onOpenCreateDialog={() => setIsDialogOpen(true)} fetchAccounts={fetchAccounts} onSyncAccount={setSyncingAccount} fileAccounts={fileAccounts} onSyncFile={setFileSyncAccount} connectedInView={connectedInView} />
+      <FileSyncDialog account={fileSyncAccount} onClose={() => setFileSyncAccount(null)} onSynced={() => { void refreshTransactions(); void globalMutate('/api/reconciliation/accounts?with_status=false&include_manual=false') }} />
+      <BankFetchSyncDialog account={syncingAccount} onClose={() => setSyncingAccount(null)} onSynced={() => { void refreshTransactions(); void globalMutate('/api/reconciliation/accounts?with_status=false&include_manual=false') }} />
 
 
       {loadFailure && transactions.length > 0 ? (
@@ -4988,6 +5104,7 @@ export default function TransactionsPage() {
                 </tbody>
               </table>
             </div>
+
           </div>
         )
       ) : (
