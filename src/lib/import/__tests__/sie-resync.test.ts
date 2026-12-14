@@ -52,6 +52,19 @@ describe('read-only incremental SIE plan',()=>{
     expect(plan).toMatchObject({added:1,unchanged:0,newOrdinals:[1],reviewCount:2})
     expect(plan?.reviews).toEqual([{sourceId:'A1',kind:'changed',entryId:'old'},{sourceId:'A3',kind:'removed',entryId:'missing'}])
   })
+  it('never plans a mailed SIE file\'s verifikat as removed',async()=>{
+    const db=createQueuedMockSupabase()
+    db.enqueueMany([{data:[{id:'period'}]},{data:[{id:'mailed-batch'}]},{data:baseline},{data:baseline}])
+    mocks.rows.mockResolvedValueOnce([
+      {id:'old',import_batch_id:'migration',source_voucher_series:'A',source_voucher_number:1},
+      {id:'register',import_batch_id:'mailed-batch',source_voucher_series:'K',source_voucher_number:7},
+      {id:'gone',import_batch_id:'migration',source_voucher_series:'A',source_voucher_number:3},
+    ]).mockResolvedValueOnce([])
+    const rpc=vi.fn().mockResolvedValue({data:[{source_ordinal:0,outcome:'unchanged',entry_id:'old'}],error:null})
+    const plan=await planSIEResync({...db.supabase,rpc} as never,'company','user',parseSIEFile(source),[])
+    expect(plan?.reviews).toEqual([{sourceId:'A3',kind:'removed',entryId:'gone'}])
+    expect(db.findCalls('sie_imports','eq')).toContainEqual(['mailed_file',true])
+  })
   it('refuses ambiguous repeated references even when no local voucher exists yet',async()=>{
     mocks.prepare.mockReturnValue({preparedEntries:[entry(0,1),entry(1,1)],skippedDetails:[]})
     const db=setup([{source_ordinal:0,outcome:'new'},{source_ordinal:1,outcome:'new'}],[])

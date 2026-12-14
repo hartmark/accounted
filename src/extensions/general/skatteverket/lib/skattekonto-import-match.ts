@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { IMPORTED_ENTRIES } from '@/lib/bookkeeping/imported-entries'
 import { createLogger } from '@/lib/logger'
 import { fetchAllRows } from '@/lib/supabase/fetch-all'
 import { chunk } from '@/lib/utils'
@@ -51,8 +52,8 @@ export async function matchImportedSkattekonto(
     const imported = new Set<string>()
     const targets = [...new Set([...suggestions.values()].map(s => s.journal_entry_id))]
     for (const ids of chunk(targets, 100)) {
-      const { data, error } = await supabase.from('journal_entries').select('id')
-        .eq('company_id', companyId).eq('status', 'posted').eq('source_type', 'import').in('id', ids)
+      const { data, error } = await supabase.from(IMPORTED_ENTRIES).select('id')
+        .eq('company_id', companyId).eq('status', 'posted').in('id', ids)
       if (error) throw new Error(error.message)
       for (const entry of data ?? []) imported.add(entry.id)
     }
