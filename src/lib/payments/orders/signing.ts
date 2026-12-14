@@ -1094,7 +1094,7 @@ export async function startPaymentSigning(
   if (!selectedDoor.ok) return { ok: false, code: 'PAYMENTS_UNAVAILABLE', details: { reason: selectedDoor.reason } }
   const provider = selectedDoor.provider
   if (previewOrders.some(o => o.provider && o.provider !== provider.id)) return { ok: false, code: 'PAYMENT_ORDERS_MIXED_ACCOUNTS' }
-  for (const order of previewOrders.filter(o => o.provider === 'northmill' && (o.purpose === 'supplier_invoice' || o.purpose === 'skattekonto'))) {
+  for (const order of previewOrders.filter(o => o.provider === 'northmill' && (o.purpose === 'supplier_invoice' || o.purpose === 'skattekonto' || o.purpose === 'manual'))) {
     if (!(await nativeInvoiceSourceCurrent(ctx.supabase, ctx.companyId, order))) return { ok: false, code: 'PAYMENT_TRANSFER_REVIEW_REQUIRED' }
   }
   for (const order of previewOrders.filter(o => o.purpose === 'account_transfer')) {

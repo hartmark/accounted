@@ -31,6 +31,8 @@
  * a final status, the rule is stricter: the order is signed, the debit is
  * from the order's own account, and besides amount and day it names the
  * order (its end-to-end id, its payee, or its own OCR number or message).
+ * A Northmill order the bank itself reported executed needs no text: it is
+ * linked when it is the only order the debit fits (basis bank_status).
  */
 
 import { debitInExecutionWindow } from '@/lib/dates/debit-window'
@@ -264,10 +266,26 @@ export const DEBIT_LINKABLE_ORDER_STATUSES: readonly PaymentOrderStatus[] = [
 ]
 
 export type DebitLinkCandidate = DebitMatchCandidate &
-  Pick<PaymentOrderRow, 'purpose' | 'payee_type' | 'signed_at' | 'matched_transaction_id' | 'reference' | 'payee_account' | 'transfer_snapshot'>
+  Pick<PaymentOrderRow, 'purpose' | 'payee_type' | 'signed_at' | 'matched_transaction_id' | 'reference' | 'payee_account' | 'transfer_snapshot'> &
+  Partial<Pick<PaymentOrderRow, 'provider'>>
 
-/** What named the order in its debit besides amount, account and day, kept in the order's 'matched' event. */
-export type DebitLinkBasis = 'end_to_end_id' | 'payee' | 'reference'
+/**
+ * What named the order in its debit besides amount, account and day, kept in the order's 'matched' event.
+ * bank_status: nothing in the text did, but the bank itself reported the payment executed (a Northmill
+ * order the payment sync moved to executed) and it is the only order the debit fits.
+ */
+export type DebitLinkBasis = 'end_to_end_id' | 'payee' | 'reference' | 'bank_status'
+
+/**
+ * Whether the bank reported this order executed through its own payment list: a Northmill payment
+ * (lib/payments/northmill/sync.ts). Northmill's statement row carries only a free-text description
+ * (its CSV has no reference, counterparty or end-to-end id column), so a short message or an
+ * unknown description must not keep an executed payment unlinked when it is the only order the
+ * debit fits.
+ */
+function bankReportedExecuted(order: DebitLinkCandidate): boolean {
+  return order.provider === 'northmill' && order.status === 'executed' && order.provider_payment_id != null
+}
 
 export interface DebitOrderLink<T extends DebitLinkCandidate> {
   order: T
@@ -366,7 +384,7 @@ export function findLinkableOrderForDebit<T extends DebitLinkCandidate>(
 
   const byShape = open.filter(fits)
   if (byShape.length === 1) {
-    const basis = debitLinkEvidence(debit, byShape[0])
+    const basis = debitLinkEvidence(debit, byShape[0]) ?? (bankReportedExecuted(byShape[0]) ? 'bank_status' : null)
     return basis ? { order: byShape[0], basis } : null
   }
   const byPayee = byShape.filter((order) => debitLinkEvidence(debit, order) === 'payee')

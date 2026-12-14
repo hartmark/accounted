@@ -8,6 +8,7 @@ import { insertCashAccount, seedCompany } from './fixtures'
 // on insert and on the same-day addition that re-addresses an unbound draft
 // (a bound one refuses another bank: provider is written once), and its frozen
 // source is checked at approval like a supplier payment's.
+// 20261214110000_northmill_manual_payments: the same for a manual payment.
 
 const OCR = '1655446688087'
 const SEB = { iban: 'SE4550000000058398257466', bic: 'ESSESESS', name: 'Företagskonto', currency: 'SEK', bank_name: 'SEB' }
@@ -84,5 +85,39 @@ describe('Northmill skattekonto payments', () => {
     await getPool().query("UPDATE public.cash_accounts SET name='Bytt namn', updated_at=now()+interval '1 second' WHERE id=$1", [ctx.northmillAccount])
     await expect(getPool().query("UPDATE public.payment_orders SET status='approved', approved_at=now(), approved_by=$2 WHERE id=$1",
       [created.order!.id, ctx.userId])).rejects.toThrow(/Northmill debtor mapping changed/)
+  })
+})
+
+async function createManualOrder(ctx: { companyId: string; userId: string }, accountId: string, debtor: unknown) {
+  const { rows } = await getPool().query(
+    `SELECT public.create_manual_payment_order($1, $2, $3::jsonb, 2500, '2026-11-11'::date, 'bank_account', null, null,
+       '8327', '9634568514', 'Anna Andersson', 'Amortering', '2393', $4, $5) AS result`,
+    [ctx.companyId, accountId, JSON.stringify(debtor), randomUUID(), ctx.userId],
+  )
+  return rows[0].result as { ok: boolean; code?: string; order?: { id: string } }
+}
+
+describe('Northmill manual payments', () => {
+  it('binds a manual order from a Northmill account to Northmill, one from another bank to none, and checks the source at approval', async () => {
+    const ctx = await seed()
+    await getPool().query(`INSERT INTO public.chart_of_accounts
+      (user_id,company_id,account_number,account_name,account_class,account_type,normal_balance)
+      VALUES ($1,$2,'2393','Lån',2,'liability','credit')`, [ctx.userId, ctx.companyId])
+
+    const native = await createManualOrder(ctx, ctx.northmillAccount, await northmillDebtor(ctx.northmillAccount))
+    expect(native.ok).toBe(true)
+    expect(await providerOf(native.order!.id)).toBe('northmill')
+
+    const other = await createManualOrder(ctx, ctx.sebAccount, SEB)
+    expect(other.ok).toBe(true)
+    expect(await providerOf(other.order!.id)).toBeNull()
+
+    const stale = await northmillDebtor(ctx.northmillAccount)
+    await expect(createManualOrder(ctx, ctx.northmillAccount, { ...stale, northmill: { ...stale.northmill, ledger_account: '1931' } }))
+      .rejects.toThrow(/Northmill debtor mapping changed/)
+
+    await getPool().query("UPDATE public.cash_accounts SET name='Bytt namn', updated_at=now()+interval '1 second' WHERE id=$1", [ctx.northmillAccount])
+    await expect(getPool().query("UPDATE public.payment_orders SET status='approved', approved_at=now(), approved_by=$2 WHERE id=$1",
+      [native.order!.id, ctx.userId])).rejects.toThrow(/Northmill debtor mapping changed/)
   })
 })
