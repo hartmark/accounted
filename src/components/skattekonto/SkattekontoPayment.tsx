@@ -248,7 +248,9 @@ export function SkattekontoPaymentDialogs({
     navigator.clipboard
       .writeText(value)
       .then(() => toast({ title: 'OCR kopierat' }))
-      .catch(() => {})
+      .catch(() => {
+        // No clipboard (permission denied, insecure context): the OCR stays on screen to copy by hand.
+      })
   }
 
   return (
