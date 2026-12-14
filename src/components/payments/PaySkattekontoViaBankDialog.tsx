@@ -274,7 +274,8 @@ export default function PaySkattekontoViaBankDialog({ open, onOpenChange, onDone
         availability &&
         order && (
           <BankIdSigningFlow
-            orders={[{ id: order.id, payee_name: order.payee_name, amount: Number(order.amount), currency: order.currency }]}
+            // provider decides the flow: a Northmill order signs at Northmill (BankIdSigningFlow), never through Open Payments.
+            orders={[{ id: order.id, provider: order.provider, status: order.status, execution_date: order.requested_execution_date, transfer_snapshot: order.transfer_snapshot, payee_name: order.payee_name, amount: Number(order.amount), currency: order.currency }]}
             signerKnown={signerKnownFor(availability, accountId)}
             ownerMustSign={ownerMustSignFor(availability, accountId)}
             bankName={account?.bank_name ?? null}
