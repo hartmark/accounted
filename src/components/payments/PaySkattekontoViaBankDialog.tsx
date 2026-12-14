@@ -333,7 +333,7 @@ export default function PaySkattekontoViaBankDialog({ open, onOpenChange, onDone
             <Input
               id="skattekonto-payment-date"
               type="date"
-              min={earliestExecutionDateIso(todayIsoStockholm())}
+              min={preview?.earliest_execution_date ?? earliestExecutionDateIso(todayIsoStockholm())}
               value={executionDate || preview?.requested_execution_date || ''}
               onChange={(e) => setExecutionDate(e.target.value)}
               className="h-8 w-[160px] tabular-nums"
