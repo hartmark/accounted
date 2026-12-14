@@ -1,3 +1,4 @@
+import { mailedFileBatches } from '@/lib/bookkeeping/imported-entries'
 import { whereSieImportInPlace } from '@/lib/bookkeeping/sie-import-in-place'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { fetchAllRows } from '@/lib/supabase/fetch-all'
@@ -48,10 +49,14 @@ export async function planSIEResync(supabase: SupabaseClient, companyId: string,
   if (!periods?.length) return null
   if (periods.length !== 1) throw new Error('SIE fiscal period is ambiguous')
   const periodId = periods[0].id as string
-  const existing = await fetchAllRows<{ id: string; source_voucher_series: string | null; source_voucher_number: number | null }>(
-    ({ from, to }) => supabase.from('journal_entries').select('id,source_voucher_series,source_voucher_number')
+  const imported = await fetchAllRows<{ id: string; import_batch_id: string | null; source_voucher_series: string | null; source_voucher_number: number | null }>(
+    ({ from, to }) => supabase.from('journal_entries').select('id,import_batch_id,source_voucher_series,source_voucher_number')
       .eq('company_id', companyId).eq('fiscal_period_id', periodId).eq('source_type', 'import').eq('status', 'posted')
       .is('reversed_by_id', null).order('id').range(from, to))
+  // A mailed SIE file's verifikat are not the previous system's books: the
+  // export never lists them, so they are neither compared nor removed.
+  const mailed = await mailedFileBatches(supabase, companyId, imported.map(entry => entry.import_batch_id))
+  const existing = imported.filter(entry => !entry.import_batch_id || !mailed.has(entry.import_batch_id))
   const { data: baseline, error: baselineError } = await whereSieImportInPlace(supabase.from('sie_imports').select('*')
     .eq('company_id', companyId).eq('fiscal_period_id', periodId))
     .neq('manifest->input->options->>onExistingPeriod', 'incremental').order('created_at', { ascending: false }).limit(1).maybeSingle()

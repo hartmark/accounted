@@ -44,8 +44,8 @@ describe('matchImportedSkattekonto', () => {
     ]))
     db.enqueue({ data: [{ id: 'imported' }] })
     expect(await run(db)).toEqual({ considered: 4, linked: 1, skipped: 0, failed: false })
-    expect(db.findCalls('journal_entries', 'eq')).toEqual([
-      ['company_id', COMPANY], ['status', 'posted'], ['source_type', 'import'],
+    expect(db.findCalls('imported_entries', 'eq')).toEqual([
+      ['company_id', COMPANY], ['status', 'posted'],
     ])
     expect(db.findCalls('skattekonto_transactions', 'eq')).toContainEqual(['company_id', COMPANY])
     expect(db.findCalls('skattekonto_transactions', 'eq')).toContainEqual(['status', 'booked'])
@@ -69,7 +69,7 @@ describe('matchImportedSkattekonto', () => {
     const db = createQueuedMockSupabase()
     db.enqueue({ data: [row('uncertain')] })
     expect(await run(db)).toMatchObject({ linked: 0, failed: false })
-    expect(db.findCalls('journal_entries', 'select')).toHaveLength(0)
+    expect(db.findCalls('imported_entries', 'select')).toHaveLength(0)
     expect(match).not.toHaveBeenCalled()
   })
 
