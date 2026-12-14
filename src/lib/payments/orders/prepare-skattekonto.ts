@@ -34,7 +34,7 @@ import { parseEntityType } from '@/lib/company/entity-type'
 import { readCompanyOrgNumber } from '@/lib/company/org-number'
 import { roundOre } from '@/lib/money'
 import type { OperationContext, OperationOutcome } from '@/lib/operations/types'
-import { earliestExecutionDateIso, executionDateFor } from '@/lib/payments/bank-days'
+import { earliestExecutionDateIso, executionDateFor, nextBankDayIso, previousBankDayIso } from '@/lib/payments/bank-days'
 import { needsPlusgiroAccount } from '@/lib/payments/nordea-giro'
 import { formatPayeeLabel } from '@/lib/payments/supplier-payee'
 import { isSandboxCompany } from '@/lib/sandbox/guard'
@@ -320,16 +320,26 @@ export async function prepareSkattekontoPaymentOrder(
   const ocr = due?.ocr ?? (await skattekontoOcr(supabase, companyId, log))
   if (!ocr) return { ok: false, code: 'SKATTEKONTO_PAYMENT_OCR_MISSING' }
 
-  // The bank takes a banking day from tomorrow on. By default the money
+  // The bank takes a banking day from tomorrow on; Northmill's own online
+  // bank also pays today (its Betalningsdatum offers Idag), as a supplier
+  // payment from Northmill already does (prepare.ts). By default the money
   // leaves the banking day before Skatteverket draws, so it is on the
   // skattekonto by the due date; without a charge to pay towards, the
   // earliest day the bank takes.
+  const earliest = native?.ok ? nextBankDayIso(input.today) : earliestExecutionDateIso(input.today)
+  const dayFor = (wanted: string) => {
+    if (!native?.ok) return executionDateFor(wanted, input.today)
+    const onOrAfter = nextBankDayIso(wanted)
+    return onOrAfter < earliest ? earliest : onOrAfter
+  }
   const executionDate =
     input.executionDate != null
-      ? executionDateFor(input.executionDate, input.today)
+      ? dayFor(input.executionDate)
       : dueDate
-        ? skattekontoPaymentDayFor(dueDate, input.today)
-        : executionDateFor(earliestExecutionDateIso(input.today), input.today)
+        ? native?.ok
+          ? dayFor(previousBankDayIso(dueDate))
+          : skattekontoPaymentDayFor(dueDate, input.today)
+        : earliest
   const warnings: SkattekontoPaymentWarning[] = []
   if (input.executionDate && executionDate !== input.executionDate) {
     warnings.push({ code: 'date_moved', from: input.executionDate, to: executionDate })
@@ -422,6 +432,7 @@ export async function prepareSkattekontoPaymentOrder(
     amount,
     currency: debtor.debtor.currency,
     requested_execution_date: executionDate,
+    earliest_execution_date: earliest,
     date_moved_from: input.executionDate && executionDate !== input.executionDate ? input.executionDate : null,
     due: due ? { date: due.due, charge: due.charge, balance: due.balance, amount: due.amount } : null,
     source,

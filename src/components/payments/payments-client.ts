@@ -603,6 +603,8 @@ export interface SkattekontoPaymentPreview {
   amount: number
   currency: string
   requested_execution_date: string
+  /** The first day the paying bank takes: today's banking day from Northmill, the next one from another bank. */
+  earliest_execution_date?: string
   /** The day asked for when it was no banking day the bank takes. */
   date_moved_from: string | null
   /** The next charge Skatteverket draws and what the skattekonto lacks for it; null when nothing is due. */
