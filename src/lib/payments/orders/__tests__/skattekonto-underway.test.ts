@@ -289,4 +289,15 @@ describe('skattekontoPaymentsCovering: an executed payment Skatteverket has not 
   it('without a snapshot still counts no executed payment', () => {
     expect(covering(paid, null, NOW_10TH, [])).toBe(0)
   })
+
+  it('does not take a deposit the sync stored after the saldo it published was fetched: that saldo lacks it still', () => {
+    const nowLater = Date.parse('2026-12-14T12:00:00Z')
+    const fetched = Date.parse('2026-12-14T08:00:00Z')
+    const deposit = { transaktionsdatum: '2026-12-14', belopp_skatteverket: '36012.00' }
+    // A read between the next sync's row writes and its new snapshot: the deposit is newer than the saldo.
+    expect(covering(paid, fetched, nowLater, [{ ...deposit, imported_at: '2026-12-14T08:00:01Z' }])).toBe(36012)
+    // Stored by the sync that fetched the saldo, or before it: in the saldo.
+    expect(covering(paid, fetched, nowLater, [{ ...deposit, imported_at: '2026-12-14T07:59:59Z' }])).toBe(0)
+    expect(covering(paid, fetched, nowLater, [{ ...deposit, imported_at: null }])).toBe(0)
+  })
 })
