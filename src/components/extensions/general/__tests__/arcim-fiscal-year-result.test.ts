@@ -1,4 +1,4 @@
-import { createElement } from 'react'
+import { createElement, type ComponentProps } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { NextIntlClientProvider } from 'next-intl'
 import { expect, it } from 'vitest'
@@ -7,14 +7,17 @@ import { FiscalYearLine } from '../ArcimMigrationWorkspace'
 import sv from '@/messages/sv.json'
 import en from '@/messages/en.json'
 
+// The provider's children come as createElement's third argument.
+const IntlProvider = NextIntlClientProvider as (props: Omit<ComponentProps<typeof NextIntlClientProvider>, 'children'>) => ReturnType<typeof NextIntlClientProvider>
+
 const base: ImportResult = { success:true,importId:null,fiscalPeriodId:'period',openingBalanceEntryId:null,
   journalEntriesCreated:0,journalEntryIds:[],errors:[],warnings:[],
   details:{fiscalYear:{start:'2019-01-01',end:'2019-12-31'},retriedBatches:0,failedBatches:0},
   resync:{added:0,unchanged:189,reviewCount:0,reviews:[],metadataChanged:false},
 }
 function render(result: ImportResult, locale='sv') {
-  return renderToStaticMarkup(createElement(NextIntlClientProvider,{locale,messages:locale==='sv'?sv:en,timeZone:'Europe/Stockholm',
-    children:createElement(FiscalYearLine,{result,index:0})}))
+  return renderToStaticMarkup(createElement(IntlProvider,{locale,messages:locale==='sv'?sv:en,timeZone:'Europe/Stockholm'},
+    createElement(FiscalYearLine,{result,index:0})))
 }
 it('distinguishes new vouchers from unchanged source records',()=>{
   const html=render(base)
