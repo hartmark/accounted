@@ -36,7 +36,7 @@ export const POST = withRouteContext('northmill.payment.login', async (request, 
     if (!data) return Response.json({ error: 'NOT_FOUND' }, { status: 404 })
     const order = data as PaymentOrderRow
     if (order.provider !== 'northmill' || !['approved', 'submitted', 'awaiting_signature', 'accepted'].includes(order.status)) return Response.json({ error: 'ORDER_NOT_SIGNABLE' }, { status: 409 })
-    if (order.status === 'approved' && order.purpose === 'supplier_invoice' && !(await nativeInvoiceSourceCurrent(ctx.supabase, ctx.companyId, order))) return Response.json({ error: 'NORTHMILL_REVIEW_REQUIRED' }, { status: 409 })
+    if (order.status === 'approved' && (order.purpose === 'supplier_invoice' || order.purpose === 'skattekonto') && !(await nativeInvoiceSourceCurrent(ctx.supabase, ctx.companyId, order))) return Response.json({ error: 'NORTHMILL_REVIEW_REQUIRED' }, { status: 409 })
     if (order.status === 'approved' && order.purpose === 'account_transfer') {
       const review = await revalidateNorthmillOrder(ctx.supabase, ctx.companyId, order)
       if (!review.ok) return Response.json({ error: 'NORTHMILL_REVIEW_REQUIRED' }, { status: 409 })

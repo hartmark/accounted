@@ -13,6 +13,10 @@ import type { OperationContext } from '@/lib/operations/types'
 
 const mock = vi.hoisted(() => ({ supabase: null as unknown }))
 vi.mock('@/lib/supabase/server', () => ({ createServiceClient: () => mock.supabase }))
+// Northmill payments are off unless a test switches them on for the company.
+const northmill = vi.hoisted(() => ({ enabled: false, debtor: null as unknown }))
+vi.mock('@/lib/payments/northmill/provider', () => ({ northmillPaymentsEnabled: () => northmill.enabled }))
+vi.mock('@/lib/payments/northmill/debtor', () => ({ loadNorthmillDebtor: vi.fn(async () => northmill.debtor) }))
 
 import { prepareSkattekontoPaymentOrder } from '../prepare-skattekonto'
 
@@ -76,6 +80,8 @@ let db: ReturnType<typeof createTableMockSupabase>
 let ctx: OperationContext
 
 beforeEach(() => {
+  northmill.enabled = false
+  northmill.debtor = null
   resetPaymentInitiationProviders()
   registerPaymentInitiationProvider(provider)
   db = createTableMockSupabase({
@@ -150,6 +156,48 @@ describe('prepareSkattekontoPaymentOrder', () => {
     expect(result.ok).toBe(true)
     // Monday 2026-10-19: the first banking day after today.
     expect(rpcArgs()).toMatchObject({ p_amount: 500, p_requested_execution_date: '2026-10-19' })
+  })
+
+  it('pays from a Northmill account when Northmill is the company\'s only way to pay through the bank', async () => {
+    resetPaymentInitiationProviders()
+    registerPaymentInitiationProvider({ id: 'northmill', isAvailableFor: () => true } as unknown as PaymentInitiationProvider)
+    const source = { cash_account_id: 'acct-nm', updated_at: '2026-12-01 10:00:00+00', ledger_account: '1930', name: 'Företagskonto', bank_name: 'Northmill Bank', iban: null, clearing: '9751', account: '1234567', native_ocr: null }
+    const nativeDebtor = { iban: '', bban: null, bic: '', name: 'Företagskonto', currency: 'SEK', bank_name: 'Northmill Bank', psu_type: 'business', northmill: source }
+
+    // Without Northmill switched on the door stays closed.
+    expect(await prepareSkattekontoPaymentOrder(ctx, { cashAccountId: 'acct-nm', today: TODAY })).toEqual({
+      ok: false,
+      code: 'PAYMENTS_UNAVAILABLE',
+      details: { reason: 'no_provider' },
+    })
+
+    northmill.enabled = true
+    northmill.debtor = { ok: true, debtor: nativeDebtor }
+    const result = await prepareSkattekontoPaymentOrder(ctx, { cashAccountId: 'acct-nm', today: TODAY })
+    expect(result.ok).toBe(true)
+    // The Northmill source travels in the debtor snapshot: the database binds the order to Northmill from it.
+    expect(rpcArgs()).toMatchObject({ p_cash_account_id: 'acct-nm', p_debtor_snapshot: { northmill: source }, p_amount: 11000, p_reference: OCR })
+
+    // Another bank's account of the same company has no provider to pay through.
+    northmill.debtor = null
+    expect(await prepareSkattekontoPaymentOrder(ctx, { cashAccountId: 'acct-1', today: TODAY })).toEqual({
+      ok: false,
+      code: 'PAYMENTS_UNAVAILABLE',
+      details: { reason: 'no_provider' },
+    })
+  })
+
+  it('refuses to add another bank\'s payment to a day whose draft is bound to Northmill', async () => {
+    const open = paymentOrders([{ id: 'nm-draft', status: 'draft', amount: 500 }])
+    db.setTable('payment_orders', (calls: Chain) =>
+      calls.find((c) => c.method === 'select')?.args[0] === 'provider' ? { data: { provider: 'northmill' } } : open(calls),
+    )
+    expect(await prepareSkattekontoPaymentOrder(ctx, { cashAccountId: 'acct-1', today: TODAY })).toEqual({
+      ok: false,
+      code: 'SKATTEKONTO_PAYMENT_ALREADY_IN_PAYMENT',
+      details: { payment_order_id: 'nm-draft', status: 'draft', requested_execution_date: '2026-11-11', reason: 'other_bank' },
+    })
+    expect(db.findCall('rpc:create_skattekonto_payment_order', 'rpc')).toBeUndefined()
   })
 
   it('subtracts a payment executed since the saldo was fetched from the default amount', async () => {
