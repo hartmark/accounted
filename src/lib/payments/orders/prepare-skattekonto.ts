@@ -41,6 +41,8 @@ import { isSandboxCompany } from '@/lib/sandbox/guard'
 import { readReportedSkattekontoSaldo, resolveSkattekontoOcr, SKATTEKONTO_BANKGIRO } from '@/lib/skatteverket/skattekonto-ocr'
 import { createServiceClient } from '@/lib/supabase/server'
 import { listSkattekontoPaymentDue } from '@/lib/worklist/categories'
+import { loadNorthmillDebtor } from '@/lib/payments/northmill/debtor'
+import { northmillPaymentsEnabled } from '@/lib/payments/northmill/provider'
 import { loadDebtor } from './debtor'
 import { plusgiroAccountRequired } from './payment-accounts'
 import {
@@ -235,8 +237,10 @@ export async function prepareSkattekontoPaymentOrder(
   input: PrepareSkattekontoPaymentInput,
 ): Promise<OperationOutcome<PrepareSkattekontoPaymentResult>> {
   const { supabase, companyId, userId, log } = ctx
-  const door = await openPaymentsDoor(ctx)
-  if (!door.ok) return { ok: false, code: 'PAYMENTS_UNAVAILABLE', details: { reason: door.reason } }
+  // A company that pays through Northmill alone has no default provider: its
+  // door opens on the Northmill account chosen below, as for a supplier payment.
+  let door = await openPaymentsDoor(ctx)
+  if (!door.ok && !northmillPaymentsEnabled(companyId)) return { ok: false, code: 'PAYMENTS_UNAVAILABLE', details: { reason: door.reason } }
   // Never from the sandbox: a demo visitor must not reach a real bank.
   if (await isSandboxCompany(supabase, companyId)) {
     return { ok: false, code: 'PAYMENTS_UNAVAILABLE', details: { reason: 'sandbox' } }
@@ -249,7 +253,11 @@ export async function prepareSkattekontoPaymentOrder(
     return { ok: false, code: 'VALIDATION_ERROR', details: { field: 'amount', reason: 'not_positive' } }
   }
 
-  const debtor = await loadDebtor(supabase, companyId, input.cashAccountId)
+  // A Northmill source binds the order to Northmill (bind_native_invoice_provider); another bank's keeps the default door.
+  const native = northmillPaymentsEnabled(companyId) ? await loadNorthmillDebtor(supabase, companyId, input.cashAccountId) : null
+  const debtor = native ?? (await loadDebtor(supabase, companyId, input.cashAccountId))
+  if (native?.ok) door = await openPaymentsDoor(ctx, 'northmill')
+  if (!door.ok) return { ok: false, code: 'PAYMENTS_UNAVAILABLE', details: { reason: door.reason } }
   if (!debtor.ok) return { ok: false, code: 'PAYMENT_ORDERS_ACCOUNT_NOT_PAYABLE', details: { reason: debtor.reason } }
 
   // A declaration names its own amount and due date; a day names every
@@ -338,6 +346,24 @@ export async function prepareSkattekontoPaymentOrder(
       ok: false,
       code: 'SKATTEKONTO_PAYMENT_ALREADY_IN_PAYMENT',
       details: { payment_order_id: sameDay.id, status: sameDay.status, requested_execution_date: executionDate },
+    }
+  }
+  // A day's draft bound to Northmill keeps that provider (written once): an
+  // addition from another bank's account cannot move it, so that day is taken.
+  if (sameDay && !native?.ok) {
+    const { data: bound, error: boundError } = await supabase
+      .from('payment_orders')
+      .select('provider')
+      .eq('company_id', companyId)
+      .eq('id', sameDay.id)
+      .maybeSingle()
+    if (boundError) throw boundError
+    if ((bound as { provider?: string | null } | null)?.provider === 'northmill') {
+      return {
+        ok: false,
+        code: 'SKATTEKONTO_PAYMENT_ALREADY_IN_PAYMENT',
+        details: { payment_order_id: sameDay.id, status: sameDay.status, requested_execution_date: executionDate, reason: 'other_bank' },
+      }
     }
   }
   const mergesInto: SkattekontoMergedInto | null = sameDay
