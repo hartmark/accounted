@@ -105,6 +105,7 @@ const RETAINED = new Set([
   'bank_connect_invites.created_by', // Who sent the firmatecknare a signatory link; the company keeps the record.
   'whatsapp_phone_links.created_by', // Who linked a customer's number to the company; the link stops filing once that member is gone.
   'payment_signing_links.created_by', // Who asked the firmatecknare to sign a basket of payments; the company keeps the record.
+  'payment_order_native_bindings.user_id', // Who opened the bank session that signs a payment order; no authentication data, expires and goes with the order.
   'signing_requests.created_by', // Who sent a document for BankID signing; the company keeps the record with the signatures.
   'share_register_events.created_by', // Who entered an aktiebok entry; the aktiebok is kept 10 years after dissolution (ABL 5:3).
   'share_register_settings.setup_completed_by', // Who said every share was entered and took the aktiebok into use; kept with the register.
