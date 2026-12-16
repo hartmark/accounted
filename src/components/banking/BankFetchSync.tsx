@@ -1,8 +1,10 @@
 'use client'
 
 import { useState } from 'react'
+import useSWR from 'swr'
 import { useLocale, useTranslations } from 'next-intl'
 import BankFetch from '@/components/banking/BankFetch'
+import { NorthmillSyncDialog } from '@/components/payments/NorthmillSyncDialog'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { ArrowUpTrayIcon } from '@/components/icons'
@@ -86,9 +88,18 @@ export function BankFetchSync({ bank, cashAccountId, discover = false, resolveAc
 export function BankFetchSyncDialog({ account, onClose, onSynced }: {
   account: { id: string; name: string; bank: FetchBank } | null
   onClose: () => void
-  onSynced?: (summary: SyncSummary) => void
+  onSynced?: () => void
 }) {
   const t = useTranslations('bank_sync_fetch')
+  // With Northmill's payments on, one login reads the payments too, as Synka on Betalningar does.
+  const northmill = account?.bank === 'northmill'
+  const { data: payments, isLoading } = useSWR(northmill ? '/api/payments/northmill/session' : null,
+    async (url: string) => { const response = await fetch(url, { cache: 'no-store' }); return response.ok ? await response.json() as { enabled: boolean } : { enabled: false } })
+  const [plain, setPlain] = useState<string | null>(null)
+  if (account && northmill && plain !== account.id) {
+    if (isLoading) return null
+    if (payments?.enabled) return <NorthmillSyncDialog key={account.id} cashAccountId={account.id} onUnavailable={() => setPlain(account.id)} onClose={onClose} onDone={() => onSynced?.()} />
+  }
   return (
     <Dialog open={account !== null} onOpenChange={(open) => { if (!open) onClose() }}>
       <DialogContent size="form">

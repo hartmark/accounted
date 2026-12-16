@@ -59,7 +59,7 @@ test('an idle login takes the next payment of the same company, never mid-signat
   const page = Object.assign(new EventEmitter(), {})
   const native = new NativePaymentPage({ page, retarget: options => targets.push(options.accountNumber) }, connector.parseOptions(input()), '/unused')
   const next = connector.parseOptions({ ...input(), accountNumber: '7654321', intent: { ...input().intent, orderId: '77777777-7777-4777-8777-777777777777' } })
-  for (const state of ['awaiting_signature', 'processing', 'create_unknown', 'sign_unknown']) {
+  for (const state of ['awaiting_signature', 'create_unknown', 'sign_unknown']) {
     native.job = { public: () => ({ state }) }
     assert.equal(native.handOver(next), false)
     assert(native.job)
@@ -112,4 +112,25 @@ test('real Chromium: savings readiness observes the native withdrawal context an
   assert.equal(native.job.intent.payee.account, '7654321')
   assert.equal(forwardedWrites, 0)
   assert.equal(native.job.gate.transactionId, null)
+})
+
+test('several payments from one account share a login, and a withdrawal or a repeated payment never does', () => {
+  const second = { ...input().intent, orderId: '77777777-7777-4777-8777-777777777777' }, more = [{ intent: second, destination: null }]
+  const options = connector.parseOptions({ ...input(), more })
+  assert.equal(options.paymentOrderId, `${order},${second.orderId}`); assert.equal(options.paymentAttempt, '1,1')
+  for (const body of [{ ...input(), more: [] }, { ...input(), more: [{ intent: input().intent }] }, { ...input(), accountType: 'savings', more },
+    { ...input(), more: [{ intent: { ...second, companyId: '55555555-5555-4555-8555-555555555555' } }] }, { ...input(), more: [{ intent: second, accountNumber: '1' }] },
+    { ...input(), more: Array.from({ length: 20 }, (_, i) => ({ intent: { ...second, orderId: `77777777-7777-4777-8777-7777777777${String(i).padStart(2, '0')}` } })) }]) assert.throws(() => connector.parseOptions(body))
+})
+test('a signed login is closed after its grace and never while the signature is awaited', async () => {
+  const native = new NativePaymentPage({ page: new EventEmitter() }, connector.parseOptions(input()), '/unused')
+  let state = 'awaiting_signature', polls = 0
+  const job = orderId => ({ intent: { orderId }, gate: { retrieveToken: 'x', signStarted: true }, poll: async () => { polls++ }, public: () => ({ orderId, state, challenge: { qrData: 'secret' } }) })
+  native.job = job('a'); native.others = [job('b')]
+  assert.equal(await native.followSigning(0), false); assert.equal(polls, 1); assert.deepEqual(native.results(), {})
+  state = 'accepted'
+  assert.equal(await native.followSigning(1000), false); assert.equal(await native.followSigning(22_000), true); assert.equal(polls, 1)
+  assert.deepEqual(native.results(), { a: { orderId: 'a', state, challenge: null }, b: { orderId: 'b', state, challenge: null } })
+  native.job.gate.retrieveToken = null; native.others = []
+  assert.equal(await native.followSigning(99_000), false)
 })

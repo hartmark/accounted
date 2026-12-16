@@ -12,7 +12,8 @@ import { getErrorMessage, type ErrorLocale } from '@/lib/errors/get-error-messag
 import type { RecipientCheck, TransferRecipient } from '@/lib/payments/northmill/recipients'
 import { PAYOUT_TYPES, type PayoutPot, type PayoutType } from '@/lib/payments/northmill/payout-types'
 import type { NorthmillTransferPlan } from '@/lib/payments/northmill/transfer-plan'
-import { NORTHMILL_TRANSFER_CAPABILITIES, isNorthmillSavings, takesSavingsWithdrawal } from '@/lib/payments/northmill/transfer-capabilities'
+import { cleanOwnNote, OWN_NOTE_MAX } from '@/lib/payments/northmill/own-note'
+import { NORTHMILL_TRANSFER_CAPABILITIES, SAVINGS_MESSAGE_MAX, TRANSFER_MESSAGE_MAX, isNorthmillSavings, takesSavingsWithdrawal } from '@/lib/payments/northmill/transfer-capabilities'
 import { AttnLine } from '@/components/ui/attn-line'
 import { formatCurrency } from '@/lib/utils'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -30,7 +31,7 @@ export default function NorthmillTransfersPage() {
   const [kind, setKind] = useState<'internal' | 'external'>('internal')
   const [fromId, setFromId] = useState(''), [toId, setToId] = useState('')
   const [amount, setAmount] = useState(''), [date, setDate] = useState(todayIsoStockholm)
-  const [message, setMessage] = useState(''), [name, setName] = useState('')
+  const [message, setMessage] = useState(''), [ownNote, setOwnNote] = useState(''), [name, setName] = useState('')
   const [clearing, setClearing] = useState(''), [account, setAccount] = useState('')
   const [busy, setBusy] = useState(false), [error, setError] = useState('')
   const [review, setReview] = useState<{ signature: string; plan: NorthmillTransferPlan; check: RecipientCheck | null } | null>(null)
@@ -44,6 +45,9 @@ export default function NorthmillTransfersPage() {
   const selectedFrom = fromId || sources[0]?.id || ''
   const source = sources.find(row => row.id === selectedFrom)
   const savingsSource = Boolean(source && isNorthmillSavings(source))
+  const messageMax = savingsSource ? SAVINGS_MESSAGE_MAX : TRANSFER_MESSAGE_MAX
+  // Typed before the savings account was chosen: kept, so the person shortens it.
+  const messageTooLong = message.trim().length > messageMax
   const destinations = cashAccounts.filter(row => row.kind !== 'card' && row.currency === NORTHMILL_TRANSFER_CAPABILITIES.currency && row.id !== selectedFrom
     && (!savingsSource || takesSavingsWithdrawal(row)))
   // A savings withdrawal has one possible destination: nothing to choose.
@@ -57,7 +61,8 @@ export default function NorthmillTransfersPage() {
   const payoutType = !payoutReady ? '' : payoutTypes.length === 1 ? 'other' : payoutTypes.find(type => type === pickedPayout) ?? ''
   const toEmployee = payoutType !== '' && payoutType !== 'other'
   const choices = recipients.filter(row => toEmployee ? row.source === 'employee' : row.source !== 'employee')
-  const payload = { kind, from_cash_account_id: selectedFrom, amount_ore: amountOre, execution_date: date, message,
+  const payload = { kind, from_cash_account_id: selectedFrom, amount_ore: amountOre, execution_date: savingsSource ? todayIsoStockholm() : date, message,
+    ...(ownNote.trim() ? { own_note: ownNote.trim() } : {}),
     ...(kind === 'internal' ? { to_cash_account_id: selectedTo } : { recipient: { name, clearing, account }, ...(payoutType ? { payout_type: payoutType } : {}) }) }
   const signature = JSON.stringify(payload)
   // A response for an older form can never become the current review.
@@ -142,7 +147,7 @@ export default function NorthmillTransfersPage() {
   }
   /** An empty form after a saved draft; the accounts and the type stay chosen. */
   function startOver() {
-    setReview(null); setSaved(null); setError(''); setAmount(''); setMessage(''); choose('new')
+    setReview(null); setSaved(null); setError(''); setAmount(''); setMessage(''); setOwnNote(''); choose('new')
   }
   return <div className="space-y-6">
     <PageHeader title={t('title')} />
@@ -174,7 +179,7 @@ export default function NorthmillTransfersPage() {
         </Select>
       </div>
       <div className="space-y-2"><Label htmlFor="transfer-from">{t('from')}</Label>
-        <Select value={selectedFrom} onValueChange={value => { setFromId(value); setToId(''); const picked = sources.find(row => row.id === value); if (picked && isNorthmillSavings(picked)) { setKind('internal'); setDate(todayIsoStockholm()) } }}>
+        <Select value={selectedFrom} onValueChange={value => { setFromId(value); setToId(''); const picked = sources.find(row => row.id === value); if (picked && isNorthmillSavings(picked)) setKind('internal') }}>
           <SelectTrigger id="transfer-from"><SelectValue placeholder={t('choose')} /></SelectTrigger>
           <SelectContent>{sources.map(row => <SelectItem key={row.id} value={row.id}>{row.balance === null ? `${row.name || row.ledger_account} (${row.ledger_account})`
             : t('from_balance', { name: row.name || row.ledger_account, ledger: row.ledger_account, balance: formatCurrency(row.balance, row.currency) })}</SelectItem>)}</SelectContent>
@@ -228,11 +233,18 @@ export default function NorthmillTransfersPage() {
       </>}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div className="space-y-2"><Label htmlFor="transfer-amount">{t('amount')}</Label><Input id="transfer-amount" value={amount} onChange={event => setAmount(event.target.value)} inputMode="decimal" /></div>
-        <div className="space-y-2"><Label htmlFor="transfer-date">{t('date')}</Label><Input id="transfer-date" type="date" min={todayIsoStockholm()} max={savingsSource ? todayIsoStockholm() : undefined} value={date} onChange={event => setDate(event.target.value)} /></div>
+        {!savingsSource && <div className="space-y-2"><Label htmlFor="transfer-date">{t('date')}</Label><Input id="transfer-date" type="date" min={todayIsoStockholm()} value={date} onChange={event => setDate(event.target.value)} /></div>}
       </div>
       {overPot && <p role="alert" className="text-sm text-destructive">{t('pot_exceeded', { type: t(`payout_${overPot.type}`), available: formatCurrency(Math.max(0, overPot.available_ore) / 100) })}</p>}
-      <div className="space-y-2"><Label htmlFor="transfer-message">{t('message')}</Label><Input id="transfer-message" maxLength={120} value={message} onChange={event => setMessage(event.target.value)} /></div>
-      <Button loading={busy} disabled={busy || !selectedFrom || !message.trim() || amountOre <= 0 || !Number.isSafeInteger(amountOre) || (kind === 'internal' ? !selectedTo : !payoutType || (toEmployee && !chosen) || Boolean(overPot))} onClick={() => void preview()}>{t('review')}</Button>
+      <div className="space-y-2"><Label htmlFor="transfer-message">{t('message')}</Label><Input id="transfer-message" maxLength={messageMax} value={message} onChange={event => setMessage(event.target.value)} />
+        {messageTooLong ? <p role="alert" className="text-sm text-destructive">{t('message_too_long', { max: messageMax })}</p>
+          : savingsSource && <p className="text-sm text-muted-foreground">{t('message_max', { max: messageMax })}</p>}
+      </div>
+      <div className="space-y-2"><Label htmlFor="transfer-own-note">{t('own_note_optional')}</Label>
+        <Input id="transfer-own-note" maxLength={OWN_NOTE_MAX} value={ownNote} onChange={event => setOwnNote(cleanOwnNote(event.target.value))} autoComplete="off" />
+        <p className="text-sm text-muted-foreground">{t('own_note_help')}</p>
+      </div>
+      <Button loading={busy} disabled={busy || !selectedFrom || !message.trim() || messageTooLong || amountOre <= 0 || !Number.isSafeInteger(amountOre) || (kind === 'internal' ? !selectedTo : !payoutType || (toEmployee && !chosen) || Boolean(overPot))} onClick={() => void preview()}>{t('review')}</Button>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
     </div>}
     <DestructiveConfirmDialog {...dialogProps} />

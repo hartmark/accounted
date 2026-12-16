@@ -264,7 +264,7 @@ export const DEBIT_LINKABLE_ORDER_STATUSES: readonly PaymentOrderStatus[] = [
 ]
 
 export type DebitLinkCandidate = DebitMatchCandidate &
-  Pick<PaymentOrderRow, 'purpose' | 'signed_at' | 'matched_transaction_id' | 'reference' | 'payee_account' | 'transfer_snapshot'>
+  Pick<PaymentOrderRow, 'purpose' | 'payee_type' | 'signed_at' | 'matched_transaction_id' | 'reference' | 'payee_account' | 'transfer_snapshot'>
 
 /** What named the order in its debit besides amount, account and day, kept in the order's 'matched' event. */
 export type DebitLinkBasis = 'end_to_end_id' | 'payee' | 'reference'
@@ -280,6 +280,7 @@ export function isDebitLinkableOrder(order: DebitLinkCandidate): boolean {
     order.purpose !== 'supplier_invoice' &&
     // Own transfers require both bank legs; one debit cannot settle the transfer.
     (order.purpose !== 'account_transfer' || order.transfer_snapshot?.kind === 'external') &&
+    !(order.purpose === 'bank_payment' && order.payee_type === 'own_account') &&
     order.supplier_invoice_id == null &&
     DEBIT_LINKABLE_ORDER_STATUSES.includes(order.status) &&
     (order.status !== 'awaiting_signature' || order.signed_at != null) &&
