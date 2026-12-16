@@ -98,6 +98,7 @@ describe('dashboard reconciliation routes', () => {
       withStatus: false,
       includeManual: true,
       includeArchived: false,
+      includeUnbooked: false,
     })
   })
 

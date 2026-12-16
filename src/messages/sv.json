@@ -234,7 +234,9 @@
     "date_too_late": "Senast {date}.",
     "booked_matches": "Kontosaldot {balance} och det bokförda värdet stämmer",
     "booked_differs": "Kontosaldot är {balance} men det bokförda värdet är {booked}",
-    "booked_short": "Bokfört {booked}"
+    "booked_short": "Bokfört {booked}",
+    "with_unbooked_short": "Inkl. ej bokförda {amount}",
+    "with_unbooked": "Saldo inklusive ej bokförda transaktioner: {amount}"
   },
   "nav": {
     "autogiro": "Autogiro",
