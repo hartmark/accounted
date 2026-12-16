@@ -8,6 +8,7 @@ import { NATIVE_PAYMENT_READS } from './northmill-native-documents.mjs'
 import { PaymentJournal } from './northmill-payment-journal.mjs'
 import { NativePaymentJob } from './northmill-payment-job.mjs'
 import { cancelListedPayment, paymentSyncOptions, readPaymentList } from './northmill-payment-list.mjs'
+import { readCompleted, readFacts, readReceipt, readTransactions } from './northmill-transaction-details.mjs'
 const BANK_API = 'https://bff-api.web.prod.northmill.tech/**'
 // Nobody is signing: the login can serve another payment. A signed payment the bank still processes stands on its own.
 const SETTLED = ['prepared', 'draft_created', 'processing', 'accepted', 'cancelled', 'signature_failed', 'needs_review']
@@ -16,12 +17,21 @@ const SIGNED = ['processing', 'accepted', 'needs_review', 'cancelled']
 const SIGNED_GRACE_MS = 20_000, PROCESSING_GRACE_MS = 60_000
 /** The most payments one BankID signs, as northmill/provider.ts says. */
 const MAX_PAYMENTS = 20
+/** How far back a sync reads what each row is and where it went. */
+const DETAIL_DAYS = 60
+/** Outgoing rows per account whose detail view (the payee's giro) is read, the newest first. */
+const MAX_DETAIL_VIEWS = 30
+/** Receipts one sync may ask for: the rows still without underlag, newest first. */
+export const MAX_RECEIPTS = 25
+const isoDay = ms => new Date(ms).toISOString().slice(0, 10)
 const ACCOUNTS = 'B2b_businessAccount_getMyAccountsForInternalTransfer'
 /** The company a session acts for: one payment's, or the payment list's. */
 export const sessionParty = options => options.intent ?? options.sync
 const statementFailure = error => error instanceof Refusal ? error.code : 'BANK_LAYOUT_CHANGED'
 const refuse = code => { throw new Refusal(code, 409) }
 const number = value => String(value ?? '').replace(/[\s-]/g, '')
+/** An IBAN as the app stores one (no spaces, upper case); null for anything that is not one. */
+const ibanText = value => { const text = String(value ?? '').replace(/\s+/g, '').toUpperCase(); return /^[A-Z]{2}\d{2}[A-Z0-9]{10,30}$/.test(text) ? text : null }
 const nativeIdentity = (row, expected, savings, clearing = null) => savings ? number(row.ocrNumber) === expected :
   number(row.accountNumber) === expected || Boolean(clearing && number(row.accountNumber) === `${clearing}${expected}`)
 
@@ -40,7 +50,7 @@ export class NorthmillPaymentAdapter {
 /** Authentication stays within this browser; the app receives only bank IDs and BankID challenges. */
 export class NativePaymentPage {
   constructor(bank, options, root) {
-    this.bank = bank; this.page = bank.page; this.options = options; this.root = root; this.headers = null; this.job = null; this.others = []; this.signedAt = null; this.payments = null; this.statements = null; this.handedOver = false; this.verified = false
+    this.bank = bank; this.page = bank.page; this.options = options; this.root = root; this.headers = null; this.job = null; this.others = []; this.signedAt = null; this.payments = null; this.statements = null; this.details = null; this.bound = null; this.handedOver = false; this.verified = false
     // Capture only the bank's own authenticated read headers in memory. Never log or persist these.
     this.page.on('request', request => {
       let body
@@ -70,7 +80,7 @@ export class NativePaymentPage {
     if (next?.companyId !== current.companyId || next.organizationNumber !== current.organizationNumber) return false
     if (this.jobs().some(job => !SETTLED.includes(job.public().state))) return false
     this.handedOver ||= Boolean(this.job || this.payments)
-    this.options = options; this.job = null; this.others = []; this.signedAt = null; this.payments = null; this.statements = null
+    this.options = options; this.job = null; this.others = []; this.signedAt = null; this.payments = null; this.statements = null; this.details = null; this.bound = null
     this.bank.retarget(options)
     return true
   }
@@ -117,9 +127,62 @@ export class NativePaymentPage {
       if (matches.length !== 1 || !matches[0].accountId) refuse('ACCOUNT_MISMATCH')
       return { cashAccountId: account.cashAccountId, accountId: matches[0].accountId }
     })
+    this.bound = bound
     const execute = this.execute.bind(this)
     const list = await readPaymentList(execute, { companyId, accounts: bound, known }, this.root)
     this.payments = cancel ? await cancelListedPayment(execute, cancel, bound, list) : list
+  }
+  /**
+   * For each business account whose statement was read: its transactions with the bank's own ids
+   * and types, and the executed payments with their recipients, from DETAIL_DAYS back.
+   */
+  async readDetails() {
+    // Business accounts: the ones readPayments bound by number and clearing, not looked up again.
+    // A Sparkonto: by its OCR in the bank's account list. It makes no payments of its own.
+    // Each with its IBAN, so a move between two of them is seen as the company's own.
+    const { statements } = this.options.sync
+    const answer = await this.execute(ACCOUNTS, NATIVE_PAYMENT_READS[ACCOUNTS], {})
+    const rows = !answer?.errors?.length && Array.isArray(answer?.data?.data) ? answer.data.data : []
+    const ibanOf = accountId => ibanText(rows.find(row => row.accountId === accountId)?.iban)
+    const business = new Set(statements.filter(row => !row.savings).map(row => row.cashAccountId))
+    const targets = (this.bound ?? []).filter(row => business.has(row.cashAccountId)).map(row => ({ ...row, savings: false }))
+    for (const { cashAccountId, number: ocr } of statements.filter(row => row.savings)) {
+      const matches = rows.filter(row => nativeIdentity(row, ocr, true))
+      if (matches.length === 1 && matches[0].accountId) targets.push({ cashAccountId, accountId: matches[0].accountId, savings: true })
+      else console.warn('Northmill savings account not found for details')
+    }
+    const execute = this.execute.bind(this), to = isoDay(Date.now()), from = isoDay(Date.now() - DETAIL_DAYS * 86_400_000)
+    const accounts = []
+    for (const { cashAccountId, accountId, savings: isSavings } of targets) {
+      const transactions = await readTransactions(execute, accountId, { from, to, savings: isSavings })
+      if (!transactions) { console.warn('Northmill transaction list not read', { savings: isSavings }); continue }
+      // Where the money went, as the portal's detail view shows it: the list's order is newest first.
+      for (const row of transactions.filter(t => t.amount < 0).slice(0, MAX_DETAIL_VIEWS)) {
+        const facts = await readFacts(execute, accountId, row.transactionId, { savings: isSavings }).catch(() => null)
+        if (facts?.length) row.facts = facts
+      }
+      accounts.push({ cashAccountId, accountId, iban: ibanOf(accountId), transactions, completed: isSavings ? [] : await readCompleted(execute, accountId, { from }) })
+    }
+    this.details = { from, to, accounts }
+    console.info('Northmill details read', { accounts: accounts.length, transactions: accounts.reduce((n, a) => n + a.transactions.length, 0), completed: accounts.reduce((n, a) => n + a.completed.length, 0) })
+  }
+  /** What the app may read of the details: no bank account ids. */
+  detailsReport() {
+    if (!this.details) return null
+    return { from: this.details.from, to: this.details.to, accounts: this.details.accounts.map(({ cashAccountId, iban, transactions, completed }) => ({ cashAccountId, iban, transactions, completed })) }
+  }
+  /** The bank's receipt for each asked transaction this sync listed; one that cannot be read is left out. */
+  async receipts(body) {
+    const asked = body?.transactions
+    if (!this.details || !Array.isArray(asked) || asked.length === 0 || asked.length > MAX_RECEIPTS || Object.keys(body).length !== 1) refuse('INVALID_RECEIPTS_REQUEST')
+    const execute = this.execute.bind(this), receipts = []
+    for (const row of asked) {
+      const account = this.details.accounts.find(a => a.cashAccountId === row?.cashAccountId)
+      if (!account || !account.transactions.some(t => t.transactionId === row.transactionId)) refuse('INVALID_RECEIPTS_REQUEST')
+      const pdf = await readReceipt(execute, account.accountId, row.transactionId).catch(() => null)
+      if (pdf) receipts.push({ cashAccountId: row.cashAccountId, transactionId: row.transactionId, pdf: pdf.toString('base64') })
+    }
+    return { receipts }
   }
   /** The statements a sync asks for: the first account's is read already, one that fails leaves the others. */
   async readStatements(lead) {
@@ -170,7 +233,12 @@ export class NativePaymentPage {
       return route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ errors: [{ message: 'PAYMENT_UI_READ_ONLY' }] }) })
     })
     this.verified = true
-    if (this.options.sync) return this.readPayments()
+    if (this.options.sync) {
+      await this.readPayments()
+      // What each row is and where it went: never fails the sync, which has what it came for.
+      if (this.options.sync.statements) await this.readDetails().catch(error => { console.warn('Northmill details not read', { code: error?.code || error?.name }); this.details = null })
+      return
+    }
     if (this.options.accountType === 'savings') {
       const operation = 'B2b_savingsFeature_withdrawScreenData'
       const observed = this.page.waitForResponse(response => {

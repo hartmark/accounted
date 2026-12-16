@@ -6,12 +6,13 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Button } from '@/components/ui/button'
 import type { NorthmillSyncSummary } from '@/lib/payments/northmill/sync'
 import type { NorthmillStatementSummary } from '@/lib/payments/northmill/sync-statements'
+import type { NorthmillDetailsSummary } from '@/lib/payments/northmill/sync-details'
 import { refreshAccountLists } from '@/lib/bank-browser/refresh-account-lists'
 import { NorthmillSessionActive } from './NorthmillSessionActive'
 import { bankIdAutostartHref, northmillFailureCode, PaymentsClientError, providerCodeText } from './payments-client'
 
 type Session = { id: string; state: string; ready?: boolean; error?: string }
-type Summary = NorthmillSyncSummary & { statement?: NorthmillStatementSummary }
+type Summary = NorthmillSyncSummary & { statement?: NorthmillStatementSummary; documents?: NorthmillDetailsSummary }
 const ROOT = '/api/payments/northmill/sync'
 const COUNTS = ['added', 'cancelled', 'changed', 'refused', 'missing', 'skipped'] as const
 
@@ -113,7 +114,7 @@ export function NorthmillSyncDialog({ cancelOrderId = null, cashAccountId, onUna
   const retry = () => { setTaken(false); setError(''); setSummary(null); setAttempt(value => value + 1) }
   const count = (key: typeof COUNTS[number]) => summary ? summary[key] - (cancelOrderId && key === 'cancelled' ? 1 : 0) : 0
   const lines = COUNTS.filter(key => count(key) > 0)
-  const statement = summary?.statement, unchanged = lines.length === 0 && !statement?.imported && !statement?.unread && !statement?.failed.length
+  const statement = summary?.statement, unchanged = lines.length === 0 && !statement?.imported && !statement?.unread && !statement?.failed.length && !summary?.documents?.counterparties && !summary?.documents?.receipts && !summary?.documents?.transfers
   const working = !summary && !error && !screen
 
   return <Dialog open onOpenChange={open => { if (!open) onClose() }}><DialogContent>
@@ -131,6 +132,9 @@ export function NorthmillSyncDialog({ cancelOrderId = null, cashAccountId, onUna
         {lines.map(key => <p key={key}>{t(`sync_${key}`, { count: count(key) })}</p>)}
         {statement && statement.imported > 0 && <p>{t('sync_rows', { count: statement.imported })}</p>}
         {statement && statement.unread > 0 && <p>{t('sync_rows_unread', { count: statement.unread })}</p>}
+        {(summary?.documents?.counterparties ?? 0) > 0 && <p>{t('sync_counterparties', { count: summary?.documents?.counterparties ?? 0 })}</p>}
+        {(summary?.documents?.receipts ?? 0) > 0 && <p>{t('sync_receipts', { count: summary?.documents?.receipts ?? 0 })}</p>}
+        {(summary?.documents?.transfers ?? 0) > 0 && <p>{t('sync_transfers', { count: summary?.documents?.transfers ?? 0 })}</p>}
         {statement && statement.failed.length > 0 && <p className="text-destructive">{t('sync_rows_failed', { accounts: statement.failed.join(', ') })}</p>}
       </div>}
       {taken && <NorthmillSessionActive onClosed={retry} />}

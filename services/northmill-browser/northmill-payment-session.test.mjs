@@ -134,3 +134,33 @@ test('a signed login is closed after its grace and never while the signature is 
   native.job.gate.retrieveToken = null; native.others = []
   assert.equal(await native.followSigning(99_000), false)
 })
+
+test('details are read for the business accounts the payment list bound, and for a Sparkonto by its OCR', async () => {
+  const native = new NativePaymentPage({ page: new EventEmitter() }, connector.parseOptions(input()), '/unused')
+  const business = '33333333-3333-4333-8333-333333333333', other = '55555555-5555-4555-8555-555555555555', savings = '66666666-6666-4666-8666-666666666666'
+  // The statement lists the number without its clearing, which the bank's own account list never matched.
+  native.options = { sync: { statements: [{ cashAccountId: business, number: '1234567', savings: false }, { cashAccountId: savings, number: '1234567890', savings: true }] } }
+  native.bound = [{ cashAccountId: business, accountId: 'native-business' }, { cashAccountId: other, accountId: 'native-other' }]
+  const asked = []
+  native.execute = async (operation, _query, variables) => {
+    asked.push([operation, variables.accountId, variables.productType])
+    if (operation === 'B2b_businessAccount_getMyAccountsForInternalTransfer') return { data: { data: [
+      { accountId: 'native-savings', accountNumber: '9751-1111111', ocrNumber: '1234 567 890', iban: 'SE00 9750 0000 0000 0000 0001' }, { accountId: 'native-business', accountNumber: '9751-1234567', ocrNumber: null, iban: 'not an iban' }] } }
+    if (operation === 'b2b_shared_accountTransactions') return { data: { screen: { items: [{ props: { leading: { title: 'Fixture payee', description: '11 dec. 2026' },
+      onPress: { params: { transactionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', transactionType: 'OtherClientTransfer', amount: -100 } } } }], metadata: { hasMoreItems: false } } } }
+    if (operation === 'b2b_shared_transactionDetailsModalContent') return { data: { screen: { content: { type: 'View', props: { children: [{ type: 'ListDetailsSummaryItem', props: { label: 'Bankgironummer', text: '999-0003' } }] } } } } }
+    return { data: { data: { transactionRequests: [], hasNextPage: false } } }
+  }
+  await native.readDetails()
+  // The outgoing row's detail view: where the money went.
+  assert.deepEqual(native.detailsReport().accounts.map(a => a.transactions[0].facts), [[{ label: 'Bankgironummer', text: '999-0003' }], [{ label: 'Bankgironummer', text: '999-0003' }]])
+  assert.deepEqual(native.details.accounts.map(a => [a.cashAccountId, a.transactions.length, a.completed.length]), [[business, 1, 0], [savings, 1, 0]])
+  const lists = asked.filter(([operation]) => operation === 'b2b_shared_accountTransactions').map(([, accountId, productType]) => [accountId, productType])
+  assert.deepEqual(lists, [['native-business', 'transactional'], ['native-savings', 'savings']])
+  // A Sparkonto makes no payments: its list of executed ones is never asked for.
+  assert(!asked.some(([operation, accountId]) => !['b2b_shared_accountTransactions', 'b2b_shared_transactionDetailsModalContent'].includes(operation) && accountId === 'native-savings'))
+  assert(!asked.some(([, accountId]) => accountId === 'native-other'))
+  assert(!/native-(business|savings)/.test(JSON.stringify(native.detailsReport())))
+  // The IBAN as stored, and none where the bank's is not one.
+  assert.deepEqual(native.detailsReport().accounts.map(a => a.iban), [null, 'SE0097500000000000000001'])
+})

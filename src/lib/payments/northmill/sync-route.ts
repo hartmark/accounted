@@ -5,6 +5,7 @@ import { createServiceClient } from '@/lib/supabase/server'
 import { northmillPaymentsEnabled } from './flags'
 import { applyNorthmillPaymentList, northmillPaymentList } from './sync'
 import { importNorthmillStatements } from './sync-statements'
+import { applyNorthmillDetails } from './sync-details'
 
 const sameDevice = z.object({ type: z.literal('same_device') }).strict()
 
@@ -39,10 +40,21 @@ export const northmillSyncResource = withRouteContext<{ params: Promise<Record<s
   const statement = files.ok ? await importNorthmillStatements(ctx, await files.json()) : null
   // Payments that looked gone may just have been found among the rows.
   if (statement && summary.missing > 0) summary = { ...summary, missing: (await apply()).missing }
+  // With the rows in: where each outgoing one went, and the bank's receipt for those still without underlag.
+  const details = statement ? await bankBrowserRequest(ctx.companyId, ctx.user.id, `${path}/details`) : null
+  if (details && !details.ok) ctx.log.warn('northmill details not ready', { status: details.status })
+  const documents = details?.ok
+    ? await applyNorthmillDetails({ supabase: ctx.supabase, companyId: ctx.companyId, userId: ctx.user.id, log: ctx.log }, await details.json(), async (asked) => {
+      const answer = await bankBrowserRequest(ctx.companyId, ctx.user.id, `${path}/receipts`, 'POST', { transactions: asked })
+      if (answer.ok) return ((await answer.json()) as { receipts: { cashAccountId: string; transactionId: string; pdf: string }[] }).receipts
+      ctx.log.warn('northmill receipts refused', { status: answer.status })
+      return []
+    })
+    : null
   // Everything the login was for is read and written: end it now. Nothing on screen uses it any
   // more, and while it stayed open (up to ten minutes) every other bank fetch by the same person
   // was refused (one login per person), which looked like "Avanza kunde inte nås".
-  await bankBrowserRequest(ctx.companyId, ctx.user.id, path, 'DELETE').catch(() => null)
-  ctx.log.info('northmill synced', { ...summary, ...(statement ? { imported: statement.imported, unreadAccounts: statement.failed.length } : {}) })
-  return Response.json({ data: { ...summary, ...(statement ? { statement } : {}) } })
+  await bankBrowserRequest(ctx.companyId, ctx.user.id, path, 'DELETE').catch(() => { /* Best-effort close; the worker's TTL ends an abandoned login. */ })
+  ctx.log.info('northmill synced', { ...summary, ...(statement ? { imported: statement.imported, unreadAccounts: statement.failed.length } : {}), ...(documents ?? {}) })
+  return Response.json({ data: { ...summary, ...(statement ? { statement } : {}), ...(documents ? { documents } : {}) } })
 }, { requireWrite: true })

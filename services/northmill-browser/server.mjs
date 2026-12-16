@@ -44,6 +44,10 @@ async function fileReady(active, file) {
   active.balance = active.browser.balance ?? null
   // Which account the balance is for: the one asked for, else the one the statement names.
   active.balanceAccount = active.browser.accountNumber ?? active.statementAccount?.number ?? null
+  // The bank's own document for each new row (Avanza's notor), while the login is still open.
+  if (typeof active.browser.collectDocuments === 'function') {
+    active.documents = await active.browser.collectDocuments().catch(error => { console.warn('Bank documents not read', { code: error?.code || error?.name }); return [] })
+  }
   active.state = 'ready'
   await keepDebugCopy(active.bank, file)
   await active.browser.close()
@@ -74,7 +78,7 @@ export function createServer(sessions, token) {
         if (bank === 'northmill-payment' && sessionParty(options).companyId !== owner.split(':')[0]) throw new Refusal('COMPANY_MISMATCH')
         return json(await sessions.create(owner, body.organizationNumber, bank, options), 201)
       }
-      const match = /^\/sessions\/([0-9a-f-]{36})(?:\/(screen|file|action|payment|statements))?$/.exec(req.url)
+      const match = /^\/sessions\/([0-9a-f-]{36})(?:\/(screen|file|action|payment|statements|details|receipts|documents))?$/.exec(req.url)
       if (!match) throw new Refusal('NOT_FOUND', 404)
       const [, id, resource] = match
       if (!resource && req.method === 'DELETE') { await sessions.remove(id, owner); return json({ ok: true }) }
@@ -162,6 +166,24 @@ export function createServer(sessions, token) {
       if (resource === 'statements' && req.method === 'GET') {
         if (!row.browser?.statements) throw new Refusal('FILE_NOT_READY', 409)
         return json({ statements: row.browser.statements })
+      }
+      // The Northmill sync: what each row is and where it went, then the receipts the app asks for.
+      if (resource === 'details' && req.method === 'GET') {
+        const details = row.browser?.detailsReport?.()
+        if (!details) throw new Refusal('FILE_NOT_READY', 409)
+        return json(details)
+      }
+      if (resource === 'receipts' && req.method === 'POST') {
+        const body = await readJson(req, 8192)
+        return json(await sessions.use(id, owner, active => {
+          if (typeof active.browser.receipts !== 'function') throw new Refusal('INVALID_ACTION')
+          return active.browser.receipts(body)
+        }, { wait: 15_000 }))
+      }
+      // A fetch bank's own documents for the rows of its statement (Avanza's notor), read before the login closed.
+      if (resource === 'documents' && req.method === 'GET') {
+        if (!row.file) throw new Refusal('FILE_NOT_READY', 409)
+        return json({ documents: row.documents ?? [] })
       }
       if (resource === 'file' && req.method === 'GET') {
         if (!row.file) throw new Refusal('FILE_NOT_READY', 409)

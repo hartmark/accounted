@@ -9,6 +9,7 @@ import { FETCH_BANKS, isFetchBank, type FetchBank } from '@/lib/cash-accounts/fe
 import { chooseFetchAccount, listFetchAccounts, storeFetchedBalance } from './fetch-accounts'
 import { readFetchStartBody } from './start-body'
 import { syncFetchedStatement } from './sync-statement'
+import { attachAvanzaNotes } from './avanza-notes'
 
 /**
  * The HTTP contract of every site the private browser worker serves, built per bank:
@@ -150,8 +151,14 @@ async function sync(request: Request, ctx: Ctx, bank: FetchBank, id: string) {
       ...(outcome.messageSv ? { messageSv: outcome.messageSv, messageEn: outcome.messageEn } : {}),
     })
   }
+  // Avanza's notor for the new buy, sell and dividend rows, read in the same login.
+  let notes: number | undefined
+  if (bank === 'avanza') {
+    const documents = await bankBrowserRequest(ctx.companyId, ctx.user.id, `/sessions/${id}/documents`)
+    notes = documents.ok ? await attachAvanzaNotes({ supabase: ctx.supabase, companyId: ctx.companyId, userId: ctx.user.id, log: ctx.log }, body.data.cash_account_id, await documents.json()) : 0
+  }
   await bankBrowserRequest(ctx.companyId, ctx.user.id, `/sessions/${id}`, 'DELETE').catch(() => null)
-  return Response.json({ data: outcome.data })
+  return Response.json({ data: { ...outcome.data, ...(notes !== undefined ? { notes } : {}) } })
 }
 
 /** GET screen|file, POST action|sync (sync for the fetch banks only). */
