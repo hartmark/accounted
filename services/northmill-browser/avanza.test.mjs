@@ -252,3 +252,14 @@ test('an account choice names its kind', async () => {
   assert.equal(avanzaTypeLabel('KAPITALFORSAKRING'), 'kapitalförsäkring')
   assert.equal(avanzaTypeLabel('NYTT'), 'konto')
 })
+
+test('a nota is offered for the depå rows Avanza gives one, newest first, from the fetch start', async () => {
+  const { avanzaNotes, noteUrl } = await import('./avanza.mjs')
+  const t = (over) => ({ account: { id: '1234567' }, type: 'BUY', noteId: '1700000001', date: '2026-12-03T00:00:00', amount: { value: -500, unit: 'SEK' }, description: '', instrumentName: 'Exempel AB', ...over })
+  const notes = avanzaNotes({ transactions: [
+    t({}), t({ type: 'DIVIDEND', noteId: 'T_1700000002', date: '2026-12-10T00:00:00', amount: { value: 12.5, unit: 'SEK' }, description: 'Utdelning Exempel' }),
+    t({ type: 'WITHDRAW', noteId: null }), t({ account: { id: '7654321' } }), t({ date: '2026-11-01T00:00:00' }), t({ noteId: '../x' }), t({ cancelled: true }),
+  ] }, '1234567', '2026-12-01')
+  assert.deepEqual(notes.map(n => [n.noteId, n.date, n.amount, n.description]), [['T_1700000002', '2026-12-10', 12.5, 'Utdelning Exempel'], ['1700000001', '2026-12-03', -500, 'Exempel AB']])
+  assert.equal(noteUrl({ accountId: '1234567', noteId: 'T_1700000002' }), '/_api/contract-notes/documents/bcdefgh/T_1700000002/note.pdf')
+})

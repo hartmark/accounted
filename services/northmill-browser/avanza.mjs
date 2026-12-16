@@ -665,6 +665,39 @@ export class AvanzaPage extends SitePage {
 
 
   /**
+   * The contract note (nota) of each new buy, sell, dividend, currency exchange and foreign tax
+   * row of this depå, as Avanza's own transaction list names it, newest first and at most
+   * MAX_NOTES. Read in the page like Avanza's own scripts, before the login closes. A note that
+   * cannot be read is left out: the row came in all the same.
+   */
+  async collectDocuments() {
+    const wanted = String(this.accountNumber || '').replace(/\D/g, '')
+    if (!/^\d{4,12}$/.test(wanted)) return []
+    const today = new Date().toISOString().slice(0, 10)
+    const from = this.fromDate === FULL_HISTORY_FROM ? FULL_HISTORY_FROM : this.fromDate
+    const list = await this.page.evaluate(async ({ from, to }) => {
+      const url = `/_api/transactions/list?from=${from}&to=${to}&maxElements=1000&includeResult=false`
+      const response = await fetch(url, { credentials: 'include' })
+      return response.ok ? response.json() : null
+    }, { from, to: today })
+    const notes = avanzaNotes(list, wanted, from).slice(0, MAX_NOTES)
+    const documents = []
+    for (const note of notes) {
+      const pdf = await this.page.evaluate(async ({ url, max }) => {
+        const response = await fetch(url, { credentials: 'include' })
+        if (!response.ok) return null
+        const bytes = new Uint8Array(await response.arrayBuffer())
+        if (bytes.length === 0 || bytes.length > max) return null
+        let binary = ''
+        for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+        return btoa(binary)
+      }, { url: noteUrl(note), max: MAX_NOTE_BYTES }).catch(() => null)
+      if (pdf && Buffer.from(pdf.slice(0, 12), 'base64').subarray(0, 5).toString() === '%PDF-') documents.push({ ...note, pdf })
+    }
+    return documents
+  }
+
+  /**
    * Straight to the CSV once logged in: open the transaction list (a read-only page) and export.
    * Returns null while still at the login step or when the list has no export button yet.
    */
@@ -701,6 +734,30 @@ export class AvanzaPage extends SitePage {
     } catch (error) { console.log('Avanza period filter', { error: error?.name }) }
   }
   sameDeviceChoice() { return this.page.locator('button').filter({ hasText: /Öppna BankID på (?:samma enhet|den här enheten)/ }).first() }
+}
+
+const NOTE_TYPES = new Set(['BUY', 'SELL', 'DIVIDEND', 'FOREX', 'FOREIGN_TAX'])
+export const MAX_NOTES = 40
+const MAX_NOTE_BYTES = 3 * 1024 * 1024
+
+/**
+ * The rows of Avanza's transaction list that have a nota, for one depå from a date: the row's date
+ * and amount (as the CSV states them, to find the row), its type and text, and the nota's ids.
+ */
+export function avanzaNotes(list, accountNumber, from) {
+  const rows = Array.isArray(list?.transactions) ? list.transactions : []
+  return rows
+    .filter(t => String(t?.account?.id ?? '') === accountNumber && NOTE_TYPES.has(t?.type) && /^[A-Za-z0-9_]{1,40}$/.test(t?.noteId ?? '') &&
+      typeof t?.date === 'string' && t.date.slice(0, 10) >= from && t.cancelled !== true && Number.isFinite(t?.amount?.value))
+    .map(t => ({ noteId: t.noteId, accountId: accountNumber, type: t.type, date: t.date.slice(0, 10), amount: t.amount.value, currency: typeof t.amount.unit === 'string' ? t.amount.unit : null,
+      description: String(t.description || t.instrumentName || t.orderbook?.name || '').slice(0, 120) }))
+    .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0))
+}
+
+/** Where Avanza serves a nota: the depå number written as letters (0 = a … 9 = j), then the nota id. */
+export function noteUrl({ accountId, noteId }) {
+  const account = String(accountId).replace(/\d/g, d => String.fromCharCode(97 + Number(d)))
+  return `/_api/contract-notes/documents/${account}/${encodeURIComponent(noteId)}/note.pdf`
 }
 
 /** Avanza: BankID, one depå by its number (other accounts of the login are dropped), CSV transactions from a date; or the company's depåer listed to pick one (discover). */

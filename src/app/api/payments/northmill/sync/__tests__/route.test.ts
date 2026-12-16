@@ -11,6 +11,8 @@ vi.mock('@/lib/sandbox/guard', () => ({ isSandboxCompany: async () => false }))
 vi.mock('@/lib/payments/northmill/sync', async original => ({ ...await original<object>(), applyNorthmillPaymentList: apply, northmillSyncRequest: prepare, bankMadePayment: find }))
 vi.mock('@/lib/payments/orders/types', async original => ({ ...await original<object>(), logPaymentOrderEvents: log }))
 vi.mock('@/lib/payments/northmill/sync-statements', () => ({ importNorthmillStatements: statements }))
+const { details } = vi.hoisted(() => ({ details: vi.fn() }))
+vi.mock('@/lib/payments/northmill/sync-details', () => ({ applyNorthmillDetails: details }))
 import { POST } from '../route'
 import { northmillSyncResource } from '@/lib/payments/northmill/sync-route'
 const id = '11111111-1111-4111-8111-111111111111'
@@ -21,6 +23,7 @@ beforeEach(() => {
   prepare.mockResolvedValue({ sync: { accounts: [] } })
   browser.mockImplementation(async () => Response.json({ id, state: 'accounts', payments: { requests: [], checked: [] } }))
   apply.mockResolvedValue({ added: 1 })
+  details.mockResolvedValue({ counterparties: 0, receipts: 0 })
 })
 describe('Northmill payment sync routes', () => {
   it('needs login, write permission, our origin and the feature', async () => {
@@ -61,8 +64,24 @@ describe('Northmill payment sync routes', () => {
   it('brings in the rows after the payments, and looks again for payments that seemed gone', async () => {
     statements.mockResolvedValue({ imported: 1, unread: 0, failed: [] })
     apply.mockResolvedValueOnce({ added: 2, missing: 1 }).mockResolvedValueOnce({ added: 0, missing: 0 })
-    expect(await (await northmillSyncResource(call('POST'), params())).json()).toEqual({ data: { added: 2, missing: 0, statement: { imported: 1, unread: 0, failed: [] } } })
+    expect(await (await northmillSyncResource(call('POST'), params())).json()).toEqual({ data: { added: 2, missing: 0, statement: { imported: 1, unread: 0, failed: [] }, documents: { counterparties: 0, receipts: 0 } } })
     expect(apply.mock.invocationCallOrder[0]).toBeLessThan(statements.mock.invocationCallOrder[0])
+  })
+  it('after the rows, reads the details and asks only for the receipts the rows need', async () => {
+    statements.mockResolvedValue({ imported: 1, unread: 0, failed: [] })
+    details.mockImplementation(async (_ctx: unknown, report: unknown, fetchReceipts: (asked: unknown[]) => Promise<unknown[]>) => {
+      expect(report).toEqual({ from: '2026-10-15', to: '2026-12-14', accounts: [] })
+      expect(await fetchReceipts([{ cashAccountId: id, transactionId: id }])).toEqual([{ cashAccountId: id, transactionId: id, pdf: 'x' }])
+      return { counterparties: 1, receipts: 1 }
+    })
+    browser.mockImplementation(async (...args: unknown[]) => {
+      const path = String(args[2])
+      if (path.endsWith('/details')) return Response.json({ from: '2026-10-15', to: '2026-12-14', accounts: [] })
+      if (path.endsWith('/receipts')) { expect(args[3]).toBe('POST'); expect(args[4]).toEqual({ transactions: [{ cashAccountId: id, transactionId: id }] }); return Response.json({ receipts: [{ cashAccountId: id, transactionId: id, pdf: 'x' }] }) }
+      return Response.json({ id, state: 'accounts', payments: { requests: [], checked: [] } })
+    })
+    expect((await (await northmillSyncResource(call('POST'), params())).json()).data.documents).toEqual({ counterparties: 1, receipts: 1 })
+    expect(statements.mock.invocationCallOrder[0]).toBeLessThan(details.mock.invocationCallOrder[0])
   })
   it('ends the bank login once the payments and rows are written, and not before', async () => {
     const closed = () => browser.mock.calls.filter(c => c[3] === 'DELETE' && String(c[2]) === `/sessions/${id}`)

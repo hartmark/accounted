@@ -18,6 +18,8 @@ export interface SyncSummary {
   already_imported: boolean
   older_skipped?: number
   newest_before?: string
+  /** Avanza: rows that got their nota as underlag in the same login. */
+  notes?: number
   /** A file sync: the statement's closing balance, now the account's balance. */
   balance?: { date: string; amount: number }
 }
@@ -74,6 +76,7 @@ export function BankFetchSync({ bank, cashAccountId, discover = false, resolveAc
         ? t('nothing_new')
         : t('done', { imported: summary.imported, duplicates: summary.duplicates })}
       {summary.unread > 0 ? ` ${t('unread', { count: summary.unread })}` : ''}
+      {(summary.notes ?? 0) > 0 ? ` ${t('notes_attached', { count: summary.notes ?? 0 })}` : ''}
     </p>
   }
   return <div className="space-y-2">
@@ -168,6 +171,7 @@ export function FileSyncDialog({ account, onClose, onSynced }: {
           <p role="status" className="text-sm">
             {summary.already_imported || summary.imported === 0 ? t('nothing_new') : t('done', { imported: summary.imported, duplicates: summary.duplicates })}
             {summary.unread > 0 ? ` ${t('unread', { count: summary.unread })}` : ''}
+            {(summary.notes ?? 0) > 0 ? ` ${t('notes_attached', { count: summary.notes ?? 0 })}` : ''}
             {(summary.older_skipped ?? 0) > 0 ? ` ${t('older_skipped', { count: summary.older_skipped ?? 0, date: summary.newest_before ?? '' })}` : ''}
             {summary.balance ? ` ${t('balance_set', { amount: new Intl.NumberFormat(locale, { style: 'currency', currency: 'SEK' }).format(summary.balance.amount), date: summary.balance.date })}` : ''}
           </p>

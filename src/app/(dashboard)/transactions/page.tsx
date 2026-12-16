@@ -97,7 +97,7 @@ import type {
   PotentialRotRutPayoutRequest,
 } from '@/components/transactions/transaction-types'
 import type { BatchAllocationPrefill } from '@/lib/transactions/parts-read'
-import { readGiroCounterparty, type GiroCounterparty, type GiroRegister } from '@/lib/transactions/giro-counterparty'
+import { readAccountSupplier, readGiroCounterparty, type GiroCounterparty, type GiroRegister } from '@/lib/transactions/giro-counterparty'
 import { loadGiroRegister } from '@/lib/transactions/giro-register'
 import {
   fetchExpensePayoutMatches,
@@ -862,7 +862,8 @@ export default function TransactionsPage() {
   }, [companyId, supabase])
   const giroRegister = giroLoaded && giroLoaded.companyId === companyId ? giroLoaded.register : null
   const giroCounterpartyFor = useCallback(
-    (tx: TransactionWithInvoice): GiroCounterparty | null => (giroRegister ? readGiroCounterparty(tx, giroRegister) : null),
+    // A named row (a bank sync's recipient) still shows the supplier card its paid giro is on.
+    (tx: TransactionWithInvoice): GiroCounterparty | null => (giroRegister ? readGiroCounterparty(tx, giroRegister) ?? readAccountSupplier(tx, giroRegister) : null),
     [giroRegister],
   )
   const highlightId = searchParams.get('highlight')
