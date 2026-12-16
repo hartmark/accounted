@@ -30,6 +30,14 @@ const BANKID_LAUNCH = /^bankid:\/\/\/\?autostarttoken=[0-9a-f]{8}-[0-9a-f]{4}-[0
  * export, and then either the caller's onReady (Synka, Hallon) or the file (onFile). Texts are the
  * generic import.bank_fetch_* with {bank}; a bank overrides one with import.<bank>_<key>.
  */
+/**
+ * Why a start was refused. 409 is the worker's "this person already has a bank login open"
+ * (SESSION_ACTIVE, or BUSY while one is still opening): the status says it, no body to read.
+ */
+function startRefusal(response: Response): string {
+  return response.status === 409 ? 'SESSION_ACTIVE' : 'start'
+}
+
 export default function BankFetch({ onFile, onReady, disabled, bank = 'northmill', discover = false, cashAccountId, autoStart: startAtOnce = false, autoContinue = false, bare = false, children, onDeliveringChange }: {
   onFile?: (file: File) => void
   /** Instead of handing over a CSV file: the caller takes the ready session (Hallon registers receipts). */
@@ -206,7 +214,7 @@ export default function BankFetch({ onFile, onReady, disabled, bank = 'northmill
     try {
       if (discover) {
         const response = await fetch(ROOT, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ discover: true }) })
-        if (!response.ok) throw new Error('start')
+        if (!response.ok) throw new Error(startRefusal(response))
         const data = await response.json() as Session
         if (!mounted.current) { void fetch(`${ROOT}/${data.id}`, { method: 'DELETE', keepalive: true }); return }
         currentId.current = data.id
@@ -215,12 +223,16 @@ export default function BankFetch({ onFile, onReady, disabled, bank = 'northmill
       }
       const chosen = cashAccountId
       const response = await fetch(ROOT, chosen ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ cash_account_id: chosen }) } : { method: 'POST' })
-      if (!response.ok) throw new Error('start')
+      if (!response.ok) throw new Error(startRefusal(response))
       const data = await response.json() as Session
       if (!mounted.current) { void fetch(`${ROOT}/${data.id}`, { method: 'DELETE', keepalive: true }); return }
       currentId.current = data.id
       setSession(data)
-    } catch { if (mounted.current) setError(k('start_failed')) }
+    } catch (error) {
+      // The worker keeps one bank login per person: a Northmill payment sync stays open for a
+      // while after it is done, and "Avanza kunde inte nås" sent people looking for an outage.
+      if (mounted.current) setError(error instanceof Error && error.message === 'SESSION_ACTIVE' ? 'bank_fetch_session_active' : k('start_failed'))
+    }
     finally { if (mounted.current) setBusy(false) }
   }
   async function act(body: { type: 'navigate'; id: string } | { type: 'export' } | { type: 'same_device' } | { type: 'choose'; id: string }) {

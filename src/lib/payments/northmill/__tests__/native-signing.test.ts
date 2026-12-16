@@ -32,4 +32,15 @@ describe('native signing through the shared lifecycle', () => {
     expect(provider.startSigning).toHaveBeenCalledWith(boundParty, { kind: 'payment', providerPaymentId: 'pay-1', product: 'swedish-giro' }, 'qr', null)
     expect(provider.createSigningBasket).not.toHaveBeenCalled()
   })
+  it('never signs a savings withdrawal together with another payment', async () => {
+    const provider = fakeProvider({ id: 'northmill' }); registerPaymentInitiationProvider(provider)
+    const native = { provider: 'northmill' as const }
+    const db = createTableMockSupabase({ company_settings: { data: { org_number: '556677-8899' } },
+      payment_orders: { data: [order('o1', native), order('o2', { ...native, transfer_snapshot: { from: { native_ocr: '123' } } as never })] } })
+    store.value = db.supabase
+    const ctx = { supabase: db.supabase, companyId: COMPANY, userId: USER, log: { warn: vi.fn(), error: vi.fn() } } as unknown as OperationContext
+    const result = await startPaymentSigning(ctx, { orderIds: ['o1', 'o2'], method: 'qr', signer: { personalNumber: null, ipAddress: null, userAgent: null } })
+    expect(result).toMatchObject({ ok: false, code: 'PAYMENT_SIGNING_BASKET_UNSUPPORTED' })
+    expect(provider.createPayment).not.toHaveBeenCalled()
+  })
 })

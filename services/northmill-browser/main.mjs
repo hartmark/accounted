@@ -6,7 +6,7 @@ import { createServer } from './server.mjs'
 
 const sessions = new Sessions(adaptersFor(chromium))
 const server = createServer(sessions, process.env.NORTHMILL_BROWSER_TOKEN)
-const cleanup = setInterval(() => { void sessions.sweep().catch(() => {}) }, 15_000)
+const cleanup = setInterval(() => { void sessions.tidy().catch(() => {}) }, 15_000)
 server.requestTimeout = 30_000
 server.headersTimeout = 10_000
 const socket = process.env.NORTHMILL_BROWSER_SOCKET
