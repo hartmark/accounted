@@ -1336,6 +1336,7 @@ describe('listSkattekontoPaymentDue', () => {
     // OCR resolver: no reported OCR in the snapshot, so it is derived.
     enqueue({ data: null })
     await expect(listSkattekontoPaymentDue(supabase, COMPANY, TODAY)).resolves.toEqual({
+      kind: 'charge',
       due: '2026-09-12',
       charge: 15000.5,
       balance: 4000.25,
@@ -1382,6 +1383,64 @@ describe('listSkattekontoPaymentDue', () => {
     enqueue({ data: null })
     const due = await listSkattekontoPaymentDue(supabase, COMPANY, TODAY)
     expect(due).toMatchObject({ charge: 1000, balance: -250, amount: 1250 })
+  })
+
+  it('asks for a negative saldo today once the charge has been drawn (no upcoming charge left)', async () => {
+    // Draw day: the preliminärskatt row is booked, the saldo is the unpaid debt.
+    enqueue({ data: [] })
+    enqueue(snapshot(-12345))
+    enqueue({ data: [] })
+    enqueue({ data: company })
+    enqueue({ data: company }) // company_settings: the number's reader
+    enqueue({ data: null })
+    await expect(listSkattekontoPaymentDue(supabase, COMPANY, TODAY)).resolves.toEqual({
+      kind: 'negative_balance',
+      due: TODAY,
+      charge: 0,
+      balance: -12345,
+      amount: 12345,
+      count: 0,
+      ocr: '1655446688087',
+      bankgiro: '5050-1055',
+    })
+  })
+
+  it('asks for a negative saldo when the only upcoming charge is covered by nothing to draw', async () => {
+    // A charge summing to zero is no charge: the debt still has to be paid in.
+    enqueue({
+      data: [
+        { transaktionsdatum: '2026-09-12', forfallodatum: '2026-09-12', belopp_skatteverket: -500 },
+        { transaktionsdatum: '2026-09-12', forfallodatum: '2026-09-12', belopp_skatteverket: 500 },
+      ],
+    })
+    enqueue(snapshot(-300))
+    enqueue({ data: [] })
+    enqueue({ data: company })
+    enqueue({ data: null })
+    const due = await listSkattekontoPaymentDue(supabase, COMPANY, TODAY)
+    expect(due).toMatchObject({ kind: 'negative_balance', due: TODAY, amount: 300 })
+  })
+
+  it('counts every bank payment on its way against a negative saldo, whatever its day', async () => {
+    enqueue({ data: [] })
+    enqueue(snapshot(-1000))
+    enqueue({
+      data: [
+        // Goes out next month: no charge to be in time for, so it still pays the debt.
+        { amount: 1000, status: 'accepted', requested_execution_date: '2026-10-20', executed_at: null, provider_payment_id: 'p1', outcome_unknown_at: null, batch_id: null, signing: null },
+      ],
+    })
+    await expect(listSkattekontoPaymentDue(supabase, COMPANY, TODAY)).resolves.toBeNull()
+  })
+
+  it('returns null without an upcoming charge when the saldo is zero or positive, or unknown', async () => {
+    enqueue({ data: [] })
+    enqueue(snapshot(0))
+    await expect(listSkattekontoPaymentDue(supabase, COMPANY, TODAY)).resolves.toBeNull()
+    enqueue({ data: [] })
+    enqueue({ data: null })
+    await expect(listSkattekontoPaymentDue(supabase, COMPANY, TODAY)).resolves.toBeNull()
+    expect(mockSupabase.from).not.toHaveBeenCalledWith('payment_orders')
   })
 
   it('keeps the row without an OCR when the company has no org number', async () => {
@@ -1549,6 +1608,18 @@ describe('listSkattekontoPaymentDue', () => {
     enqueue({ data: null })
     const due = await listSkattekontoPaymentDue(supabase, COMPANY, TODAY)
     expect(due).toMatchObject({ charge: 40000, balance: 36076, amount: 3924 })
+  })
+
+  it('never asks for a debt a payment settled when its deposit is newer than the saldo read: the next snapshot shows it', async () => {
+    // A read between the sync's row writes and its new snapshot: the old saldo
+    // lacks the deposit the new rows already hold.
+    const fetchedAt = Date.now() - 60_000
+    enqueue({ data: [] })
+    enqueue({ data: { value: { saldo: { saldoSkatteverket: -12345 }, fetchedAt } } })
+    enqueue({ data: [{ amount: '12345.00', status: 'executed', executed_at: new Date(Date.now() - 3 * 86400_000).toISOString(), signing: null }] })
+    enqueue({ data: [{ transaktionsdatum: todayIsoStockholm(), belopp_skatteverket: '12345.00', imported_at: new Date(fetchedAt + 1000).toISOString() }] })
+    await expect(listSkattekontoPaymentDue(supabase, COMPANY, TODAY)).resolves.toBeNull()
+    expect(findCalls('skattekonto_transactions', 'select')).toContainEqual(['transaktionsdatum, belopp_skatteverket, imported_at'])
   })
 
   it('never asks again for a charge a bank payment on its way covers', async () => {

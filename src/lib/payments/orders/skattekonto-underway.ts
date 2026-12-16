@@ -117,6 +117,8 @@ function goesOutInTimeFor(order: Pick<SkattekontoPaymentOrderCover, 'requested_e
 export interface SkattekontoCredit {
   transaktionsdatum: string
   belopp_skatteverket: number | string
+  /** When the sync stored the row; a row stored after the saldo was fetched is not in that saldo yet. */
+  imported_at?: string | null
 }
 
 /**
@@ -197,7 +199,11 @@ export function skattekontoPaymentsCovering(
   const afterFetch = orders.filter(
     (order) => order.status === 'executed' && order.executed_at !== null && Date.parse(order.executed_at) > fetchedAtMs,
   )
-  const notCredited = credits ? executedNotYetCredited(orders, credits, nowMs).filter((order) => !afterFetch.includes(order)) : []
+  // A deposit the sync stored after the saldo it published was fetched is not
+  // in that saldo: a read between the sync's row writes and its new snapshot
+  // must not take the payment as credited and ask for it again.
+  const inSaldo = credits?.filter((credit) => !credit.imported_at || !(Date.parse(credit.imported_at) > fetchedAtMs)) ?? null
+  const notCredited = inSaldo ? executedNotYetCredited(orders, inSaldo, nowMs).filter((order) => !afterFetch.includes(order)) : []
   return sumOre([...underway, ...afterFetch, ...notCredited].map((order) => Number(order.amount)))
 }
 
