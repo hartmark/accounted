@@ -70,7 +70,9 @@
     "date_too_late": "{date} at the latest.",
     "booked_matches": "The account balance {balance} matches the booked value",
     "booked_differs": "The account balance is {balance} but the booked value is {booked}",
-    "booked_short": "Booked {booked}"
+    "booked_short": "Booked {booked}",
+    "with_unbooked_short": "Incl. unbooked {amount}",
+    "with_unbooked": "Balance including unbooked transactions: {amount}"
   },
   "nav": {
     "autogiro": "Autogiro",
