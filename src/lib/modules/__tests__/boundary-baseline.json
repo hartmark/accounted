@@ -28,6 +28,7 @@
     "payments -> expenses": 1,
     "payments -> import": 8,
     "payments -> invoicing": 1,
+    "skatteverket -> payments": 1,
     "supplier-invoices -> invoicing": 4,
     "transactions -> collections": 1,
     "transactions -> invoicing": 22,
