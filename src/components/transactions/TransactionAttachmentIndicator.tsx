@@ -29,6 +29,10 @@ interface Props {
   /** Opens the attach dialog from the negative state. Omit for viewers:
    *  the badge then renders non-interactive. */
   onAttach?: () => void
+  /** A phone's line under the description: an attached or missing underlag shows only the
+   *  paperclip (filled or outlined; the text stays for screen readers), so the badge is not
+   *  clipped. */
+  compact?: boolean
   className?: string
 }
 
@@ -55,6 +59,7 @@ export function TransactionAttachmentIndicator({
   missing,
   earlierSystem,
   onAttach,
+  compact = false,
   className,
 }: Props) {
   const t = useTranslations('tx_underlag')
@@ -110,7 +115,7 @@ export function TransactionAttachmentIndicator({
           ) : (
             <PaperClipIcon className="h-3 w-3" />
           )}
-          {t('attached_label')}
+          <span className={compact ? 'sr-only' : undefined}>{t('attached_label')}</span>
         </Badge>
       </button>
     )
@@ -127,7 +132,7 @@ export function TransactionAttachmentIndicator({
       >
         <Badge variant="secondary" className={badgeClass}>
           <PaperClipIcon className="h-3 w-3" />
-          {t('attached_label')}
+          <span className={compact ? 'sr-only' : undefined}>{t('attached_label')}</span>
         </Badge>
       </Link>
     )
@@ -147,7 +152,7 @@ export function TransactionAttachmentIndicator({
     const badge = (
       <Badge variant="outline" className={cn(badgeClass, 'text-muted-foreground')}>
         <PaperClipIcon className="h-3 w-3" />
-        {t('missing_label')}
+        <span className={compact ? 'sr-only' : undefined}>{t('missing_label')}</span>
       </Badge>
     )
     if (!onAttach) return <span className={cn('shrink-0', className)}>{badge}</span>

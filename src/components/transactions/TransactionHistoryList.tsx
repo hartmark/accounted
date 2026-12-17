@@ -6,7 +6,8 @@ import { Button } from '@/components/ui/button'
 import { useViewerLock } from '@/components/ui/viewer-lock'
 import { DataListEmpty } from '@/components/ui/data-list'
 import { SegmentedControl } from '@/components/ui/segmented-control'
-import { TH_CLASS, TD_CLASS, QUIET_LINK_CLASS, HOVER_REVEAL_CLASS, SortableTh } from '@/components/ui/dry-table'
+import { TH_CLASS, TD_CLASS, QUIET_LINK_CLASS, HOVER_REVEAL_CLASS, ROW_ACTION_PHONE_CLASS, ROW_MENU_SPACER_CLASS, ROW_PHONE_MIDDLE_CLASS, SortableTh } from '@/components/ui/dry-table'
+import { buttonVariants } from '@/components/ui/button'
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -49,6 +50,9 @@ import type {
   SkattekontoTransactionWithSuggestion,
   StoredSkattekontoTransaction,
 } from '@/types/skatteverket'
+
+/** A phone's one action on a booked row: a button the size of Granska, opening the verifikat. */
+const VIEW_BUTTON_CLASS = cn(buttonVariants({ variant: 'outline' }), ROW_ACTION_PHONE_CLASS, 'sm:hidden')
 
 type HistoryRow =
   | { source: 'bank'; date: string; amount: number; data: TransactionWithInvoice }
@@ -242,7 +246,8 @@ export default function TransactionHistoryList({
                   label={t('th_date')}
                   direction={sort.column === 'date' ? sort.direction : null}
                   onSort={() => onSort('date')}
-                  className="!pl-0"
+                  // On a phone the date is the line under the description.
+                  className="!pl-0 hidden sm:table-cell"
                 />
                 <th className={cn(TH_CLASS, 'w-full')}>{t('th_description')}</th>
                 <SortableTh
@@ -411,12 +416,26 @@ function BankHistoryRow({
 
   const isPrivate = transaction.is_business === false
   const categoryLabel = bankRowCategoryLabel(transaction)
+  const attachmentIndicator = (compact = false) => (
+    <TransactionAttachmentIndicator
+      compact={compact}
+      documentId={transaction.document_id}
+      journalEntryId={primaryEntryId}
+      hasJeDoc={hasJeDoc}
+      missing={missingUnderlag}
+      earlierSystem={underlagInEarlierSystem}
+      onAttach={
+        showAttachItem ? () => onOpenAttachDocument!(transaction) : undefined
+      }
+    />
+  )
 
   return (
     <tr
       data-tx-id={transaction.id}
       className={cn(
         'group transition-colors duration-150 hover:bg-secondary/35',
+        ROW_PHONE_MIDDLE_CLASS,
         isExiting && 'row-exit',
       )}
       // .row-exit only blocks pointer input; `inert` also drops keyboard
@@ -425,7 +444,7 @@ function BankHistoryRow({
       inert={isExiting || undefined}
     >
       <td className={cn(TD_CLASS, 'w-0 !p-0')} aria-hidden="true"></td>
-      <td className={cn(TD_CLASS, '!pl-0 whitespace-nowrap date-figures text-muted-foreground')}>
+      <td className={cn(TD_CLASS, 'hidden !pl-0 whitespace-nowrap date-figures text-muted-foreground sm:table-cell')}>
         {formatDate(transaction.date)}
       </td>
       {/* overflow-hidden: see #2003, the shrink-0 markers below cannot
@@ -441,16 +460,9 @@ function BankHistoryRow({
               {giroText.short(giroCounterparty)}
             </span>
           )}
-          <TransactionAttachmentIndicator
-            documentId={transaction.document_id}
-            journalEntryId={primaryEntryId}
-            hasJeDoc={hasJeDoc}
-            missing={missingUnderlag}
-            earlierSystem={underlagInEarlierSystem}
-            onAttach={
-              showAttachItem ? () => onOpenAttachDocument!(transaction) : undefined
-            }
-          />
+          {/* On a phone the marker is on the line below: beside the title it took the
+              whole cell, and every row read "Underlag". */}
+          <span className="hidden shrink-0 sm:contents">{attachmentIndicator()}</span>
           {categoryLabel && (
             <span className="hidden shrink-0 text-xs text-muted-foreground lg:inline">
               {categoryLabel}
@@ -470,6 +482,12 @@ function BankHistoryRow({
               })}
             </Badge>
           )}
+        </span>
+        {/* A phone has no Datum column: the date, the status and the underlag marker here. */}
+        <span className="mt-0.5 flex min-w-0 items-center gap-2 text-xs text-muted-foreground sm:hidden">
+          <span className="date-figures">{formatDate(transaction.date)}</span>
+          {isBooked && <span>{isPrivate ? t('private_badge') : t('posted')}</span>}
+          {attachmentIndicator(true)}
         </span>
       </td>
       <td
@@ -491,6 +509,12 @@ function BankHistoryRow({
         <span className="row-collapsible inline-flex items-center justify-end gap-2">
           {isBooked ? (
             <>
+              {primaryEntryId && (
+                <VoucherPeekLink entryId={primaryEntryId} className={VIEW_BUTTON_CLASS}>
+                  {t('view_button')}
+                </VoucherPeekLink>
+              )}
+              <span className="hidden sm:contents">
               <span className="text-muted-foreground">
                 {isPrivate ? t('private_badge') : t('posted')}
               </span>
@@ -511,6 +535,7 @@ function BankHistoryRow({
                   </VoucherPeekLink>
                 )
               })}
+              </span>
             </>
           ) : isIgnored ? (
             <>
@@ -538,11 +563,13 @@ function BankHistoryRow({
               onClick={() => (onOpenBookingScreen ?? onOpenCategoryDialog)(transaction)}
               disabled={!canWrite}
               title={lockedTitle}
+              className={ROW_ACTION_PHONE_CLASS}
             >
               <span className="@lg:hidden">{t('review')}</span>
               <span className="hidden @lg:inline">{t('review_and_book')}</span>
             </Button>
           )}
+          {!showOverflowMenu && <span aria-hidden="true" className={cn(ROW_MENU_SPACER_CLASS, 'mr-2')} />}
           {showOverflowMenu && (
             <WithCorrection journalEntryId={correctionEntryId}>
               {(correction) => (
@@ -632,9 +659,9 @@ function SkattekontoHistoryRow({
   const isBooked = !!row.journal_entry_id
 
   return (
-    <tr data-tx-id={row.id} className="group transition-colors duration-150 hover:bg-secondary/35">
+    <tr data-tx-id={row.id} className={cn('group transition-colors duration-150 hover:bg-secondary/35', ROW_PHONE_MIDDLE_CLASS)}>
       <td className={cn(TD_CLASS, 'w-0 !p-0')} aria-hidden="true"></td>
-      <td className={cn(TD_CLASS, '!pl-0 whitespace-nowrap date-figures text-muted-foreground')}>
+      <td className={cn(TD_CLASS, 'hidden !pl-0 whitespace-nowrap date-figures text-muted-foreground sm:table-cell')}>
         {formatDate(row.transaktionsdatum)}
       </td>
       {/* overflow-hidden: see the bank row above. */}
@@ -653,6 +680,11 @@ function SkattekontoHistoryRow({
             </Badge>
           )}
         </span>
+        {/* A phone has no Datum column: the date and the status here, as on the bank rows. */}
+        <span className="mt-0.5 flex min-w-0 items-center gap-2 text-xs text-muted-foreground sm:hidden">
+          <span className="date-figures">{formatDate(row.transaktionsdatum)}</span>
+          {isBooked && <span>{t('posted')}</span>}
+        </span>
       </td>
       <td
         className={cn(
@@ -668,31 +700,54 @@ function SkattekontoHistoryRow({
         <span className="inline-flex items-center justify-end gap-2">
           {row.journal_entry_id ? (
             <>
-              <span className="text-muted-foreground">{t('posted')}</span>
-              <VoucherPeekLink entryId={row.journal_entry_id} className={QUIET_LINK_CLASS}>
-                {t('view_voucher_short')}
+              <VoucherPeekLink
+                entryId={row.journal_entry_id}
+                className={VIEW_BUTTON_CLASS}
+              >
+                {t('view_button')}
               </VoucherPeekLink>
+              <span className="hidden sm:contents">
+                <span className="text-muted-foreground">{t('posted')}</span>
+                <VoucherPeekLink entryId={row.journal_entry_id} className={QUIET_LINK_CLASS}>
+                  {t('view_voucher_short')}
+                </VoucherPeekLink>
+              </span>
             </>
           ) : (
             // The actions say the row is not booked: no chip beside them.
             <>
+              {/* A phone has one button, the size of the bank rows' Granska: Bokför, or
+                  Länka for a likely duplicate (Matcha stays in the inbox's ⋯). */}
+              {!row.match_suggestion && onBokfor && (
+                <Button
+                  variant="outline"
+                  onClick={() => onBokfor(row)}
+                  disabled={!skvLock.canWrite}
+                  title={skvLock.lockedTitle}
+                  className={cn(ROW_ACTION_PHONE_CLASS, 'sm:hidden')}
+                >
+                  {t('book')}
+                </Button>
+              )}
               {onMatch && (
                 <Button
                   variant="outline"
                   onClick={() => onMatch(row)}
                   disabled={!skvLock.canWrite}
                   title={skvLock.lockedTitle}
+                  className={cn(ROW_ACTION_PHONE_CLASS, !row.match_suggestion && !!onBokfor && 'hidden sm:inline-flex')}
                 >
                   {row.match_suggestion ? t('link') : t('match')}
                 </Button>
               )}
               {!row.match_suggestion && onBokfor && (
-                <button type="button" className={QUIET_LINK_CLASS} onClick={() => onBokfor(row)} disabled={!skvLock.canWrite} title={skvLock.lockedTitle}>
+                <button type="button" className={cn(QUIET_LINK_CLASS, 'hidden sm:inline')} onClick={() => onBokfor(row)} disabled={!skvLock.canWrite} title={skvLock.lockedTitle}>
                   {t('book')}
                 </button>
               )}
             </>
           )}
+          <span aria-hidden="true" className={cn(ROW_MENU_SPACER_CLASS, 'mr-2')} />
         </span>
       </td>
     </tr>

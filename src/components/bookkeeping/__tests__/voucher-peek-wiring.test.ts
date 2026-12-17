@@ -39,10 +39,13 @@ const peekReads = read('lib/bookkeeping/voucher-peek.ts')
 describe('verifikat links in the Pengar lists', () => {
   it('Bankrader renders both of its verifikat links through the peek link', () => {
     expect(history).toContain("import { VoucherPeekLink } from '@/components/bookkeeping/VoucherPeekLink'")
-    expect(count(history, '<VoucherPeekLink')).toBe(2)
+    expect(count(history, '<VoucherPeekLink')).toBe(4)
     // A bank row's verifikat, one per linked entry, and a skattekonto row's.
     expect(history).toMatch(/<VoucherPeekLink\s+key=\{entryId\}\s+entryId=\{entryId\}/)
-    expect(history).toContain('<VoucherPeekLink entryId={row.journal_entry_id}')
+    expect(history).toContain('<VoucherPeekLink entryId={row.journal_entry_id} className={QUIET_LINK_CLASS}')
+    // A phone's Visa button on a booked row of each kind opens the same verifikat.
+    expect(history).toContain('<VoucherPeekLink entryId={primaryEntryId} className={VIEW_BUTTON_CLASS}')
+    expect(history).toMatch(/<VoucherPeekLink\s+entryId=\{row\.journal_entry_id\}\s+className=\{VIEW_BUTTON_CLASS\}/)
   })
 
   it("an account's reconciliation renders all five of its verifikat links through the peek link", () => {

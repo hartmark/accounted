@@ -5,7 +5,7 @@ import { useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
 import { useViewerLock } from '@/components/ui/viewer-lock'
 import { Badge } from '@/components/ui/badge'
-import { TD_CLASS, RowSelectCheckbox } from '@/components/ui/dry-table'
+import { TD_CLASS, RowSelectCheckbox, ROW_ACTION_PHONE_CLASS, ROW_PHONE_MIDDLE_CLASS } from '@/components/ui/dry-table'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -97,6 +97,7 @@ export default function SkattekontoInboxCard({
       data-tx-id={row.id}
       className={cn(
         'group transition-colors duration-150 hover:bg-secondary/35',
+        ROW_PHONE_MIDDLE_CLASS,
         isSelected && 'bg-secondary/40',
         isExiting && 'row-exit',
       )}
@@ -120,7 +121,8 @@ export default function SkattekontoInboxCard({
           />
         )}
       </td>
-      {/* Datum, Kategori and Konto hide on a phone (below sm), as on the bank rows. */}
+      {/* Datum, Kategori and Konto hide on a phone (below sm), as on the bank
+          rows; the date moves under the text there (see below). */}
       {show('date') && (
         <td className={cn(TD_CLASS, 'hidden !pl-0 whitespace-nowrap date-figures text-muted-foreground sm:table-cell')}>
           {formatDate(row.transaktionsdatum)}
@@ -139,6 +141,13 @@ export default function SkattekontoInboxCard({
               {duplicateLabel}
             </Badge>
           )}
+        </span>
+        {/* The Datum column hides on a phone and this row has no drawer, so
+            the date goes under the text there: Skatteverket's text alone
+            ("Debiterad preliminärskatt", "Slutlig skatt") doesn't say which
+            month or year a row belongs to. */}
+        <span className="block date-figures text-xs text-muted-foreground sm:hidden">
+          {formatDate(row.transaktionsdatum)}
         </span>
       </td>
       {columns.has('category') && (
@@ -181,7 +190,7 @@ export default function SkattekontoInboxCard({
           {formatRowAmount(amount)}
         </td>
       )}
-      <td className={cn(TD_CLASS, 'whitespace-nowrap text-right !pr-0 py-[9px]')}>
+      <td className={cn(TD_CLASS, 'whitespace-nowrap text-right !pr-0 py-2')}>
         <span className="row-collapsible inline-flex items-center justify-end gap-2">
           {/* Likely duplicate: linking beats re-booking, so it leads. */}
           <Button
@@ -190,6 +199,7 @@ export default function SkattekontoInboxCard({
             loading={processing}
             disabled={!canWrite}
             title={lockedTitle}
+            className={ROW_ACTION_PHONE_CLASS}
           >
             {!processing && matchSuggestion ? <LinkIcon className="h-3 w-3" /> : null}
             {matchSuggestion ? t('link_to_voucher') : t('book')}

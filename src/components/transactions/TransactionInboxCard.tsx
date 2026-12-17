@@ -8,7 +8,7 @@ import ExtractionStatus from '@/components/ui/extraction-status'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { useViewerLock } from '@/components/ui/viewer-lock'
-import { TD_CLASS, RowSelectCheckbox, HOVER_REVEAL_CLASS } from '@/components/ui/dry-table'
+import { TD_CLASS, RowSelectCheckbox, HOVER_REVEAL_CLASS, ROW_ACTION_PHONE_CLASS, ROW_MENU_SPACER_CLASS, ROW_PHONE_MIDDLE_CLASS } from '@/components/ui/dry-table'
 import { cn, formatDate, formatRowAmount } from '@/lib/utils'
 import { isImportedTransaction } from '@/lib/transactions/origin'
 import { canOfferSplitMatch } from '@/lib/transactions/split-match'
@@ -417,6 +417,7 @@ export default function TransactionInboxCard({
         data-tx-id={transaction.id}
         className={cn(
           'group transition-colors duration-150',
+          ROW_PHONE_MIDDLE_CLASS,
           'cursor-pointer',
           expanded ? 'bg-secondary/25' : 'hover:bg-secondary/35',
           isSelected && 'bg-secondary/40',
@@ -483,7 +484,11 @@ export default function TransactionInboxCard({
                 {giroText.short(giroCounterparty)}
               </span>
             )}
-            <TransactionAttachmentIndicator documentId={attachedDocumentId} />
+            {/* On a phone the marker is on the line below, with the date: beside the
+                title it left only a few letters of the description. */}
+            <span className="hidden shrink-0 sm:contents">
+              <TransactionAttachmentIndicator documentId={attachedDocumentId} />
+            </span>
             {/* The markers below are desktop-only (hidden md:*): on mobile
                 they overflowed the cell into Belopp; their info stays
                 reachable in the drawer (TransactionHistoryList gates its
@@ -531,6 +536,12 @@ export default function TransactionInboxCard({
                 {t('managed_payments_marker')}
               </span>
             )}
+          </span>
+          {/* A phone has no Datum column: the date and the underlag marker here, as on
+              the Skattekonto rows. */}
+          <span className="mt-0.5 flex min-w-0 items-center gap-2 text-xs text-muted-foreground sm:hidden">
+            <span className="date-figures">{formatDate(transaction.date)}</span>
+            <TransactionAttachmentIndicator documentId={attachedDocumentId} compact />
           </span>
         </td>
         {columns.has('category') && (
@@ -595,6 +606,7 @@ export default function TransactionInboxCard({
               disabled={!canWrite || isDisabled}
               title={lockedTitle}
               loading={isProcessing}
+              className={ROW_ACTION_PHONE_CLASS}
             >
               {opensReview ? (
                 <>
@@ -605,6 +617,9 @@ export default function TransactionInboxCard({
                 primaryLabel
               )}
             </Button>
+            {/* Its place on a phone, where the menu hides: the action lines up with
+                the Skattekonto rows' Bokför, which keep their ⋯. */}
+            <span aria-hidden="true" className={ROW_MENU_SPACER_CLASS} />
             {/* The ⋯ menu hides on a phone (below sm): a tap on the row
                 opens the drawer, which lists the same actions. */}
             {showOverflowMenu && (
