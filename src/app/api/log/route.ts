@@ -19,27 +19,10 @@ export async function POST(request: Request) {
     const fwd = request.headers.get('x-forwarded-for')
     const rawIp = fwd ? fwd.split(',')[0]?.trim() : request.headers.get('x-real-ip') ?? undefined
     const identifier = truncateIp(rawIp || undefined) ?? 'unknown'
-
-    // 1. Admission rate limit before parsing the body: prevent an exhausted
-    // caller from forcing JSON parsing (DoS protection, CWE-770).
-    const admission = await checkRateLimit({ prefix: 'client-log-admission', identifier, ...RATE_LIMIT })
-    if (!admission.ok) return admission.response!
-
-    // 2. Bound the request body size before reading: unauthenticated input
-    // must not be able to force large buffers.
-    const contentLength = Number(request.headers.get('content-length'))
-    if (contentLength > MAX_MESSAGE_LEN + MAX_EXTRA_BYTES + 2048) {
-      return NextResponse.json({ ok: false, error: 'Payload too large' }, { status: 413 })
-    }
+    const rl = await checkRateLimit({ prefix: 'client-log', identifier, ...RATE_LIMIT })
+    if (!rl.ok) return rl.response!
 
     const body = await request.json()
-
-    // 3. Specific diagnostic rate limit after parsing: translation diagnostics
-    // have their own allowance so page loads do not consume the onboarding
-    // and upload reporters' existing network-prefix quota.
-    const prefix = body?.kind === 'i18n_missing_message' ? 'client-log-i18n' : 'client-log'
-    const rl = await checkRateLimit({ prefix, identifier, ...RATE_LIMIT })
-    if (!rl.ok) return rl.response!
 
     // Bound the client-supplied fields before logging: cap the message length
     // and the serialized size of `extra` so a single request can't flood the
@@ -62,9 +45,7 @@ export async function POST(request: Request) {
     // warn, never error: this is client-supplied telemetry (mostly form
     // validation misses) - client input must not be able to emit error-level
     // lines that land in Vercel's runtime-error clustering.
-    // Missing translations reported by the browser (src/i18n/report-missing-message.ts).
-    if (body?.kind === 'i18n_missing_message') log.warn('client missing message', { clientMessage: message, extra })
-    else log.warn('client onboarding error', { clientMessage: message, extra })
+    log.warn('client onboarding error', { clientMessage: message, extra })
 
     return NextResponse.json({ ok: true })
   } catch {
