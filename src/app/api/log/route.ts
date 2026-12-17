@@ -19,10 +19,12 @@ export async function POST(request: Request) {
     const fwd = request.headers.get('x-forwarded-for')
     const rawIp = fwd ? fwd.split(',')[0]?.trim() : request.headers.get('x-real-ip') ?? undefined
     const identifier = truncateIp(rawIp || undefined) ?? 'unknown'
-    const rl = await checkRateLimit({ prefix: 'client-log', identifier, ...RATE_LIMIT })
-    if (!rl.ok) return rl.response!
-
     const body = await request.json()
+    // Translation diagnostics have their own allowance; page loads must not consume
+    // the onboarding and upload reporters' existing network-prefix quota.
+    const prefix = body?.kind === 'i18n_missing_message' ? 'client-log-i18n' : 'client-log'
+    const rl = await checkRateLimit({ prefix, identifier, ...RATE_LIMIT })
+    if (!rl.ok) return rl.response!
 
     // Bound the client-supplied fields before logging: cap the message length
     // and the serialized size of `extra` so a single request can't flood the

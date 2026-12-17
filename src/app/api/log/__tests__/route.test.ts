@@ -23,6 +23,7 @@ describe('POST /api/log', () => {
   it('logs a missing message from the browser as a warning of its own, without a session', async () => {
     const response = await post(JSON.stringify({ kind: 'i18n_missing_message', message: 'missing message ns.key', extra: { key: 'ns.key', path: '/payslip/:param' } }))
     expect(response.status).toBe(200)
+    expect(rateLimitMock).toHaveBeenCalledWith(expect.objectContaining({ prefix: 'client-log-i18n' }))
     expect(warn).toHaveBeenCalledWith('client missing message', { clientMessage: 'missing message ns.key', extra: { key: 'ns.key', path: '/payslip/:param' } })
     expect(error).not.toHaveBeenCalled()
   })
@@ -30,6 +31,7 @@ describe('POST /api/log', () => {
   it('keeps every other report on the onboarding line', async () => {
     const response = await post(JSON.stringify({ message: 'step failed' }))
     expect(response.status).toBe(200)
+    expect(rateLimitMock).toHaveBeenCalledWith(expect.objectContaining({ prefix: 'client-log' }))
     expect(warn).toHaveBeenCalledWith('client onboarding error', { clientMessage: 'step failed', extra: undefined })
   })
 

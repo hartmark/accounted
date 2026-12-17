@@ -26,9 +26,12 @@ export function reportIntlError(error: IntlError): void {
   reported.add(key)
   console.warn(`[i18n] missing message: ${key}`)
   try {
-    if (typeof navigator === 'undefined' || typeof navigator.sendBeacon !== 'function') return
+    if (typeof window === 'undefined' || typeof fetch !== 'function') return
     const body = JSON.stringify({ kind: 'i18n_missing_message', message: `missing message ${key}`, extra: { key, path: typeof location === 'undefined' ? null : reportablePath(location.pathname) } })
-    navigator.sendBeacon('/api/log', new Blob([body], { type: 'application/json' }))
+    void fetch('/api/log', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body,
+      keepalive: true, referrerPolicy: 'no-referrer',
+    }).catch(() => undefined)
   } catch { /* Telemetry is best-effort. */ }
 }
 
