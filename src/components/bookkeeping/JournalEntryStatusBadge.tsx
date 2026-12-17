@@ -3,6 +3,7 @@
 import { IntlError, IntlErrorCode, useTranslations } from 'next-intl'
 import { reportIntlError } from '@/i18n/report-missing-message'
 import { Badge } from '@/components/ui/badge'
+import { JOURNAL_ENTRY_SOURCE_TYPES } from '@/lib/bookkeeping/journal-entry-source-types'
 import type { JournalEntry } from '@/types'
 
 type BadgeVariant = 'default' | 'secondary' | 'warning' | 'destructive'
@@ -21,46 +22,6 @@ const sourceTypeVariants: Record<string, BadgeVariant> = {
   correction: 'default',
 }
 
-export const SOURCE_TYPES = [
-  'manual',
-  'bank_transaction',
-  'invoice_created',
-  'invoice_paid',
-  'credit_note',
-  'salary_payment',
-  'opening_balance',
-  'year_end',
-  'storno',
-  'correction',
-  'import',
-  'system',
-  'supplier_invoice_registered',
-  'supplier_invoice_paid',
-  'supplier_invoice_cash_payment',
-  'currency_revaluation',
-  'reminder_fee',
-  'vat_settlement',
-  'accrual',
-  'collection_settlement',
-  'counterparty_setoff',
-  'customer_loss',
-  'expense_claim',
-  'expense_payout',
-  'inbox_item',
-  'invoice_cash_payment',
-  'pos_daily_sales',
-  'result_appropriation',
-  'rot_rut_payout',
-  'rot_rut_reclaim',
-  'rot_rut_reclassification',
-  'stripe_payout',
-  'supplier_credit_note',
-  'supplier_invoice_privately_paid',
-  'tax_account',
-  'webshop_order',
-  'spend_item',
-] as const
-
 /**
  * Hook returning a source_type's label. A type without a label shows its raw value and is
  * reported as a missing message (console and server log), never silently.
@@ -73,6 +34,14 @@ export function useSourceTypeLabel(): (sourceType: string) => string {
     reportIntlError(new IntlError(IntlErrorCode.MISSING_MESSAGE, `Could not resolve \`journal_status.${key}\` in messages.`))
     return sourceType
   }
+}
+
+/** Label map for the register and other consumers of the shared source-type list. */
+export function useSourceTypeLabels(): Record<string, string> {
+  const label = useSourceTypeLabel()
+  const out: Record<string, string> = {}
+  for (const key of JOURNAL_ENTRY_SOURCE_TYPES) out[key] = label(key)
+  return out
 }
 
 interface Props {

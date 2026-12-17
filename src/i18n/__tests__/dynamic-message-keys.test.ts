@@ -5,7 +5,7 @@ import path from 'path'
 vi.mock('server-only', () => ({}))
 
 import { JournalEntrySourceTypeSchema } from '@/lib/api/schemas'
-import { SOURCE_TYPES } from '@/components/bookkeeping/JournalEntryStatusBadge'
+import { JOURNAL_ENTRY_SOURCE_TYPES } from '@/lib/bookkeeping/journal-entry-source-types'
 
 /**
  * message-keys.test.ts checks literal t('key') calls. Keys built at runtime
@@ -29,7 +29,7 @@ function missingIn(namespace: string, keys: string[]) {
 describe('dynamic message keys', () => {
   it('every voucher source type is listed and labelled', () => {
     const types = JournalEntrySourceTypeSchema.options as readonly string[]
-    expect(types.filter((type) => !(SOURCE_TYPES as readonly string[]).includes(type))).toEqual([])
+    expect(types.filter((type) => !(JOURNAL_ENTRY_SOURCE_TYPES as readonly string[]).includes(type))).toEqual([])
     expect(missingIn('journal_status', types.map((type) => `source_label_${type}`))).toEqual([])
   })
 })
