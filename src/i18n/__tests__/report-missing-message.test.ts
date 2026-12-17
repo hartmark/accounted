@@ -48,6 +48,10 @@ describe('reportIntlError', () => {
     expect(reportablePath('/invoices/5f0c2b1e-9d7a-4c3e-8b6a-2f1d0e9c8b7a/edit')).toBe('/invoices/:param/edit')
     expect(reportablePath('/betala/0123456789abcdef0123456789abcdef')).toBe('/betala/:param')
     expect(reportablePath('/attest/lista/AbCdEf')).toBe('/attest/lista/:param')
+    expect(reportablePath('/invite/shorttoken')).toBe('/invite/:param')
+    expect(reportablePath('/payslip/alllowercase')).toBe('/payslip/:param')
+    expect(reportablePath('/attest/lista/shorttoken')).toBe('/attest/lista/:param')
+    expect(reportablePath('/anstalld/inbjudan/shorttoken')).toBe('/anstalld/inbjudan/:param')
     expect(reportablePath('/')).toBe('/')
   })
 

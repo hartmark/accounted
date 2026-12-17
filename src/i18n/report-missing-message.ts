@@ -41,7 +41,13 @@ export function reportIntlError(error: IntlError): void {
  * holds it, and the log must never hold one. Only short route words stay.
  */
 export function reportablePath(pathname: string): string {
-  return pathname.split('/').map((segment) =>
+  const segments = pathname.split('/')
+  // Public credentials are values even when they happen to look like words.
+  const tokenAt = /^(anslut|signera|invite|payslip|godkann|koppla|betala|invoice-action)$/.test(segments[1] ?? '') ? 2
+    : segments[1] === 'attest' ? (segments[2] === 'lista' ? 3 : 2)
+      : segments[1] === 'anstalld' && segments[2] === 'inbjudan' ? 3 : Infinity
+  return segments.map((segment, index) =>
+    index >= tokenAt ? ':param' :
     segment === '' || /^[a-z][a-z-]{0,39}$/.test(segment) || /^[a-z][a-z0-9-]{0,15}$/.test(segment) ? segment : ':param',
   ).join('/')
 }
