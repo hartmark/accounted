@@ -23,6 +23,8 @@ import {
   PEPPOL_PLAN_REQUIRED_TEMPLATE,
 } from '@/lib/email/peppol-plan-required-templates'
 import { getEmailService } from '@/lib/email/service'
+import { isConnectorConfigured } from '@/lib/connect/instance/config'
+import { isSelfHosted } from '@/lib/env/public-flags'
 import {
   getPeppolAccess,
   getPeppolAccessSummary,
@@ -134,6 +136,7 @@ export interface PeppolRegistrationStatus {
 /** Whether a company without Peppol must start paying before it can have it. */
 async function planRequired(service: SupabaseClient, companyId: string, access: PeppolAccessSummary): Promise<boolean> {
   if (access.status !== 'none' && access.status !== 'requested') return false
+  if (isSelfHosted() || isConnectorConfigured()) return false
   return !(await peppolCompanyPays(service, companyId))
 }
 
@@ -155,6 +158,7 @@ export function peppolAddonPrice(): PeppolAddonPrice {
 /** Whether a company without Peppol needs the add-on opened before it can have it. */
 async function addonRequired(service: SupabaseClient, companyId: string, access: PeppolAccessSummary): Promise<boolean> {
   if (access.status !== 'none' && access.status !== 'requested') return false
+  if (isSelfHosted() || isConnectorConfigured()) return false
   // A company with no row yet asks as a new company: Peppol is the add-on.
   return !(await peppolAddonSatisfied(service, companyId, access.status === 'requested' && access.included_in_plan))
 }

@@ -3,13 +3,25 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { createTableMockSupabase } from '@/tests/helpers'
 
 const paidMock = vi.hoisted(() => vi.fn())
+const selfHostedMock = vi.hoisted(() => vi.fn().mockReturnValue(false))
+const connectorMock = vi.hoisted(() => vi.fn().mockReturnValue(false))
+
 vi.mock('@/lib/entitlements/has-capability', () => ({
   getCompanyIdsWithCapability: (...args: unknown[]) => paidMock(...args),
+}))
+
+vi.mock('@/lib/env/public-flags', () => ({
+  isSelfHosted: () => selfHostedMock(),
+}))
+
+vi.mock('@/lib/connect/instance/config', () => ({
+  isConnectorConfigured: () => connectorMock(),
 }))
 
 import {
   PEPPOL_MONTHLY_SENDS,
   PEPPOL_PLAN_RULE_ACTOR,
+  PEPPOL_PLAN_RULE_ACTOR_SELF_MANAGED,
   applyPeppolPlanRule,
   peppolCompanyPays,
   peppolPaidCompanyIds,
@@ -95,6 +107,15 @@ describe('peppolPaidCompanyIds', () => {
     paidMock.mockResolvedValue(new Set())
     expect(await peppolCompanyPays(service, 'c1')).toBe(false)
   })
+
+  it('reports the cloud payment status correctly when self-hosted checks are separate', async () => {
+    selfHostedMock.mockReturnValue(true)
+    const service = {} as SupabaseClient
+    paidMock.mockResolvedValue(new Set(['cloud-paid']))
+    // Now peppolPaidCompanyIds only does the Cloud check.
+    expect(await peppolPaidCompanyIds(service, ['cloud-paid', 'other'])).toEqual(new Set(['cloud-paid']))
+    selfHostedMock.mockReturnValue(false)
+  })
 })
 
 describe('applyPeppolPlanRule', () => {
@@ -155,6 +176,40 @@ describe('applyPeppolPlanRule', () => {
     expect(updates(calls)).toEqual([])
   })
 
+  it('switches on a self-hosted instance without paid plan or add-on consent', async () => {
+    selfHostedMock.mockReturnValue(true)
+    paidMock.mockResolvedValue(new Set()) // No Cloud payment
+    const { supabase, calls } = mock(
+      [request('self-hosted', { included_in_plan: false })],
+      [ab('self-hosted')],
+      defaultWrites,
+      [], // No consents
+    )
+    const { enabled } = await applyPeppolPlanRule({ service: supabase as unknown as SupabaseClient, now: NOW })
+    expect(enabled).toEqual(['self-hosted'])
+    expect(updates(calls)).toContainEqual(expect.objectContaining({ 
+      enabled_by: PEPPOL_PLAN_RULE_ACTOR_SELF_MANAGED 
+    }))
+    selfHostedMock.mockReturnValue(false)
+  })
+
+  it('switches on a connector instance without paid plan or add-on consent', async () => {
+    connectorMock.mockReturnValue(true)
+    paidMock.mockResolvedValue(new Set())
+    const { supabase, calls } = mock(
+      [request('connector', { included_in_plan: false })],
+      [ab('connector')],
+      defaultWrites,
+      [],
+    )
+    const { enabled } = await applyPeppolPlanRule({ service: supabase as unknown as SupabaseClient, now: NOW })
+    expect(enabled).toEqual(['connector'])
+    expect(updates(calls)).toContainEqual(expect.objectContaining({ 
+      enabled_by: PEPPOL_PLAN_RULE_ACTOR_SELF_MANAGED 
+    }))
+    connectorMock.mockReturnValue(false)
+  })
+
   it('switches on a paying company once its add-on is open at today\'s price, not at a lower one', async () => {
     paidMock.mockResolvedValue(new Set(['open', 'cheaper']))
     const { supabase, calls } = mock(
@@ -205,6 +260,25 @@ describe('applyPeppolPlanRule', () => {
     expect(reads).toBe(2)
     expect(result.enabled).toEqual(['legacy'])
     expect(calls.some((c) => c.table === 'usage_consents')).toBe(false)
+  })
+
+  it('pauses a cloud company that stops paying, but keeps a self-hosted company on', async () => {
+    paidMock.mockResolvedValue(new Set()) // c1 stopped paying
+    const { supabase, calls } = mock([
+      { ...request('c1'), status: 'enabled', enabled_at: NOW.toISOString(), enabled_by: PEPPOL_PLAN_RULE_ACTOR },
+    ], [ab('c1')])
+    const { paused } = await applyPeppolPlanRule({ service: supabase as unknown as SupabaseClient, now: NOW })
+    expect(paused).toEqual(['c1'])
+
+    // Now try with self-hosted
+    selfHostedMock.mockReturnValue(true)
+    const { supabase: s2, calls: c2 } = mock([
+      { ...request('sh'), status: 'enabled', enabled_at: NOW.toISOString(), enabled_by: PEPPOL_PLAN_RULE_ACTOR_SELF_MANAGED },
+    ], [ab('sh')])
+    const res = await applyPeppolPlanRule({ service: s2 as unknown as SupabaseClient, now: NOW })
+    expect(res.paused).toEqual([])
+    expect(updates(c2)).toHaveLength(0)
+    selfHostedMock.mockReturnValue(false)
   })
 
   it('leaves a request alone while the company does not pay', async () => {

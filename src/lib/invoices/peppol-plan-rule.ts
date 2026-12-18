@@ -31,6 +31,8 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { getCompanyIdsWithCapability } from '@/lib/entitlements/has-capability'
 import { CAPABILITY } from '@/lib/entitlements/keys'
 import { isMissingColumnError } from '@/lib/pending-operations/agent-reason'
+import { isConnectorConfigured } from '@/lib/connect/instance/config'
+import { isSelfHosted } from '@/lib/env/public-flags'
 import { fetchAllRows } from '@/lib/supabase/fetch-all'
 import { consentCovers, readOpenConsentsByCompany } from '@/lib/usage/consent'
 import { USAGE_PRICES } from '@/lib/usage/kinds'
@@ -42,6 +44,9 @@ export const PEPPOL_MONTHLY_SENDS = 10
 
 /** `enabled_by` on a row this rule switched on; the daily report finds them by it. */
 export const PEPPOL_PLAN_RULE_ACTOR = 'automatic: paid plan'
+
+/** `enabled_by` on a row switched on for self-managed instances. */
+export const PEPPOL_PLAN_RULE_ACTOR_SELF_MANAGED = 'automatic: self-managed'
 
 /**
  * How a request made before the receiving choice had a column carried it: as
@@ -152,7 +157,9 @@ export async function peppolAddonSatisfied(
   companyId: string,
   includedInPlan: boolean,
 ): Promise<boolean> {
-  if (includedInPlan) return true
+  if (includedInPlan || isSelfHosted() || isConnectorConfigured()) return true
+  const paid = await peppolCompanyPays(service, companyId)
+  if (!paid) return false
   return (await peppolAddonOpenCompanyIds(service, [companyId])).has(companyId)
 }
 
@@ -216,17 +223,29 @@ export async function applyPeppolPlanRule(args: {
   const rows = await readRuleRows(service, args.companyIds)
   if (rows.length === 0) return result
 
+  const isEnvSelfManaged = isSelfHosted() || isConnectorConfigured()
   const paid = await peppolPaidCompanyIds(service, rows.map((row) => row.company_id))
+  
+  // A company is allowed to have Peppol if it pays or if the environment
+  // manages its own access (self-hosted).
+  const isAllowed = (companyId: string) => isEnvSelfManaged || paid.has(companyId)
+
   // Peppol not part of the plan needs the add-on open before it switches
   // on. Only the switch-on is gated: a company on already is never paused
   // here for it, an operator does that by hand.
-  const paidRequests = rows.filter((row) => row.status === 'requested' && paid.has(row.company_id))
+  const paidRequests = rows.filter((row) => row.status === 'requested' && isAllowed(row.company_id))
   const addonOpen = await peppolAddonOpenCompanyIds(
     service,
     paidRequests.filter((row) => !row.included_in_plan).map((row) => row.company_id),
   )
-  const waiting = paidRequests.filter((row) => row.included_in_plan || addonOpen.has(row.company_id))
-  const lapsed = rows.filter((row) => row.status === 'enabled' && !paid.has(row.company_id))
+  const waiting = paidRequests.filter((row) => 
+    row.included_in_plan || 
+    isEnvSelfManaged || 
+    addonOpen.has(row.company_id)
+  )
+  // Lapsed companies are Cloud companies that no longer pay. Self-managed
+  // instances never lapse here.
+  const lapsed = rows.filter((row) => row.status === 'enabled' && !isEnvSelfManaged && !paid.has(row.company_id))
   const participants = waiting.length > 0
     ? await participantCompanyIds(service, waiting.map((row) => row.company_id))
     : { sending: new Set<string>(), receiving: new Set<string>() }
@@ -237,12 +256,13 @@ export async function applyPeppolPlanRule(args: {
     // A first switch-on gets the standard cap; a paused company comes back
     // with the cap it had, an operator's unlimited (null) included.
     const firstTime = row.enabled_at === null
+    const actor = isEnvSelfManaged ? PEPPOL_PLAN_RULE_ACTOR_SELF_MANAGED : PEPPOL_PLAN_RULE_ACTOR
     const { data, error } = await service
       .from('peppol_access')
       .update({
         status: 'enabled',
         enabled_at: now,
-        enabled_by: PEPPOL_PLAN_RULE_ACTOR,
+        enabled_by: actor,
         disabled_at: null,
         // A sole trader sends as its GLN and never registers to receive.
         receive_enabled: wantsReceiving(row) && participants.receiving.has(row.company_id),

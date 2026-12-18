@@ -15,6 +15,8 @@
 
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { stockholmWallTimeToUtc, todayIsoStockholm } from '@/lib/dates/iso'
+import { isConnectorConfigured } from '@/lib/connect/instance/config'
+import { isSelfHosted } from '@/lib/env/public-flags'
 import { consentCovers, readOpenConsents } from '@/lib/usage/consent'
 import { billedUsageKinds, unitPriceOreFor, USAGE_PRICES } from '@/lib/usage/kinds'
 import { readCompanyPays } from '@/lib/usage/paying'
@@ -256,6 +258,7 @@ export async function requestPeppolAccess(args: {
       requested_by: args.userId,
       request_note: args.note,
       receive_enabled: args.wantsReceiving,
+      included_in_plan: isSelfHosted() || isConnectorConfigured(),
     }, { onConflict: 'company_id' })
     .select('*')
     .single()
