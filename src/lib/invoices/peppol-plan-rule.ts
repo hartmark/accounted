@@ -57,14 +57,14 @@ const LEGACY_RECEIVING_MARKER = '[vill ta emot e-fakturor]'
 const IN_CHUNK = 100
 
 /**
- * Which of these companies pay: an unexpired grant that is not the seeded
- * 30-day trial. That is a Stripe subscription (active, past due, or trialing
- * with a card on file), a manual or comp grant, or a byrå agreement on the
- * company's team. Archived companies never count. Every transmission costs
- * Accounted per document, so the trial does not open Peppol, the same way it
- * does not open bank payments (lib/payments/orders/pilot.ts). email_send
- * stands for the plan: every paid source grants it with the other paid keys,
- * and no company switch turns it off.
+ * Which of these companies pay for Peppol in Accounted Cloud: an unexpired
+ * grant that is not the seeded 30-day trial. That is a Stripe subscription
+ * (active, past due, or trialing with a card on file), a manual or comp
+ * grant, or a byrå agreement on the company's team. Archived companies
+ * never count.
+ *
+ * This check ONLY covers Cloud payment status and does not include
+ * environment-based eligibility (self-hosted).
  */
 export async function peppolPaidCompanyIds(
   service: SupabaseClient,
@@ -73,9 +73,21 @@ export async function peppolPaidCompanyIds(
   return getCompanyIdsWithCapability(service, companyIds, CAPABILITY.email_send, { excludeTrial: true })
 }
 
-/** Whether one company pays, as peppolPaidCompanyIds decides it. */
+/**
+ * Whether one company pays in Cloud, as peppolPaidCompanyIds decides it.
+ */
 export async function peppolCompanyPays(service: SupabaseClient, companyId: string): Promise<boolean> {
   return (await peppolPaidCompanyIds(service, [companyId])).has(companyId)
+}
+
+/**
+ * Whether a company is eligible for Peppol access in the current environment.
+ * In Accounted Cloud this requires a paid plan; in self-managed instances
+ * (self-hosted or connector) access is always eligible.
+ */
+export async function peppolCompanyEligible(service: SupabaseClient, companyId: string): Promise<boolean> {
+  if (isSelfHosted() || isConnectorConfigured()) return true
+  return peppolCompanyPays(service, companyId)
 }
 
 export interface PeppolPlanRuleResult {
@@ -225,22 +237,22 @@ export async function applyPeppolPlanRule(args: {
 
   const isEnvSelfManaged = isSelfHosted() || isConnectorConfigured()
   const paid = await peppolPaidCompanyIds(service, rows.map((row) => row.company_id))
-  
-  // A company is allowed to have Peppol if it pays or if the environment
-  // manages its own access (self-hosted).
+
+  // A company is allowed to have Peppol if it pays in Cloud or if the
+  // environment manages its own access (self-managed).
   const isAllowed = (companyId: string) => isEnvSelfManaged || paid.has(companyId)
 
   // Peppol not part of the plan needs the add-on open before it switches
   // on. Only the switch-on is gated: a company on already is never paused
   // here for it, an operator does that by hand.
-  const paidRequests = rows.filter((row) => row.status === 'requested' && isAllowed(row.company_id))
+  const eligibleRequests = rows.filter((row) => row.status === 'requested' && isAllowed(row.company_id))
   const addonOpen = await peppolAddonOpenCompanyIds(
     service,
-    paidRequests.filter((row) => !row.included_in_plan).map((row) => row.company_id),
+    eligibleRequests.filter((row) => !row.included_in_plan).map((row) => row.company_id),
   )
-  const waiting = paidRequests.filter((row) => 
-    row.included_in_plan || 
-    isEnvSelfManaged || 
+  const waiting = eligibleRequests.filter((row) =>
+    row.included_in_plan ||
+    isEnvSelfManaged ||
     addonOpen.has(row.company_id)
   )
   // Lapsed companies are Cloud companies that no longer pay. Self-managed

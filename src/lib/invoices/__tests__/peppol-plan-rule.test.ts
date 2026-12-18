@@ -23,6 +23,7 @@ import {
   PEPPOL_PLAN_RULE_ACTOR,
   PEPPOL_PLAN_RULE_ACTOR_SELF_MANAGED,
   applyPeppolPlanRule,
+  peppolCompanyEligible,
   peppolCompanyPays,
   peppolPaidCompanyIds,
 } from '@/lib/invoices/peppol-plan-rule'
@@ -115,6 +116,33 @@ describe('peppolPaidCompanyIds', () => {
     // Now peppolPaidCompanyIds only does the Cloud check.
     expect(await peppolPaidCompanyIds(service, ['cloud-paid', 'other'])).toEqual(new Set(['cloud-paid']))
     selfHostedMock.mockReturnValue(false)
+  })
+})
+
+describe('peppolCompanyEligible', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  it('is true for cloud-paid companies in cloud', async () => {
+    const service = {} as SupabaseClient
+    paidMock.mockResolvedValue(new Set(['c1']))
+    expect(await peppolCompanyEligible(service, 'c1')).toBe(true)
+    expect(await peppolCompanyEligible(service, 'c2')).toBe(false)
+  })
+
+  it('is always true for self-hosted instances', async () => {
+    const service = {} as SupabaseClient
+    selfHostedMock.mockReturnValue(true)
+    paidMock.mockResolvedValue(new Set())
+    expect(await peppolCompanyEligible(service, 'anything')).toBe(true)
+    selfHostedMock.mockReturnValue(false)
+  })
+
+  it('is always true for connector instances', async () => {
+    const service = {} as SupabaseClient
+    connectorMock.mockReturnValue(true)
+    paidMock.mockResolvedValue(new Set())
+    expect(await peppolCompanyEligible(service, 'anything')).toBe(true)
+    connectorMock.mockReturnValue(false)
   })
 })
 
