@@ -79,12 +79,23 @@ type ChainCall = { method: string; args: unknown[] }
 function mock(rows: Row[], settings: unknown[], writes: (calls: ChainCall[]) => { data?: unknown; error?: unknown } = (calls) => {
   const id = calls.find((c) => c.method === 'eq' && c.args[0] === 'company_id')?.args[1]
   return { data: [{ company_id: id }] }
-}, consents: unknown[] = []) {
+}, consents: unknown[] = [], archived: string[] = []) {
   return createTableMockSupabase({
     peppol_access: (calls: ChainCall[]) => (calls.some((c) => c.method === 'update') ? writes(calls) : { data: rows }),
     company_settings: { data: settings },
     usage_consents: { data: consents },
+    companies: activeCompanies(archived),
   })
+}
+
+// The companies read: every asked-for id that is not archived, and only when
+// the query filters on archived_at.
+function activeCompanies(archived: string[]) {
+  return (calls: ChainCall[]) => {
+    const ids = (calls.find((c) => c.method === 'in' && c.args[0] === 'id')?.args[1] ?? []) as string[]
+    const filtered = calls.some((c) => c.method === 'is' && c.args[0] === 'archived_at' && c.args[1] === null)
+    return { data: ids.filter((id) => !filtered || !archived.includes(id)).map((id) => ({ id })) }
+  }
 }
 
 const defaultWrites = (calls: ChainCall[]) => {
@@ -129,20 +140,32 @@ describe('peppolCompanyEligible', () => {
     expect(await peppolCompanyEligible(service, 'c2')).toBe(false)
   })
 
-  it('is always true for self-hosted instances', async () => {
-    const service = {} as SupabaseClient
+  it('is true without a paid plan for self-hosted instances, but never for an archived company', async () => {
+    const { supabase } = createTableMockSupabase({ companies: activeCompanies(['archived']) })
+    const service = supabase as unknown as SupabaseClient
     selfHostedMock.mockReturnValue(true)
     paidMock.mockResolvedValue(new Set())
     expect(await peppolCompanyEligible(service, 'anything')).toBe(true)
+    expect(await peppolCompanyEligible(service, 'archived')).toBe(false)
+    expect(paidMock).not.toHaveBeenCalled()
     selfHostedMock.mockReturnValue(false)
   })
 
-  it('is always true for connector instances', async () => {
-    const service = {} as SupabaseClient
+  it('is true without a paid plan for connector instances, but never for an archived company', async () => {
+    const { supabase } = createTableMockSupabase({ companies: activeCompanies(['archived']) })
+    const service = supabase as unknown as SupabaseClient
     connectorMock.mockReturnValue(true)
     paidMock.mockResolvedValue(new Set())
     expect(await peppolCompanyEligible(service, 'anything')).toBe(true)
+    expect(await peppolCompanyEligible(service, 'archived')).toBe(false)
     connectorMock.mockReturnValue(false)
+  })
+
+  it('reports a failed companies read instead of treating every company as eligible', async () => {
+    const { supabase } = createTableMockSupabase({ companies: { error: { message: 'boom' } } })
+    selfHostedMock.mockReturnValue(true)
+    await expect(peppolCompanyEligible(supabase as unknown as SupabaseClient, 'c1')).rejects.toThrow('Failed to read companies: boom')
+    selfHostedMock.mockReturnValue(false)
   })
 })
 
@@ -293,20 +316,48 @@ describe('applyPeppolPlanRule', () => {
   it('pauses a cloud company that stops paying, but keeps a self-hosted company on', async () => {
     paidMock.mockResolvedValue(new Set()) // c1 stopped paying
     const { supabase, calls } = mock([
-      { ...request('c1'), status: 'enabled', enabled_at: NOW.toISOString(), enabled_by: PEPPOL_PLAN_RULE_ACTOR },
+      { ...request('c1'), status: 'enabled', enabled_at: NOW.toISOString() },
     ], [ab('c1')])
     const { paused } = await applyPeppolPlanRule({ service: supabase as unknown as SupabaseClient, now: NOW })
     expect(paused).toEqual(['c1'])
+    expect(updates(calls)).toEqual([{ status: 'requested', disabled_at: NOW.toISOString() }])
 
     // Now try with self-hosted
     selfHostedMock.mockReturnValue(true)
     const { supabase: s2, calls: c2 } = mock([
-      { ...request('sh'), status: 'enabled', enabled_at: NOW.toISOString(), enabled_by: PEPPOL_PLAN_RULE_ACTOR_SELF_MANAGED },
+      { ...request('sh'), status: 'enabled', enabled_at: NOW.toISOString() },
     ], [ab('sh')])
     const res = await applyPeppolPlanRule({ service: s2 as unknown as SupabaseClient, now: NOW })
     expect(res.paused).toEqual([])
     expect(updates(c2)).toHaveLength(0)
     selfHostedMock.mockReturnValue(false)
+  })
+
+  it('never switches on an archived company on a self-hosted instance', async () => {
+    selfHostedMock.mockReturnValue(true)
+    paidMock.mockResolvedValue(new Set())
+    const { supabase, calls } = mock(
+      [request('live', { included_in_plan: false }), request('gone', { included_in_plan: false })],
+      [ab('live'), ab('gone')],
+      defaultWrites,
+      [],
+      ['gone'],
+    )
+    const result = await applyPeppolPlanRule({ service: supabase as unknown as SupabaseClient, now: NOW })
+    expect(result).toEqual({ enabled: ['live'], paused: [], failed: [] })
+    expect(updates(calls)).toHaveLength(1)
+    selfHostedMock.mockReturnValue(false)
+  })
+
+  it('pauses an archived company on a connector instance, and keeps the others on', async () => {
+    connectorMock.mockReturnValue(true)
+    paidMock.mockResolvedValue(new Set())
+    const enabled = (companyId: string): Row => ({ ...request(companyId), status: 'enabled', enabled_at: NOW.toISOString() })
+    const { supabase, calls } = mock([enabled('live'), enabled('gone')], [ab('live'), ab('gone')], defaultWrites, [], ['gone'])
+    const result = await applyPeppolPlanRule({ service: supabase as unknown as SupabaseClient, now: NOW })
+    expect(result).toEqual({ enabled: [], paused: ['gone'], failed: [] })
+    expect(updates(calls)).toEqual([{ status: 'requested', disabled_at: NOW.toISOString() }])
+    connectorMock.mockReturnValue(false)
   })
 
   it('leaves a request alone while the company does not pay', async () => {

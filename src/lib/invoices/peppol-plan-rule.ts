@@ -80,14 +80,51 @@ export async function peppolCompanyPays(service: SupabaseClient, companyId: stri
   return (await peppolPaidCompanyIds(service, [companyId])).has(companyId)
 }
 
+/** Whether this instance manages its own Peppol access: self-hosted or connector. */
+function isSelfManagedInstance(): boolean {
+  return isSelfHosted() || isConnectorConfigured()
+}
+
 /**
- * Whether a company is eligible for Peppol access in the current environment.
- * In Accounted Cloud this requires a paid plan; in self-managed instances
- * (self-hosted or connector) access is always eligible.
+ * Which of these companies are not archived. The Cloud payment lookup leaves
+ * archived companies out on its own; a self-managed instance skips that
+ * lookup, so it checks this instead: a deleted company never has Peppol.
  */
+export async function peppolActiveCompanyIds(
+  service: SupabaseClient,
+  companyIds: readonly string[],
+): Promise<Set<string>> {
+  const active = new Set<string>()
+  const unique = [...new Set(companyIds)]
+  for (let i = 0; i < unique.length; i += IN_CHUNK) {
+    const { data, error } = await service
+      .from('companies')
+      .select('id')
+      .in('id', unique.slice(i, i + IN_CHUNK))
+      .is('archived_at', null)
+    if (error) throw new Error(`Failed to read companies: ${error.message}`)
+    for (const row of (data ?? []) as Array<{ id: string }>) active.add(row.id)
+  }
+  return active
+}
+
+/**
+ * Which of these companies may have Peppol in the current environment. In
+ * Accounted Cloud that is the paying ones; in self-managed instances
+ * (self-hosted or connector) every company that is not archived.
+ */
+export async function peppolEligibleCompanyIds(
+  service: SupabaseClient,
+  companyIds: readonly string[],
+): Promise<Set<string>> {
+  return isSelfManagedInstance()
+    ? peppolActiveCompanyIds(service, companyIds)
+    : peppolPaidCompanyIds(service, companyIds)
+}
+
+/** Whether one company may have Peppol, as peppolEligibleCompanyIds decides it. */
 export async function peppolCompanyEligible(service: SupabaseClient, companyId: string): Promise<boolean> {
-  if (isSelfHosted() || isConnectorConfigured()) return true
-  return peppolCompanyPays(service, companyId)
+  return (await peppolEligibleCompanyIds(service, [companyId])).has(companyId)
 }
 
 export interface PeppolPlanRuleResult {
@@ -169,7 +206,7 @@ export async function peppolAddonSatisfied(
   companyId: string,
   includedInPlan: boolean,
 ): Promise<boolean> {
-  if (includedInPlan || isSelfHosted() || isConnectorConfigured()) return true
+  if (includedInPlan || isSelfManagedInstance()) return true
   const paid = await peppolCompanyPays(service, companyId)
   if (!paid) return false
   return (await peppolAddonOpenCompanyIds(service, [companyId])).has(companyId)
@@ -235,12 +272,11 @@ export async function applyPeppolPlanRule(args: {
   const rows = await readRuleRows(service, args.companyIds)
   if (rows.length === 0) return result
 
-  const isEnvSelfManaged = isSelfHosted() || isConnectorConfigured()
-  const paid = await peppolPaidCompanyIds(service, rows.map((row) => row.company_id))
-
-  // A company is allowed to have Peppol if it pays in Cloud or if the
-  // environment manages its own access (self-managed).
-  const isAllowed = (companyId: string) => isEnvSelfManaged || paid.has(companyId)
+  const isEnvSelfManaged = isSelfManagedInstance()
+  // A company is allowed to have Peppol if it pays in Cloud, or, when the
+  // environment manages its own access, if it is not archived.
+  const allowed = await peppolEligibleCompanyIds(service, rows.map((row) => row.company_id))
+  const isAllowed = (companyId: string) => allowed.has(companyId)
 
   // Peppol not part of the plan needs the add-on open before it switches
   // on. Only the switch-on is gated: a company on already is never paused
@@ -255,9 +291,9 @@ export async function applyPeppolPlanRule(args: {
     isEnvSelfManaged ||
     addonOpen.has(row.company_id)
   )
-  // Lapsed companies are Cloud companies that no longer pay. Self-managed
-  // instances never lapse here.
-  const lapsed = rows.filter((row) => row.status === 'enabled' && !isEnvSelfManaged && !paid.has(row.company_id))
+  // Lapsed companies are Cloud companies that no longer pay, or, on a
+  // self-managed instance, companies that were archived.
+  const lapsed = rows.filter((row) => row.status === 'enabled' && !isAllowed(row.company_id))
   const participants = waiting.length > 0
     ? await participantCompanyIds(service, waiting.map((row) => row.company_id))
     : { sending: new Set<string>(), receiving: new Set<string>() }
