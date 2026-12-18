@@ -38,7 +38,7 @@ vi.mock('@/lib/email/service', () => ({
 }))
 vi.mock('@/lib/invoices/peppol-plan-rule', () => ({
   applyPeppolPlanRule: (...args: unknown[]) => planRuleMock(...args),
-  peppolCompanyPays: (...args: unknown[]) => paysMock(...args),
+  peppolCompanyEligible: (...args: unknown[]) => paysMock(...args),
   peppolAddonSatisfied: (...args: unknown[]) => addonMock(...args),
 }))
 vi.mock('@/lib/usage/requests', () => ({

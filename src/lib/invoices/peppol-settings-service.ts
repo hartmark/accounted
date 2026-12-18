@@ -23,6 +23,8 @@ import {
   PEPPOL_PLAN_REQUIRED_TEMPLATE,
 } from '@/lib/email/peppol-plan-required-templates'
 import { getEmailService } from '@/lib/email/service'
+import { isConnectorConfigured } from '@/lib/connect/instance/config'
+import { isSelfHosted } from '@/lib/env/public-flags'
 import {
   getPeppolAccess,
   getPeppolAccessSummary,
@@ -30,7 +32,7 @@ import {
   requestPeppolAccess,
   type PeppolAccessSummary,
 } from '@/lib/invoices/peppol-access'
-import { applyPeppolPlanRule, peppolAddonSatisfied, peppolCompanyPays } from '@/lib/invoices/peppol-plan-rule'
+import { applyPeppolPlanRule, peppolAddonSatisfied, peppolCompanyEligible } from '@/lib/invoices/peppol-plan-rule'
 import {
   countLivePeppolRegistrations,
   describePeppolParticipantEligibility,
@@ -131,10 +133,14 @@ export interface PeppolRegistrationStatus {
   registration: PeppolRegistrationRow | null
 }
 
-/** Whether a company without Peppol must start paying before it can have it. */
+/**
+ * Whether a company without Peppol must start paying before it can have it.
+ * Never on a self-managed instance (self-hosted or connector), where the
+ * plan rule switches Peppol on without a Cloud plan.
+ */
 async function planRequired(service: SupabaseClient, companyId: string, access: PeppolAccessSummary): Promise<boolean> {
   if (access.status !== 'none' && access.status !== 'requested') return false
-  return !(await peppolCompanyPays(service, companyId))
+  return !(await peppolCompanyEligible(service, companyId))
 }
 
 /** The Peppol add-on's price: a month, and the sends a month includes with the price above them. */
@@ -155,6 +161,7 @@ export function peppolAddonPrice(): PeppolAddonPrice {
 /** Whether a company without Peppol needs the add-on opened before it can have it. */
 async function addonRequired(service: SupabaseClient, companyId: string, access: PeppolAccessSummary): Promise<boolean> {
   if (access.status !== 'none' && access.status !== 'requested') return false
+  if (isSelfHosted() || isConnectorConfigured()) return false
   // A company with no row yet asks as a new company: Peppol is the add-on.
   return !(await peppolAddonSatisfied(service, companyId, access.status === 'requested' && access.included_in_plan))
 }
@@ -436,7 +443,9 @@ export async function requestPeppolAccessForCompany(
       const existing = await getPeppolAccess(service, companyId)
       if (existing?.status === 'enabled') return { ok: false, code: 'PEPPOL_ACCESS_ALREADY_ENABLED' }
       if (existing?.status === 'disabled') return { ok: false, code: 'PEPPOL_ACCESS_DISABLED' }
-      const pays = await peppolCompanyPays(service, companyId)
+      // The plan rule's own decision: a Cloud plan, or on a self-managed
+      // instance a company that is not archived.
+      const pays = await peppolCompanyEligible(service, companyId)
       const addonOk = await peppolAddonSatisfied(service, companyId, existing?.status === 'requested' && peppolIncludedInPlan(existing))
       return {
         ok: true,

@@ -31,6 +31,8 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { getCompanyIdsWithCapability } from '@/lib/entitlements/has-capability'
 import { CAPABILITY } from '@/lib/entitlements/keys'
 import { isMissingColumnError } from '@/lib/pending-operations/agent-reason'
+import { isConnectorConfigured } from '@/lib/connect/instance/config'
+import { isSelfHosted } from '@/lib/env/public-flags'
 import { fetchAllRows } from '@/lib/supabase/fetch-all'
 import { consentCovers, readOpenConsentsByCompany } from '@/lib/usage/consent'
 import { USAGE_PRICES } from '@/lib/usage/kinds'
@@ -43,6 +45,9 @@ export const PEPPOL_MONTHLY_SENDS = 10
 /** `enabled_by` on a row this rule switched on; the daily report finds them by it. */
 export const PEPPOL_PLAN_RULE_ACTOR = 'automatic: paid plan'
 
+/** `enabled_by` on a row switched on for self-managed instances. */
+export const PEPPOL_PLAN_RULE_ACTOR_SELF_MANAGED = 'automatic: self-managed'
+
 /**
  * How a request made before the receiving choice had a column carried it: as
  * a marker in the note. Read so those requests get what they asked for.
@@ -52,14 +57,14 @@ const LEGACY_RECEIVING_MARKER = '[vill ta emot e-fakturor]'
 const IN_CHUNK = 100
 
 /**
- * Which of these companies pay: an unexpired grant that is not the seeded
- * 30-day trial. That is a Stripe subscription (active, past due, or trialing
- * with a card on file), a manual or comp grant, or a byrå agreement on the
- * company's team. Archived companies never count. Every transmission costs
- * Accounted per document, so the trial does not open Peppol, the same way it
- * does not open bank payments (lib/payments/orders/pilot.ts). email_send
- * stands for the plan: every paid source grants it with the other paid keys,
- * and no company switch turns it off.
+ * Which of these companies pay for Peppol in Accounted Cloud: an unexpired
+ * grant that is not the seeded 30-day trial. That is a Stripe subscription
+ * (active, past due, or trialing with a card on file), a manual or comp
+ * grant, or a byrå agreement on the company's team. Archived companies
+ * never count.
+ *
+ * This check ONLY covers Cloud payment status and does not include
+ * environment-based eligibility (self-hosted).
  */
 export async function peppolPaidCompanyIds(
   service: SupabaseClient,
@@ -68,9 +73,58 @@ export async function peppolPaidCompanyIds(
   return getCompanyIdsWithCapability(service, companyIds, CAPABILITY.email_send, { excludeTrial: true })
 }
 
-/** Whether one company pays, as peppolPaidCompanyIds decides it. */
+/**
+ * Whether one company pays in Cloud, as peppolPaidCompanyIds decides it.
+ */
 export async function peppolCompanyPays(service: SupabaseClient, companyId: string): Promise<boolean> {
   return (await peppolPaidCompanyIds(service, [companyId])).has(companyId)
+}
+
+/** Whether this instance manages its own Peppol access: self-hosted or connector. */
+function isSelfManagedInstance(): boolean {
+  return isSelfHosted() || isConnectorConfigured()
+}
+
+/**
+ * Which of these companies are not archived. The Cloud payment lookup leaves
+ * archived companies out on its own; a self-managed instance skips that
+ * lookup, so it checks this instead: a deleted company never has Peppol.
+ */
+export async function peppolActiveCompanyIds(
+  service: SupabaseClient,
+  companyIds: readonly string[],
+): Promise<Set<string>> {
+  const active = new Set<string>()
+  const unique = [...new Set(companyIds)]
+  for (let i = 0; i < unique.length; i += IN_CHUNK) {
+    const { data, error } = await service
+      .from('companies')
+      .select('id')
+      .in('id', unique.slice(i, i + IN_CHUNK))
+      .is('archived_at', null)
+    if (error) throw new Error(`Failed to read companies: ${error.message}`)
+    for (const row of (data ?? []) as Array<{ id: string }>) active.add(row.id)
+  }
+  return active
+}
+
+/**
+ * Which of these companies may have Peppol in the current environment. In
+ * Accounted Cloud that is the paying ones; in self-managed instances
+ * (self-hosted or connector) every company that is not archived.
+ */
+export async function peppolEligibleCompanyIds(
+  service: SupabaseClient,
+  companyIds: readonly string[],
+): Promise<Set<string>> {
+  return isSelfManagedInstance()
+    ? peppolActiveCompanyIds(service, companyIds)
+    : peppolPaidCompanyIds(service, companyIds)
+}
+
+/** Whether one company may have Peppol, as peppolEligibleCompanyIds decides it. */
+export async function peppolCompanyEligible(service: SupabaseClient, companyId: string): Promise<boolean> {
+  return (await peppolEligibleCompanyIds(service, [companyId])).has(companyId)
 }
 
 export interface PeppolPlanRuleResult {
@@ -152,7 +206,9 @@ export async function peppolAddonSatisfied(
   companyId: string,
   includedInPlan: boolean,
 ): Promise<boolean> {
-  if (includedInPlan) return true
+  if (includedInPlan || isSelfManagedInstance()) return true
+  const paid = await peppolCompanyPays(service, companyId)
+  if (!paid) return false
   return (await peppolAddonOpenCompanyIds(service, [companyId])).has(companyId)
 }
 
@@ -216,17 +272,28 @@ export async function applyPeppolPlanRule(args: {
   const rows = await readRuleRows(service, args.companyIds)
   if (rows.length === 0) return result
 
-  const paid = await peppolPaidCompanyIds(service, rows.map((row) => row.company_id))
+  const isEnvSelfManaged = isSelfManagedInstance()
+  // A company is allowed to have Peppol if it pays in Cloud, or, when the
+  // environment manages its own access, if it is not archived.
+  const allowed = await peppolEligibleCompanyIds(service, rows.map((row) => row.company_id))
+  const isAllowed = (companyId: string) => allowed.has(companyId)
+
   // Peppol not part of the plan needs the add-on open before it switches
   // on. Only the switch-on is gated: a company on already is never paused
   // here for it, an operator does that by hand.
-  const paidRequests = rows.filter((row) => row.status === 'requested' && paid.has(row.company_id))
+  const eligibleRequests = rows.filter((row) => row.status === 'requested' && isAllowed(row.company_id))
   const addonOpen = await peppolAddonOpenCompanyIds(
     service,
-    paidRequests.filter((row) => !row.included_in_plan).map((row) => row.company_id),
+    eligibleRequests.filter((row) => !row.included_in_plan).map((row) => row.company_id),
   )
-  const waiting = paidRequests.filter((row) => row.included_in_plan || addonOpen.has(row.company_id))
-  const lapsed = rows.filter((row) => row.status === 'enabled' && !paid.has(row.company_id))
+  const waiting = eligibleRequests.filter((row) =>
+    row.included_in_plan ||
+    isEnvSelfManaged ||
+    addonOpen.has(row.company_id)
+  )
+  // Lapsed companies are Cloud companies that no longer pay, or, on a
+  // self-managed instance, companies that were archived.
+  const lapsed = rows.filter((row) => row.status === 'enabled' && !isAllowed(row.company_id))
   const participants = waiting.length > 0
     ? await participantCompanyIds(service, waiting.map((row) => row.company_id))
     : { sending: new Set<string>(), receiving: new Set<string>() }
@@ -237,12 +304,13 @@ export async function applyPeppolPlanRule(args: {
     // A first switch-on gets the standard cap; a paused company comes back
     // with the cap it had, an operator's unlimited (null) included.
     const firstTime = row.enabled_at === null
+    const actor = isEnvSelfManaged ? PEPPOL_PLAN_RULE_ACTOR_SELF_MANAGED : PEPPOL_PLAN_RULE_ACTOR
     const { data, error } = await service
       .from('peppol_access')
       .update({
         status: 'enabled',
         enabled_at: now,
-        enabled_by: PEPPOL_PLAN_RULE_ACTOR,
+        enabled_by: actor,
         disabled_at: null,
         // A sole trader sends as its GLN and never registers to receive.
         receive_enabled: wantsReceiving(row) && participants.receiving.has(row.company_id),
