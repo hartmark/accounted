@@ -15,7 +15,9 @@
  * has not.
  */
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { createLogger } from '@/lib/logger'
 import { keepPersonPurchaseCategory } from '@/lib/categories/purchase-category-override'
+import { ownSalesReading } from '@/lib/documents/inbox-kind'
 
 /** The key on the reading that lists the paths a person corrected. */
 export const PERSON_FIELDS_KEY = 'personFields'
@@ -113,7 +115,18 @@ function valueAt(reading: Record<string, unknown>, path: PersonFieldPath): { hel
 export function keepPersonCorrections<T extends object>(previous: unknown, next: T): T {
   const paths = personFieldPaths(previous)
   if (paths.length === 0 || !isRecord(previous)) return next
-  const out: Record<string, unknown> = { ...(next as Record<string, unknown>) }
+  // A person who said the seller is the company itself says it of the new
+  // reading too (ownSalesReading), so a credit note it reads stays one.
+  const ownSale = paths.includes('sellerIsOwnCompany') && previous.sellerIsOwnCompany === true
+  const out: Record<string, unknown> = { ...((ownSale ? ownSalesReading(next) : next) as Record<string, unknown>) }
+  if (ownSale) {
+    // Whether it is a credit note (ownCreditNote): one either reading calls a
+    // credit note stays one, and one known to be an invoice stays known when
+    // the new reading says nothing (no kind, or 'other').
+    const was = previous.ownCreditNote
+    if (was === true || out.ownCreditNote === true) out.ownCreditNote = true
+    else if (was === false || out.ownCreditNote === false) out.ownCreditNote = false
+  }
   const kept: PersonFieldPath[] = []
   for (const path of paths) {
     const { held, value } = valueAt(previous, path)
@@ -163,10 +176,18 @@ export async function keepStoredPersonChoices<T extends object>(
       .eq('id', itemId)
       .eq('company_id', companyId)
       .maybeSingle()
-    if (error) return { reading: next, carriedFields: false }
+    if (error) throw error
     const previous = (data as { extracted_data?: unknown } | null)?.extracted_data
     return { reading: keepPersonChoices(previous, next), carriedFields: carriedPersonFields(previous) }
-  } catch {
+  } catch (err) {
+    // The documented choice above: the extraction goes through without the
+    // person's choices rather than failing. Logged with the item, so a
+    // correction that did not carry over can be found and made again.
+    createLogger('documents/person-corrections').warn('person choices not read; the new reading replaces the old without them', {
+      itemId,
+      companyId,
+      error: err instanceof Error ? err.message : String(err),
+    })
     return { reading: next, carriedFields: false }
   }
 }

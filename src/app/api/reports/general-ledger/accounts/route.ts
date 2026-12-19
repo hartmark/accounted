@@ -3,13 +3,16 @@ import { generateGeneralLedgerOverview } from '@/lib/reports/general-ledger'
 import { withRouteContext } from '@/lib/api/with-route-context'
 import { errorResponseFromCode } from '@/lib/errors/get-structured-error'
 import { parseDimensionFilterParams } from '@/lib/reports/dimension-filter'
-import { parseReportDateRange, type DateRange } from '@/lib/reports/date-range'
+import { parseReportDateRange } from '@/lib/reports/date-range'
+import { readReportPeriod } from '@/lib/reports/report-period'
 
 /**
  * The huvudbok view's accounts: per account the opening balance, the
  * window's debit and credit, the closing balance and the line count, with
  * every line when the ledger is small (lines_included). A larger ledger
  * reads each account's lines from ../lines, a page at a time.
+ * include_inactive=true also lists the fiscal year's accounts that have no
+ * balance and no lines in the window.
  */
 export const GET = withRouteContext(
   'report.general_ledger.accounts',
@@ -31,27 +34,20 @@ export const GET = withRouteContext(
     }
 
     // Validate the optional date sub-range against the fiscal period bounds.
-    const { data: period } = await supabase
-      .from('fiscal_periods')
-      .select('period_start, period_end')
-      .eq('id', periodId)
-      .eq('company_id', companyId!)
-      .single()
+    const period = await readReportPeriod(supabase, companyId!, periodId)
 
-    let range: DateRange = {}
-    if (period) {
-      const parsed = parseReportDateRange(searchParams, period)
-      if (!parsed.ok) {
-        return NextResponse.json({ error: parsed.error }, { status: 400 })
-      }
-      range = parsed.range
+    const parsed = parseReportDateRange(searchParams, period)
+    if (!parsed.ok) {
+      return NextResponse.json({ error: parsed.error }, { status: 400 })
     }
+    const range = parsed.range
 
     try {
       const data = await generateGeneralLedgerOverview(supabase, companyId!, periodId, accountFrom, accountTo, {
         dimensions: dimFilter.dimensions,
         fromDate: range.fromDate,
         toDate: range.toDate,
+        ...(searchParams.get('include_inactive') === 'true' ? { includeInactive: true } : {}),
       })
       return NextResponse.json({ data })
     } catch (err) {

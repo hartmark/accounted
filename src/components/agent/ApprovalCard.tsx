@@ -20,6 +20,7 @@ import { CAPABILITY } from '@/lib/entitlements/keys'
 import type { PendingOperationRejectionCategory } from '@/types'
 import { cn } from '@/lib/utils'
 import { getErrorMessage as getUserErrorMessage } from '@/lib/errors/get-error-message'
+import { invalidateReferenceData } from '@/lib/reference-data/invalidate'
 import { OperationPreview, AccountNamesContext } from '@/components/pending-operations/OperationPreview'
 import { useAccountNamesSource } from '@/components/pending-operations/use-account-names'
 import { REJECTION_CATEGORY_LABELS } from '@/components/pending-operations/vocabulary'
@@ -180,6 +181,10 @@ export default function ApprovalCard({
         data?: CommitResultData
         error?: string | { code?: string; message?: string; account_numbers?: string[] }
       }
+      // Accounts this approval added: the other cards stop saying they add them.
+      if (Array.isArray((preview as { will_activate_accounts?: unknown } | null | undefined)?.will_activate_accounts)) {
+        void invalidateReferenceData('ref:accounts')
+      }
       if (!res.ok) {
         // Recoverable: the booking posts to BAS accounts not active in the
         // chart. Offer to activate them and retry: the op stays pending.
@@ -226,6 +231,7 @@ export default function ApprovalCard({
         setErrorMessage(getUserErrorMessage(body, { statusCode: res.status }))
         return
       }
+      void invalidateReferenceData('ref:accounts')
       setAccountsToActivate(null)
       await handleCommit()
     } catch (err) {

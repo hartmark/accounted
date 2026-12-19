@@ -322,11 +322,14 @@ export async function buildInvoiceWriteData(params: {
   // company books no output VAT: zero every line rate so the sale lands as
   // momsfri (treatment 'exempt' → revenue 3004/3100, no 2611). 0% is a valid
   // rate for every customer type, so the allowedRates guard below still passes.
-  const { data: vatSettings } = await supabase
+  const { data: vatSettings, error: vatSettingsError } = await supabase
     .from('company_settings')
     .select('vat_registered, fiscal_year_start_month')
     .eq('company_id', companyId)
     .maybeSingle()
+  // A failed read must not read as "registered": the invoice would carry VAT
+  // the company may not charge (recurring-schedule-service.ts refuses the same).
+  if (vatSettingsError) return { ok: false, dbError: vatSettingsError }
   const notVatRegistered = vatSettings?.vat_registered === false
   // Momsbefriad (ML 18 kap.): only the notice the invoice carries follows from
   // it. A failed read refuses the write rather than store an invoice without
@@ -912,9 +915,9 @@ export async function buildInvoiceWriteData(params: {
     // creation path, blanking SEK-reporting readers (KPI, AR ledger, full
     // archive export). A failed Riksbanken fetch on a foreign-currency
     // invoice still stores NULL above: that is a genuinely unknown value.
-    subtotalSek = Math.round(subtotal * 100) / 100
-    vatAmountSek = Math.round(vatAmount * 100) / 100
-    totalSek = Math.round(total * 100) / 100
+    subtotalSek = roundOre(subtotal)
+    vatAmountSek = roundOre(vatAmount)
+    totalSek = roundOre(total)
   }
 
   // A quote has no due date, only an expiry. due_date is NOT NULL on the

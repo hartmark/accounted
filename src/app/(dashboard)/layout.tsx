@@ -34,7 +34,7 @@ import { AllMessagesProvider } from '@/components/providers/AllMessagesProvider'
 import OnboardingBackdrop from '@/components/onboarding/OnboardingBackdrop'
 import { getCompanyEntitlements } from '@/lib/entitlements/has-capability'
 import { CAPABILITY } from '@/lib/entitlements/keys'
-import { countFreeEmails, FREE_EMAILS_PER_MONTH } from '@/lib/usage/free-email'
+import { readFreeEmailAllowance } from '@/lib/usage/free-email'
 import { createServiceClient } from '@/lib/supabase/server'
 import {
   capabilityInputsFromEntitlements,
@@ -67,6 +67,9 @@ import {
 } from '@/lib/company/home-domain'
 import HomeDomainSignpost from '@/components/dashboard/HomeDomainSignpost'
 import { LegalAcceptanceGate } from '@/components/legal/LegalAcceptanceGate'
+import { AccountLookProvider } from '@/components/theme/AccountLookProvider'
+import { lookOwner } from '@/lib/theme/look-owner'
+import type { LookAccount } from '@/lib/theme/look-record'
 import { readAcceptanceState } from '@/lib/legal/acceptance'
 import type { AccountingFramework, EntityType, CompanyRole, Team } from '@/types'
 import { parseEntityType } from '@/lib/company/entity-type'
@@ -165,7 +168,7 @@ export default async function DashboardLayout({
     headerStore,
     teamMemberships,
     { data: userProfile },
-    { data: userPrefs },
+    { data: userPrefs, error: userPrefsError },
     { data: allMemberships },
     acceptance,
     bankIdEnrichment,
@@ -229,6 +232,13 @@ export default async function DashboardLayout({
   // to every shell below for the same reason: a hidden sidebar is never drawn
   // on first paint.
   const navSideHidden = ((userPrefs?.ui_state ?? {}) as import('@/types').UserUiState).nav_side_hidden === true
+  // The person's look (ui_state.look), for every shell below: the palette
+  // choices, and the check that this browser shows it. A read that failed
+  // says nothing about it.
+  const lookAccount: LookAccount = {
+    owner: lookOwner(user.id),
+    look: userPrefsError ? undefined : (((userPrefs?.ui_state ?? {}) as import('@/types').UserUiState).look ?? null),
+  }
 
   const pathname = headerStore.get('x-pathname') ?? ''
   // Dashboard pages that stay reachable without an active company (Profil
@@ -313,6 +323,7 @@ export default async function DashboardLayout({
 
     return (
       <AllMessagesProvider>
+      <AccountLookProvider account={lookAccount}>
       <CompanyProvider
         value={{
           company: null,
@@ -365,6 +376,7 @@ export default async function DashboardLayout({
         </AgentSheetProvider>
         </FiscalScopeProvider>
       </CompanyProvider>
+      </AccountLookProvider>
       </AllMessagesProvider>
     )
   }
@@ -467,6 +479,7 @@ export default async function DashboardLayout({
     try {
       return new URL(getBranding().appUrl).hostname
     } catch {
+      // an app URL that does not parse: the cockpit link is resolved without a canonical domain
       return ''
     }
   })()
@@ -522,6 +535,7 @@ export default async function DashboardLayout({
 
     return (
       <AllMessagesProvider>
+      <AccountLookProvider account={lookAccount}>
       <CompanyProvider value={companyContextValue}>
         <SessionTimeoutController />
         <BrowserSessionGuard />
@@ -551,6 +565,7 @@ export default async function DashboardLayout({
         </AgentSheetProvider>
         </FiscalScopeProvider>
       </CompanyProvider>
+      </AccountLookProvider>
       </AllMessagesProvider>
     )
   }
@@ -695,15 +710,16 @@ export default async function DashboardLayout({
     domain: f.domain,
   }))
 
-  // Email on every plan: a company without email_send sends the month's free
-  // emails (lib/usage/free-email.ts), and the send doors say when they are
-  // sent. Counted with the service role, as the send paths count; a failed
-  // read leaves the doors open, since every send path asks again.
+  // Email on every plan: a company that neither has email_send nor pays
+  // sends the month's free emails (lib/usage/free-email.ts), and the send
+  // doors say when they are sent. Read with the service role, as the send
+  // paths read; a failed read leaves the doors open, since every send path
+  // asks again.
   const freeEmails =
     isSandbox || entitlements.capabilities.includes(CAPABILITY.email_send)
       ? null
-      : await countFreeEmails(createServiceClient(), companyId).then(
-          (used) => ({ included: FREE_EMAILS_PER_MONTH, left: Math.max(0, FREE_EMAILS_PER_MONTH - used) }),
+      : await readFreeEmailAllowance(createServiceClient(), companyId).then(
+          (allowance) => (allowance.included === null ? null : { included: allowance.included, left: allowance.left ?? 0 }),
           () => null,
         )
 
@@ -758,6 +774,7 @@ export default async function DashboardLayout({
 
   return (
     <AllMessagesProvider>
+    <AccountLookProvider account={lookAccount}>
     <CompanyProvider value={companyContextValue}>
       <ReferenceDataSeed
         companyId={companyId}
@@ -917,6 +934,7 @@ export default async function DashboardLayout({
       </FiscalScopeProvider>
       </ReferenceDataSeed>
     </CompanyProvider>
+    </AccountLookProvider>
     </AllMessagesProvider>
   )
 }

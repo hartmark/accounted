@@ -1,14 +1,15 @@
 import { notifySessionExpired } from '@/lib/auth/session-timeout-shared'
+import { WAYS_IN_HREF } from '@/lib/navigation/settings-sections'
 
 /**
  * The Gmail connections, as the browser sees them.
  *
- * Three surfaces show a mailbox: its own settings page (connect, list,
- * disconnect), the Kopplingar hub row (its state) and the Gmail door in
- * Underlag (what is searched, and whether a mailbox has stopped working).
- * What counts as connected, as needing reconnection, or as worth offering at
- * all is decided here once, so the three can never disagree about the same
- * mailbox.
+ * Several surfaces show a mailbox: Vägar in (connect, list, disconnect), the
+ * Kopplingar hub row (its state), the Gmail door in Underlag (what is
+ * searched, and whether a mailbox has stopped working) and the Inkorg's
+ * Saknar underlag (the offer to connect one). What counts as connected, as
+ * needing reconnection, or as worth offering at all is decided here once, so
+ * they can never disagree about the same mailbox.
  *
  * The routes answer a safe projection and never a token: see
  * extensions/general/mail/lib/connections.ts.
@@ -16,8 +17,8 @@ import { notifySessionExpired } from '@/lib/auth/session-timeout-shared'
 
 export const MAIL_ROUTE_BASE = '/api/extensions/ext/mail'
 
-/** Kopplingar > Gmail: where a mailbox is connected, reconnected and disconnected. */
-export const MAIL_SETTINGS_HREF = '/settings/mail'
+/** Vägar in: where a mailbox is connected, reconnected and disconnected. */
+export const MAIL_SETTINGS_HREF = WAYS_IN_HREF
 
 /**
  * Where a request to open Gmail goes: Accounted's own inbox, never a
@@ -52,6 +53,28 @@ export interface MailConnection {
   status: MailConnectionStatus
   lastSearchedAt: string | null
   lastErrorCode: string | null
+  /** When the mailbox last refused to answer; null when it never did, or never could. */
+  lastErrorAt: string | null
+  /** The person looking connected it. */
+  ownedByYou: boolean
+  /** Who connected it, when known. */
+  ownerName: string | null
+  /** The scheduled reader's state of this mailbox; null while the company has no reader (its switch is off). */
+  reader: MailReaderState | null
+}
+
+/**
+ * What the scheduled mail reader (extensions/general/mail/lib/mail-reader.ts)
+ * keeps for one mailbox, as the panel reads it.
+ */
+export interface MailReaderState {
+  /** The person who connected the mailbox agreed to new receipts and invoices being read automatically. */
+  consented: boolean
+  lastReadAt: string | null
+  /** What last stopped a read; null after a read that ended well. */
+  lastErrorCode: string | null
+  /** No read before this; null when free to read. */
+  nextReadAt: string | null
 }
 
 export interface MailConnectionsView {
@@ -64,6 +87,8 @@ export interface MailConnectionsView {
    * Listing and disconnecting existing mailboxes never depend on it.
    */
   connectEnabled: boolean
+  /** The company has the scheduled reader (its mail_reader switch is on): each mailbox carries `reader`. */
+  readerAvailable: boolean
 }
 
 function isMailConnection(value: unknown): value is MailConnection {
@@ -77,6 +102,18 @@ function isMailConnection(value: unknown): value is MailConnection {
   )
 }
 
+function readerStateOf(value: unknown): MailReaderState | null {
+  if (!value || typeof value !== 'object') return null
+  const raw = value as Record<string, unknown>
+  const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v : null)
+  return {
+    consented: text(raw.consentedAt) !== null,
+    lastReadAt: text(raw.lastReadAt),
+    lastErrorCode: text(raw.lastErrorCode),
+    nextReadAt: text(raw.nextReadAt),
+  }
+}
+
 /**
  * Read the connections route's body. Null when it is not the shape the
  * contract promises: a surface then says it could not read the mailboxes
@@ -85,7 +122,8 @@ function isMailConnection(value: unknown): value is MailConnection {
 export function parseMailConnections(body: unknown): MailConnectionsView | null {
   const data = (body as { data?: unknown } | null)?.data
   if (!data || typeof data !== 'object') return null
-  const raw = data as { connections?: unknown; configured?: unknown; connectEnabled?: unknown }
+  const raw = data as { connections?: unknown; configured?: unknown; connectEnabled?: unknown; readerAvailable?: unknown }
+  const readerAvailable = raw.readerAvailable === true
   if (!Array.isArray(raw.connections)) return null
   return {
     connections: raw.connections.filter(isMailConnection).map((row) => ({
@@ -96,11 +134,69 @@ export function parseMailConnections(body: unknown): MailConnectionsView | null 
       status: row.status,
       lastSearchedAt: typeof row.lastSearchedAt === 'string' ? row.lastSearchedAt : null,
       lastErrorCode: typeof row.lastErrorCode === 'string' ? row.lastErrorCode : null,
+      lastErrorAt: typeof row.lastErrorAt === 'string' ? row.lastErrorAt : null,
+      ownedByYou: row.ownedByYou === true,
+      ownerName: typeof row.ownerName === 'string' && row.ownerName.trim() ? row.ownerName.trim() : null,
+      reader: readerAvailable ? (readerStateOf((row as unknown as { reader?: unknown }).reader) ?? NO_READING) : null,
     })),
     // Fail closed: an answer that does not say it may connect offers no
     // connect button.
     configured: raw.configured === true,
     connectEnabled: raw.connectEnabled === true,
+    readerAvailable,
+  }
+}
+
+/** A mailbox the reader has no state for: not consented, never read. */
+const NO_READING: MailReaderState = { consented: false, lastReadAt: null, lastErrorCode: null, nextReadAt: null }
+
+/**
+ * What the reader line of a mailbox says, from its state: nothing while the
+ * consent is off; when on, when it last read, or, while it stands still, why
+ * in one calm word. The codes are the reader's own and Connect's mail family
+ * codes (reader_last_error_code); a reconnect is asked for the way the
+ * mailbox row asks for one.
+ */
+export type MailReaderLine =
+  | { kind: 'off' }
+  | { kind: 'read'; at: string }
+  | { kind: 'not_yet' }
+  | { kind: 'reconnect' }
+  | { kind: 'no_mailbox' }
+  | { kind: 'retrying' }
+
+export function mailReaderLine(reader: MailReaderState | null): MailReaderLine {
+  if (!reader?.consented) return { kind: 'off' }
+  if (reader.lastErrorCode === 'CONNECTOR_MAIL_RECONNECT_REQUIRED') return { kind: 'reconnect' }
+  if (reader.lastErrorCode === 'CONNECTOR_MAIL_MAILBOX_NOT_FOUND') return { kind: 'no_mailbox' }
+  if (reader.lastErrorCode) return { kind: 'retrying' }
+  return reader.lastReadAt ? { kind: 'read', at: reader.lastReadAt } : { kind: 'not_yet' }
+}
+
+/**
+ * Whether the company's mailboxes are read automatically once their owner
+ * agrees: the company has the reader (its mail_reader switch), connecting a
+ * new mailbox turns the reading on, and every owner has the switch. The
+ * access text, the line beside Koppla Gmail and the dialog Koppla Gmail
+ * opens before Google's screen (GmailConnectDialog) then say so.
+ */
+export function readsAutomatically(view: MailConnectionsView | null): boolean {
+  return !!view?.readerAvailable
+}
+
+/** Give or take back the consent to read one's own mailbox on a schedule. Never throws. */
+export async function setMailReader(id: string, on: boolean): Promise<{ ok: boolean }> {
+  try {
+    const response = await fetch(`${MAIL_ROUTE_BASE}/connections/reader`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, on }),
+    })
+    if (response.ok) return { ok: true }
+    notifySessionExpired(response)
+    return { ok: false }
+  } catch {
+    return { ok: false }
   }
 }
 
@@ -148,6 +244,26 @@ export interface MailboxSummary {
   available: boolean
 }
 
+/**
+ * Whether to offer connecting Gmail where a purchase lacks its underlag: the
+ * company may start a consent and has no mailbox yet. A company with a
+ * mailbox, a working one or one that stopped, has its own lines for it
+ * (Vägar in, and the Hem line for one that stopped).
+ */
+export function offersGmailConnect(view: MailConnectionsView | null): boolean {
+  return summarizeMailboxes(view).canConnect && (view?.connections.length ?? 0) === 0
+}
+
+/**
+ * The letters on a mailbox owner's avatar: the first letters of the first two
+ * words of their name, else the first letter of the address.
+ */
+export function mailboxOwnerInitials(connection: Pick<MailConnection, 'ownerName' | 'emailAddress'>): string {
+  const words = (connection.ownerName ?? '').trim().split(/\s+/).filter(Boolean)
+  const letters = words.length > 1 ? `${words[0]![0]}${words[1]![0]}` : (words[0]?.[0] ?? connection.emailAddress.trim()[0] ?? '')
+  return letters.toUpperCase() || '?'
+}
+
 export function summarizeMailboxes(view: MailConnectionsView | null): MailboxSummary {
   const connections = view?.connections ?? []
   const canConnect = !!view && view.configured && view.connectEnabled
@@ -159,9 +275,14 @@ export function summarizeMailboxes(view: MailConnectionsView | null): MailboxSum
   }
 }
 
-/** Where the OAuth callback sends the browser back: /settings/mail?mail=<code>. */
+/**
+ * Where the OAuth callback sends the browser back: Vägar in, ?mail=<code>.
+ * `already_connected` comes with ?connection=<id>: Google answered with a
+ * mailbox the company already reads.
+ */
 export const MAIL_CALLBACK_CODES = [
   'connected',
+  'already_connected',
   'denied',
   'invalid',
   'expired',
@@ -187,13 +308,15 @@ export function isGoogleConsentUrl(url: string): boolean {
   try {
     return new URL(url).origin === GOOGLE_CONSENT_ORIGIN
   } catch {
+    // not a URL: not Google's consent screen, so it is refused
     return false
   }
 }
 
-export type MailConnectStart =
-  | { ok: true; url: string }
-  | { ok: false; reason: 'connect_disabled' | 'not_configured' | 'failed' }
+/** Why Google's consent screen could not be opened. */
+export type MailConnectRefusal = 'connect_disabled' | 'not_configured' | 'failed'
+
+export type MailConnectStart = { ok: true; url: string } | { ok: false; reason: MailConnectRefusal }
 
 /** Ask the route for Google's consent URL. Never throws. */
 export async function requestMailConnect(): Promise<MailConnectStart> {

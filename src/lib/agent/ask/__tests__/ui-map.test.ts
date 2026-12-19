@@ -86,9 +86,7 @@ describe('renderUiGrounding: the page line', () => {
     expect(svMenuPath('/settings/skatteverket')).toBe(
       `${nav.settings} → ${settingsNav.group_tools} → ${settingsNav.connections} → ${settingsNav.skatteverket}`,
     )
-    expect(svMenuPath('/settings/mail')).toBe(
-      `${nav.settings} → ${settingsNav.group_tools} → ${settingsNav.connections} → ${settingsNav.mail}`,
-    )
+    expect(svMenuPath('/settings/ways-in')).toBe(`${nav.settings} → ${settingsNav.group_tools} → ${settingsNav.ways_in}`)
   })
 
   it('matches / only exactly', () => {
@@ -116,6 +114,8 @@ describe('renderUiGrounding: the menu', () => {
         for (const item of group.items) {
           // The new Inkorg page shows only in its rollout (its own test below).
           if (item.requiresInkorgV2) continue
+          // The decision inbox shows only where it is switched on (its own test below).
+          if (item.requiresDecisionInbox) continue
           // Fakta follows the Arkiv reading rollout; the wiki's Arbetssätt view yields to the Agenter page.
           if (item.requiresArkivBrain || item.hiddenWithAgents) continue
           expect(out).toContain(`${nav[item.labelKey]} (${item.href})`)
@@ -176,6 +176,17 @@ describe('renderUiGrounding: the menu', () => {
     const after = renderUiGrounding({ ctx: gateContext({ inkorgV2Enabled: true }), labels: SV_LABELS })
     expect(after).toContain(`${nav.v3_incoming} (/inkorg)`)
     expect(after).not.toContain('(/e/general/invoice-inbox)')
+  })
+
+  it('names the decision inbox, and not the rows it gathers, where it is switched on, as the sidebar does', () => {
+    const before = renderUiGrounding({ ctx: gateContext({ bookingScreenEnabled: true }), labels: SV_LABELS })
+    expect(before).not.toContain('(/att-gora)')
+    expect(before).toContain(`${nav.v3_routine} (/pending)`)
+
+    const after = renderUiGrounding({ ctx: gateContext({ bookingScreenEnabled: true, decisionInboxEnabled: true }), labels: SV_LABELS })
+    expect(after).toContain(`${nav.v3_decision_inbox} (/att-gora)`)
+    expect(after).not.toContain('(/pending)')
+    expect(after).not.toContain('(/att-bokfora)')
   })
 
   it('offers INK2 and the årsredovisning to an ekonomisk förening, as the sidebar does', () => {

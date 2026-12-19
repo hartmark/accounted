@@ -71,6 +71,7 @@ import { loadEntryLines, recordInboxDecision, snapshotInboxExtraction } from '@/
 import { bookedTotals } from '@/lib/suggestion-log/inbox-classify'
 import { duplicateCheck, passed, warned, type DecisionCheck, type DuplicateVerdict } from '@/lib/suggestion-log/checks'
 import { reviewReason } from './direct-booking'
+import { formatVoucher } from '@/lib/bookkeeping/voucher-series-resolver'
 import { reverseOrphanedJournalEntry } from '@/lib/bookkeeping/cancel-orphaned-entry'
 import { isCashAccountBusy, retryWhileCashAccountBusy } from '@/lib/bookkeeping/cash-account-busy'
 import { ensureFiscalPeriod } from '@/lib/bookkeeping/next-fiscal-year'
@@ -245,6 +246,13 @@ export interface CategorizeInput {
 export interface CategorizeOptions {
   dryRun?: boolean
   /**
+   * This dry run is staged for a person to approve: an account_override on a
+   * standard BAS account the chart lacks is then previewed, since the
+   * approval adds it (lib/bookkeeping/accounts-on-approval.ts), instead of
+   * refused. Read on a dry run only.
+   */
+  forApproval?: boolean
+  /**
    * A row whose pointer names a posted verifikat. The dashboard and v1 doors
    * update its is_business / category flags and leave the verifikat alone
    * (their documented fast path); the approval doors refuse, because an
@@ -348,6 +356,8 @@ export interface CategorizePreview {
   currency_counter_legs?: CurrencyCounterLeg[]
   /** How the VAT line of a representation meal was held to the rule (representation_participants). */
   representation?: RepresentationVatApplied
+  /** Standard BAS accounts the chart lacks, which the approval adds (forApproval only). */
+  accounts_added_on_approval?: string[]
 }
 
 /**
@@ -486,11 +496,14 @@ export async function resolveCategorizeContext(
   companyId: string,
   input: Pick<CategorizeInput, 'is_business' | 'category' | 'template_id'>,
 ): Promise<{ ok: true; context: CategorizeContext } | CategorizeRefusal> {
-  const { data: settings } = await supabase
+  const { data: settings, error: settingsError } = await supabase
     .from('company_settings')
     .select('entity_type, fiscal_year_start_month, vat_registered')
     .eq('company_id', companyId)
-    .single()
+    .maybeSingle()
+  // A failed read is not an unknown registration: read as registered, a company
+  // outside the VAT register had ingående moms booked that it may not deduct.
+  if (settingsError) return refuse('TRANSIENT_ERROR', undefined, { cause: settingsError })
   const entityType = await resolveCompanyEntityType(supabase, companyId, settings?.entity_type)
   // Icke momsregistrerad verksamhet books no moms line on a bank transaction
   // (lib/bookkeeping/vat-registration.ts); the flag is passed as loaded.
@@ -530,6 +543,8 @@ export interface CategorizeMappingOptions {
    * re-checks it.
    */
   preview?: boolean
+  /** See CategorizeOptions.forApproval. */
+  forApproval?: boolean
   /**
    * The box the caller stated for a reverse-charge booking: named
    * at an agent or API door (reverseChargeBoxParam), or chosen in the app
@@ -896,7 +911,7 @@ export async function buildCategorizeMapping(
         // Explicit VAT intent: a stated treatment or an underlag vat_amount.
         // Without it the override books gross (see applyAccountOverride).
         input.vat_treatment != null || input.vat_amount != null,
-        { allowUnlisted: options.preview === true },
+        { allowUnlisted: options.preview === true, forApproval: options.forApproval === true },
       )
     } catch (err) {
       const code = (err as { code?: unknown }).code
@@ -1128,8 +1143,11 @@ export async function categorizeTransaction(
     .select('*, transaction_voucher_links(journal_entry_id, role)')
     .eq('id', txId)
     .eq('company_id', companyId)
-    .single()
-  if (fetchError || !row) return refuse('TX_CATEGORIZE_TX_NOT_FOUND')
+    .maybeSingle()
+  // A failed read is no answer about the row: a retry (an approval stays
+  // pending), never "not found", which consumed the approval.
+  if (fetchError && fetchError.code !== '22P02') return refuse('TRANSIENT_ERROR', undefined, { cause: fetchError })
+  if (!row) return refuse('TX_CATEGORIZE_TX_NOT_FOUND')
   const { transaction_voucher_links: junctionLinks, ...txRow } = row as Record<string, unknown>
   const transaction = txRow as unknown as Transaction
   const refuseFor = (code: string, details?: Record<string, unknown>, extra: Pick<CategorizeRefusal, 'message' | 'cause'> = {}) =>
@@ -1368,12 +1386,16 @@ export async function categorizeTransaction(
       log: txLog,
       loadChart: options.loadChart,
       statedReverseChargeBox,
+      forApproval: dryRun && options.forApproval === true,
       ...(representationReceipt ? { representationReceipt } : {}),
     })
     if (!mapped.ok) return { ...mapped, transaction }
     const { mappingResult, settlementAccount } = mapped
+    const addedOnApproval: string[] = []
+    const accounts = collectMappingResultAccounts(mappingResult)
     return {
       ...mapped,
+      addedOnApproval,
       context,
       underlag,
       rcCheck,
@@ -1381,7 +1403,11 @@ export async function categorizeTransaction(
       boxUnknown,
       // A feed row (Stripe) on a day the ledger already holds (below). Bank rows are never read for.
       coveredRead: wouldBook ? startedAhead(coveredFeedRows(supabase, companyId, [transaction], () => settlementAccount)) : null,
-      missingAccountsRead: startedAhead(findUnresolvableAccounts(supabase, companyId, collectMappingResultAccounts(mappingResult))),
+      missingAccountsRead: startedAhead(
+        dryRun && options.forApproval
+          ? findUnresolvableAccounts(supabase, companyId, accounts, addedOnApproval)
+          : findUnresolvableAccounts(supabase, companyId, accounts),
+      ),
       reviewRulesRead: wouldBook && matchesReviewRules
         ? startedAhead((async () => {
           let lines: CreateJournalEntryLineInput[] | null = null
@@ -1578,6 +1604,7 @@ export async function categorizeTransaction(
         ...(input.reverse_charge_kind ? { reverse_charge_kind: input.reverse_charge_kind } : {}),
         ...(currencyCounterLegs.length > 0 ? { currency_counter_legs: currencyCounterLegs } : {}),
         ...(kontering.representation ? { representation: kontering.representation } : {}),
+        ...(kontering.addedOnApproval.length > 0 ? { accounts_added_on_approval: kontering.addedOnApproval } : {}),
       },
     }
   }
@@ -1752,9 +1779,25 @@ export async function categorizeTransaction(
   await decisionRecorded
   clock.lap('link')
   if (updateError || !updated || updated.length === 0) {
-    await reverseOrphanedJournalEntry(supabase, companyId, userId, bookedEntry.id, ORPHAN_REVERSAL_NOTE)
+    const storno = await reverseOrphanedJournalEntry(supabase, companyId, userId, bookedEntry.id, ORPHAN_REVERSAL_NOTE)
     if (clearingBooking && input.clearing_ref) {
       await releaseClearingAfterOrphan(supabase, companyId, clearingBooking, input.clearing_ref, txId, bookedEntry.id, txLog)
+    }
+    // Not reversed: the verifikat still books the row's event. Said so, never
+    // answered as a race or a retry, which would book it a second time.
+    if (storno === 'stands') {
+      txLog.error('verifikat posted but not linked to its bank row, and not reversed', updateError ?? new Error('the link matched no row'), {
+        journalEntryId: bookedEntry.id,
+      })
+      const voucher = formatVoucher(bookedEntry)
+      return refuseFor('VOUCHER_POSTED_NOT_LINKED', { journal_entry_id: bookedEntry.id, voucher, transaction_id: txId }, {
+        // Named: a batch tells each row's failure by this text alone.
+        message: {
+          sv: `Verifikation ${voucher} är bokförd, men den kunde inte kopplas till banktransaktionen och den är inte återförd. Koppla den till banktransaktionen, eller återför den. Bokför inte transaktionen en gång till.`,
+          en: `Voucher ${voucher} is posted, but it could not be linked to the bank transaction and it has not been reversed. Link it to the bank transaction, or reverse it. Do not book the transaction again.`,
+        },
+        cause: updateError ?? undefined,
+      })
     }
     if (updateError) {
       // Still busy after the retries: the retryable 409 the person can act
@@ -2076,6 +2119,8 @@ export interface CategorizeCoreResult {
    */
   errorCode?: string
   status?: number
+  /** A read failed before any write: the approval goes back to pending (commit.ts). */
+  returnToPending?: boolean
   /** On a booking: the guards it ran (never persisted in result_data; the bulk-inbox driver records them). */
   checks?: DecisionCheck[]
 }
@@ -2295,6 +2340,9 @@ export function coreResultFromRefusal(refusal: CategorizeRefusal): CategorizeCor
     error: refusal.message?.sv ?? entry?.message_sv ?? refusal.code,
     errorCode: refusal.code,
     status,
+    // The verifikat that stands: the approval ends as failed_partial naming it.
+    ...(refusal.code === 'VOUCHER_POSTED_NOT_LINKED' && refusal.details ? { data: refusal.details } : {}),
+    ...(refusal.code === 'TRANSIENT_ERROR' ? { returnToPending: true } : {}),
   }
 }
 
@@ -2317,7 +2365,14 @@ export interface BulkBookInboxInput {
 export interface BulkBookInboxResult {
   booked: Array<{ item_id: string; transaction_id: string; journal_entry_id: string | null }>
   /** `warning` rides with reason filed_vat_period: what the person is asked to confirm. */
-  skipped: Array<{ item_id: string; reason: string; detail?: string; warning?: VoucherWarning }>
+  skipped: Array<{
+    item_id: string
+    reason: string
+    detail?: string
+    warning?: VoucherWarning
+    /** A verifikat this item posted that stands, tied to neither its bank row nor its underlag. */
+    standing_journal_entry_id?: string
+  }>
 }
 
 /**
@@ -2398,7 +2453,11 @@ export async function bulkBookMatchedInboxItems(
       .eq('company_id', companyId)
       .maybeSingle()
 
-    if (itemError || !item) {
+    if (itemError) {
+      skipped.push({ item_id: itemId, reason: 'error', detail: 'Underlaget kunde inte läsas. Försök igen.' })
+      continue
+    }
+    if (!item) {
       skipped.push({ item_id: itemId, reason: 'not_found' })
       continue
     }
@@ -2465,7 +2524,12 @@ export async function bulkBookMatchedInboxItems(
         skipped.push({ item_id: itemId, reason: 'error', detail: 'Bankradens underlag kunde inte läsas, så momsrutan kan inte avgöras. Försök igen.' })
         continue
       }
-      const box = reverseChargeBoxFor(await inboxItemSellerRegion(supabase, companyId, item), category, [inboxItemReading(item), ...rowSellers])
+      const region = await inboxItemSellerRegion(supabase, companyId, item)
+      if (region === 'unread') {
+        skipped.push({ item_id: itemId, reason: 'error', detail: 'Leverantören kunde inte läsas, så momsrutan kan inte avgöras. Försök igen.' })
+        continue
+      }
+      const box = reverseChargeBoxFor(region, category, [inboxItemReading(item), ...rowSellers])
       if (!box.ok) {
         skipped.push({ item_id: itemId, reason: 'reverse_charge_box_unknown', detail: box.messageSv })
         continue
@@ -2561,11 +2625,19 @@ export async function bulkBookMatchedInboxItems(
           : result.errorCode === 'TX_MISSING_SEK_VALUE' ? 'missing_sek_value'
           // A booking review rule matches (accounted#130): a person books it from its review.
           : result.errorCode === 'TX_CATEGORIZE_REVIEW_REQUIRED' || result.errorCode === 'BOOKING_REVIEW_REQUIRED' ? 'booking_review_required'
+          // Booked by this call but not tied to its row: the detail says what stands.
+          : result.errorCode === 'VOUCHER_POSTED_NOT_LINKED' ? 'error'
           : result.status === 404 ? 'transaction_not_found'
           : result.status === 409 ? 'already_booked_or_duplicate'
           : result.status === 400 ? 'no_account_mapping'
           : 'error'
-      skipped.push({ item_id: itemId, reason, detail: result.error })
+      const standing = result.errorCode === 'VOUCHER_POSTED_NOT_LINKED' ? result.data?.journal_entry_id : undefined
+      skipped.push({
+        item_id: itemId,
+        reason,
+        detail: result.error,
+        ...(typeof standing === 'string' ? { standing_journal_entry_id: standing } : {}),
+      })
       continue
     }
 
@@ -2680,6 +2752,8 @@ async function representationReceiptFromUnderlag(
     const region = one.supplierId !== undefined
       ? await inboxItemSellerRegion(supabase, companyId, { extracted_data: one.reading, matched_supplier_id: one.supplierId })
       : purchaseSellerRegion(one.reading.supplier ?? null)
+    // An unread supplier card could make the bill one from abroad.
+    if (region === 'unread') return { ok: false, readError: new Error('supplier card unreadable for the representation receipt') }
     const origin = readingOrigin(one.reading, region)
     if (origin === 'foreign') return representationNotApplicable('foreign_vat')
     if (origin === 'unread') continue
@@ -2828,7 +2902,9 @@ async function inboxItemSellerById(
   if (error) return 'unread'
   if (!data) return null
   const item = data as { extracted_data?: unknown; matched_supplier_id?: string | null }
-  return { seller: inboxItemReading(item), region: await inboxItemSellerRegion(supabase, companyId, item) }
+  const region = await inboxItemSellerRegion(supabase, companyId, item)
+  if (region === 'unread') return 'unread'
+  return { seller: inboxItemReading(item), region }
 }
 
 /** What an inbox item's reading says about its seller. */
@@ -2839,21 +2915,24 @@ function inboxItemReading(item: { extracted_data?: unknown }): SellerIdentity | 
 /**
  * Where an inbox item's seller is: its reading, then a matched supplier
  * card's type (read only when the reading says nothing). The one reading
- * both the bulk booking and the single agent/API door use.
+ * both the bulk booking and the single agent/API door use. 'unread' when the
+ * supplier card could not be read: a card unread is not one that says
+ * nothing, and the region decides the reverse-charge box.
  */
 async function inboxItemSellerRegion(
   supabase: SupabaseClient,
   companyId: string,
   item: { extracted_data?: unknown; matched_supplier_id?: string | null },
-): Promise<SellerRegion | null> {
+): Promise<SellerRegion | null | 'unread'> {
   const reading = inboxItemReading(item)
   const fromReading = purchaseSellerRegion(reading)
   if (fromReading || !item.matched_supplier_id) return fromReading
-  const { data: supplier } = await supabase
+  const { data: supplier, error } = await supabase
     .from('suppliers')
     .select('supplier_type')
     .eq('id', item.matched_supplier_id)
     .eq('company_id', companyId)
     .maybeSingle()
+  if (error) return 'unread'
   return purchaseSellerRegion(reading, (supplier as { supplier_type?: string | null } | null)?.supplier_type)
 }

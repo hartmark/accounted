@@ -46,7 +46,7 @@ export default function NoticeLines({ notices, actionOverrides = {} }: NoticeLin
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ notice_id: notice.id }),
-    }).catch(() => {})
+    }).catch(() => {}) // the notice returns on the next load, as the comment above says
   }
 
   return (
@@ -56,6 +56,7 @@ export default function NoticeLines({ notices, actionOverrides = {} }: NoticeLin
         return (
           <AttnLine
             key={notice.id}
+            tone={notice.severity === 'info' ? 'info' : 'warning'}
             action={
               override
                 ? { label: t(notice.actionKey), onClick: override }

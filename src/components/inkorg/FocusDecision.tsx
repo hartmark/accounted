@@ -12,6 +12,9 @@ import { useToast } from '@/components/ui/use-toast'
 import { DestructiveConfirmDialog, useDestructiveConfirm } from '@/components/ui/destructive-confirm-dialog'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { QUIET_LINK_CLASS } from '@/components/ui/dry-table'
+import { PaymentStateChips } from '@/components/supplier-invoices/PaymentStateLabel'
+import { useSupplierInvoicePaymentFacts } from '@/components/supplier-invoices/use-payment-facts'
+import { supplierInvoicePaymentState } from '@/lib/supplier-invoices/payment-state'
 import NewSupplierInvoiceDialog from '@/components/supplier-invoices/NewSupplierInvoiceDialog'
 import TransactionMatchPicker from '@/components/inbox/TransactionMatchPicker'
 import RegisterExpenseDialog, { type ExpensePayer } from '@/components/extensions/general/RegisterExpenseDialog'
@@ -25,6 +28,7 @@ import { todayIsoStockholm } from '@/lib/dates/iso'
 import { luhnValidate } from '@/lib/bankgiro/luhn'
 import { SKATTEKONTO_BANKGIRO } from '@/lib/skatteverket/skattekonto-ocr'
 import { useCompanySettings } from '@/lib/reference-data/hooks'
+import { useCompanyOptional } from '@/contexts/CompanyContext'
 import { newEditorHref } from '@/lib/invoices/editor/new-editor-params'
 import { cn, formatCurrency } from '@/lib/utils'
 import { shortDate } from '@/lib/inkorg/dates'
@@ -32,6 +36,7 @@ import { removalPutsBack, type DecisionAction, type DecisionEvidence, type Focus
 import type { BankMatchNoMatchReason } from '@/lib/documents/inbox-bank-match'
 import { itemHeadline, type InkorgItem } from '@/lib/inkorg/items'
 import { ownerPaidLines, templateCostAccount, type CounterpartyTemplateMatch } from '@/lib/inkorg/owner-paid'
+import type { OwnSale } from '@/lib/inkorg/own-sale'
 import type { InkorgPaymentAccount } from '@/lib/inkorg/payment-accounts'
 import type { PackageId } from '@/lib/modules/packages'
 import type { InvoiceExtractionResult } from '@/types'
@@ -41,6 +46,7 @@ import { PayFromDocumentDialog } from './PayFromDocumentDialog'
 import { followCompanion } from './follow-companion'
 import { registersWithoutBooking } from './one-click-words'
 import { planEditorLines, planVatCode } from './plan-vat-code'
+import { creditSetoffHref } from '@/lib/invoices/supplier-credit-setoff/href'
 import { AccrualPeriodLine } from './AccrualPeriodLine'
 import type { BookingPlan, OneClickAnswers, OneClickBooking } from './use-booking-plan'
 
@@ -192,12 +198,16 @@ export function FocusDecision({
   const locale = useLocale()
   const router = useRouter()
   const paidLooking = decision.question === 'already_paid'
+  // Registered as a supplier invoice: whether that invoice is paid, as its own page says it.
+  const registeredInvoiceId = decision.question === 'supplier_invoice_done' ? item.created_supplier_invoice_id : null
+  const registeredFacts = useSupplierInvoicePaymentFacts(registeredInvoiceId ? [{ id: registeredInvoiceId }] : [])[registeredInvoiceId ?? '']
   const { dialogProps, confirm } = useDestructiveConfirm()
   // invoice: register it; settle: register it and settle it against the bank row; pay: register it to pay in the bank;
   // pay_doc: pay from the document, nothing registered; owner: book it as paid with the owner's own money;
   // account: book it as paid from a company card or another account with no bank feed (paidFrom);
-  // plan_editor: the one verifikat one click would book, opened in the editor with the plan's lines.
-  const [open, setOpen] = useState<null | 'invoice' | 'credit' | 'settle' | 'pay' | 'pay_doc' | 'match' | 'book' | 'owner' | 'account' | 'editor' | 'plan_editor'>(null)
+  // plan_editor: the one verifikat one click would book, opened in the editor with the plan's lines;
+  // sale: the company's own invoice booked against kundfordringar (faktureringsmetoden).
+  const [open, setOpen] = useState<null | 'invoice' | 'credit' | 'settle' | 'pay' | 'pay_doc' | 'match' | 'book' | 'owner' | 'account' | 'editor' | 'plan_editor' | 'sale'>(null)
   const [paidFrom, setPaidFrom] = useState<InkorgPaymentAccount | null>(null)
   const plan = bookingPlan?.plan ?? null
   const planLines = planEditorLines(plan)
@@ -207,6 +217,8 @@ export function FocusDecision({
   // opens with the periodisering, never the one verifikat (lib/operations/inkorg-one-click.ts).
   const accrualAsked = plan?.ask === 'editor' && plan.reason === 'accrual_period'
   const { settings: companySettings } = useCompanySettings()
+  // The legal form picks the sales accounts (getRevenueAccount); unknown, the sale opens with blank rows.
+  const entityType = useCompanyOptional()?.company?.entity_type ?? null
   const ownerCostAccount = useSupplierCostAccount(
     item.extracted_data?.supplier?.name?.trim() || null,
     (!!ownerAccount && decision.actions.includes('owner_paid')) || decision.actions.includes('paid_from_account'),
@@ -214,6 +226,23 @@ export function FocusDecision({
   const [expensePayer, setExpensePayer] = useState<ExpensePayer | null>(null)
   const [busy, setBusy] = useState<DecisionAction | null>(null)
   const data = item.extracted_data
+  // What "Bokför mot kundfordringar" opens with: the sale on the invoice date (lib/inkorg/own-sale.ts).
+  const [ownSale, setOwnSale] = useState<OwnSale | null>(null)
+
+  /**
+   * "Bokför mot kundfordringar": the sale's lines are worked out on the click, and
+   * their code (the invoice registration's line builder) loads only then, so the
+   * Inkorg's first load stays inside its JavaScript budget.
+   */
+  async function openSale() {
+    try {
+      const { ownSaleBooking } = await import('@/lib/inkorg/own-sale')
+      setOwnSale(ownSaleBooking(data ?? null, { vatRegistered: companySettings?.vat_registered, entityType }))
+      setOpen('sale')
+    } catch {
+      toast({ title: t('action_book_sale_failed'), variant: 'destructive' })
+    }
+  }
 
   /** "Tankkort (1939)": the account's name and ledger; a nameless one by its kind. */
   function paymentAccountLabel(account: InkorgPaymentAccount): string {
@@ -373,17 +402,17 @@ export function FocusDecision({
   }
 
   /**
-   * A självfaktura read with its customer as the seller: the person says the
-   * seller is the company itself (PATCH /items/:id/fields, sellerIsOwnCompany),
-   * which empties the seller on the reading, so it asks first. The item stays
-   * and asks again as the company's own invoice.
+   * The company's own invoice read with its customer or a payee as the seller:
+   * the person says the seller is the company itself (PATCH /items/:id/fields,
+   * sellerIsOwnCompany), which empties the seller on the reading, so it asks
+   * first. The item stays and asks again as the company's own invoice.
    */
-  async function markSelfBilled() {
+  async function markOwnInvoice() {
     await confirm(
       {
-        title: t('mark_self_billed_confirm_title'),
-        description: t('mark_self_billed_confirm_body'),
-        confirmLabel: t('mark_self_billed_confirm_label'),
+        title: t('mark_own_invoice_confirm_title'),
+        description: t('mark_own_invoice_confirm_body'),
+        confirmLabel: t('mark_own_invoice_confirm_label'),
         variant: 'warning',
       },
       async () => {
@@ -393,10 +422,10 @@ export function FocusDecision({
           body: JSON.stringify({ sellerIsOwnCompany: true }),
         })
         if (!res.ok) {
-          await failed(t('mark_self_billed_failed'), res)
-          throw new Error('mark self-billed failed')
+          await failed(t('mark_own_invoice_failed'), res)
+          throw new Error('mark own invoice failed')
         }
-        toast({ title: t('marked_self_billed') })
+        toast({ title: t('marked_own_invoice') })
         await onDone({ leaves: false })
       },
     )
@@ -645,6 +674,13 @@ export function FocusDecision({
             <Link href={`/bookkeeping/${item.matched_transaction_journal_entry_id}`}>{t('action_open_entry')}</Link>
           </Button>
         ) : null
+      case 'book_sale':
+        // The sale against kundfordringar on the invoice date, in the verifikat form, the document beside it.
+        return (
+          <Button key={action} variant={variant} className={width} onClick={() => void openSale()}>
+            {t('action_book_sale')}
+          </Button>
+        )
       case 'register_self_billed':
         // The self-billing form, filled in from this document's reading (PH 325).
         return (
@@ -736,6 +772,13 @@ export function FocusDecision({
         <h3 id={`q-${item.id}`} className="text-2xl leading-8 tracking-[-0.02em]">
           {question}
         </h3>
+        {registeredFacts && (
+          <PaymentStateChips
+            invoice={registeredFacts}
+            state={supplierInvoicePaymentState(registeredFacts, { proof: registeredFacts.proof })}
+            size="sm"
+          />
+        )}
         {evidence?.kind === 'bank_match' ? (
           <BankMatchEvidence evidence={evidence} item={item} />
         ) : evidence?.kind === 'tax_account' ? (
@@ -815,9 +858,9 @@ export function FocusDecision({
               {t('action_not_underlag')}
             </button>
           )}
-          {decision.quietActions.includes('mark_self_billed') && (
-            <button type="button" onClick={() => void markSelfBilled()} className={cn(QUIET_LINK_CLASS, 'text-xs')}>
-              {t('action_mark_self_billed')}
+          {decision.quietActions.includes('mark_own_invoice') && (
+            <button type="button" onClick={() => void markOwnInvoice()} className={cn(QUIET_LINK_CLASS, 'text-xs')}>
+              {t('action_mark_own_invoice')}
             </button>
           )}
           </ReadOnlyLock>
@@ -839,8 +882,8 @@ export function FocusDecision({
         onCreated={async (invoiceId) => {
           const mode = open
           setOpen(null)
-          // On to the credit's own page, where it is set off against the supplier's invoices.
-          if (mode === 'credit' && invoiceId) router.push(`/supplier-invoices/${invoiceId}`)
+          // On to the credit's own page, with Kvitta mot fakturor open on the invoice it credits.
+          if (mode === 'credit' && invoiceId) router.push(creditSetoffHref(invoiceId))
           await onDone(mode === 'pay' ? { leaves: true, payInBank: { inboxItemId: item.id, supplierInvoiceId: invoiceId ?? null } } : { leaves: true })
         }}
       />
@@ -957,6 +1000,27 @@ export function FocusDecision({
           }}
         />
       )}
+      {ownSale?.invoiceDate && (
+        <EditKonteringDialog
+          open={open === 'sale'}
+          onOpenChange={(next) => setOpen(next ? 'sale' : null)}
+          itemId={item.id}
+          documentId={item.document_id}
+          documentMime={documentMeta?.mime ?? null}
+          documentUrl={null}
+          fileName={null}
+          // The sale, not its payment: no bank row. The payment is booked against 1510 when it arrives.
+          transactionId={null}
+          // Never today in its place: the answer is offered only with an invoice date read (focusDecision).
+          entryDate={ownSale.invoiceDate}
+          description={ownSale.description}
+          lines={ownSale.lines}
+          onBooked={() => {
+            setOpen(null)
+            void onDone({ leaves: true })
+          }}
+        />
+      )}
       {decision.actions.includes('pay_in_bank_unregistered') && (
         <PayFromDocumentDialog
           open={open === 'pay_doc'}
@@ -1034,7 +1098,7 @@ function Evidence({ evidence, suggestion }: { evidence: DecisionEvidence | null;
       case 'credit_note':
         return t('ev_credit_note')
       case 'own_invoice':
-        return t('ev_own_invoice')
+        return evidence.bookSale ? t('ev_own_invoice_book_sale') : t('ev_own_invoice')
       case 'reading':
         return t('ev_reading')
       case 'unreadable':

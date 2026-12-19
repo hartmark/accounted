@@ -1059,6 +1059,25 @@ describe('POST /api/transactions/[id]/book', () => {
     }
   })
 
+  it.each([
+    ['matched no row', { data: [], error: null }],
+    ['errored', { data: null, error: { code: '42501', message: 'permission denied', details: null, hint: null } }],
+  ])('names the verifikat that stands when the link %s and the storno failed too', async (_case, link) => {
+    enqueue({ data: makeTransaction({ id: 'tx-1', journal_entry_id: null }), error: null })
+    mockCreateJournalEntry.mockResolvedValue(makeJournalEntry({ id: 'je-new' }))
+    mockReverseOrphanedJournalEntry.mockResolvedValueOnce('stands')
+    enqueue(link)
+
+    const response = await POST(
+      createMockRequest('/api/transactions/tx-1/book', { method: 'POST', body: validBody }),
+      createMockRouteParams({ id: 'tx-1' }),
+    )
+    const { status, body } = await parseJsonResponse<{ error: { code: string; details?: unknown } }>(response)
+
+    expect(status).toBe(409)
+    expect(body.error).toMatchObject({ code: 'VOUCHER_POSTED_NOT_LINKED', details: { journal_entry_id: 'je-new' } })
+  })
+
   it('stornos the posted orphan when another booking wins the transaction-link race', async () => {
     const tx = makeTransaction({ id: 'tx-1', journal_entry_id: null })
     const je = makeJournalEntry({ id: 'je-new' })
@@ -1492,6 +1511,18 @@ describe('POST /api/transactions/[id]/book with a payout (clearing_ref)', () => 
 
     expect(status).toBe(409)
     expect(body.error.code).toBe('CLEARING_RECORD_TAKEN')
+    expect(mockCreateJournalEntry).not.toHaveBeenCalled()
+  })
+
+  it('books nothing when the VAT registration cannot be read, instead of taking it as registered', async () => {
+    enqueue({ data: payoutRow(), error: null })
+    enqueue({ data: null, error: { code: '57014', message: 'canceling statement due to statement timeout' } })
+
+    const { status } = await parseJsonResponse(await book())
+
+    expect(status).toBeGreaterThanOrEqual(500)
+    expect(clearing.booking.lines).not.toHaveBeenCalled()
+    expect(clearing.booking.claim).not.toHaveBeenCalled()
     expect(mockCreateJournalEntry).not.toHaveBeenCalled()
   })
 

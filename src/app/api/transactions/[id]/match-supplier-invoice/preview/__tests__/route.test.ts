@@ -82,7 +82,7 @@ describe('GET /api/transactions/[id]/match-supplier-invoice/preview: settlement 
     // Stale sticky setting from an earlier private-funds payment: must be
     // ignored now that the route resolves the account from the transaction.
     enqueue({ data: { accounting_method: 'accrual', last_supplier_payment_account: '2893' }, error: null })
-    enqueue({ data: { ledger_account: '1930' }, error: null }) // cash_accounts lookup
+    enqueue({ data: { ledger_account: '1930', currency: 'SEK' }, error: null }) // cash_accounts lookup
 
     const res = await GET(makeReq(), createMockRouteParams({ id: TX_UUID }))
     const { body } = await parseJsonResponse<{
@@ -287,7 +287,7 @@ describe('GET /api/transactions/[id]/match-supplier-invoice/preview: settlement 
       error: null,
     })
     enqueue({ data: { accounting_method: 'accrual' }, error: null })
-    enqueue({ data: { ledger_account: '1940' }, error: null }) // cash_accounts lookup
+    enqueue({ data: { ledger_account: '1940', currency: 'SEK' }, error: null }) // cash_accounts lookup
 
     const res = await GET(makeReq(), createMockRouteParams({ id: TX_UUID }))
     const { body } = await parseJsonResponse<{
@@ -563,7 +563,7 @@ describe('GET /api/transactions/[id]/match-supplier-invoice/preview: refuses wha
       data: {
         id: SI_UUID, currency: 'EUR', exchange_rate: 11, total: 100, remaining_amount: 100,
         paid_amount: 0, registration_journal_entry_id: null, supplier: { supplier_type: 'swedish_business' },
-        items: [],
+        items: [{ description: 'x', line_total: 100, vat_rate: 0, vat_amount: 0, account_number: '6110' }],
       },
       error: null,
     })
@@ -573,6 +573,30 @@ describe('GET /api/transactions/[id]/match-supplier-invoice/preview: refuses wha
     const { status, body } = await parseJsonResponse<{ error: { code: string } }>(res)
     expect(status).toBe(400)
     expect(body.error.code).toBe('MATCH_SI_CASH_FX_UNSUPPORTED')
+  })
+
+  // The dialog showed this verifikat with no amounts and the POST then failed
+  // at posting: the preview refuses with the POST's code, so the dialog says
+  // why before anything is confirmed.
+  it('refuses a kontantmetoden invoice without rows with the POST code', async () => {
+    enqueue({
+      data: { id: TX_UUID, date: '2026-05-12', amount: -1250, currency: 'SEK', amount_sek: null, cash_account_id: null },
+      error: null,
+    })
+    enqueue({
+      data: {
+        id: SI_UUID, currency: 'SEK', exchange_rate: null, total: 1250, remaining_amount: 1250,
+        paid_amount: 0, registration_journal_entry_id: null, supplier: { supplier_type: 'swedish_business' },
+        items: [],
+      },
+      error: null,
+    })
+    enqueue({ data: { accounting_method: 'cash' }, error: null })
+
+    const res = await GET(makeReq(), createMockRouteParams({ id: TX_UUID }))
+    const { status, body } = await parseJsonResponse<{ error: { code: string } }>(res)
+    expect(status).toBe(409)
+    expect(body.error.code).toBe('SI_CASH_NO_ROWS')
   })
 })
 

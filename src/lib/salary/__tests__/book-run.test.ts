@@ -644,6 +644,17 @@ describe('bookPaidSalaryRun', () => {
     })
   })
 
+  it('stops before anything moves when the bank account cannot be read: the check would be skipped', async () => {
+    vi.mocked(resolvePrimaryBankAccount).mockRejectedValueOnce(new Error('statement timeout'))
+    const { supabase, enqueueMany, findCall } = createQueuedMockSupabase()
+    enqueueMany([{ data: makeRun({ status: 'paid' }) }, { data: [makeSre()] }])
+
+    await expect(bookPaidSalaryRun(supabase as never, ARGS)).rejects.toThrow('statement timeout')
+    expect(supabase.rpc).not.toHaveBeenCalled()
+    expect(findCall('salary_runs', 'update')).toBeUndefined()
+    expect(createSalaryRunEntries).not.toHaveBeenCalled()
+  })
+
   it('books as before when the check cannot read the ledger', async () => {
     vi.mocked(findNetPayBookedFromBank).mockRejectedValue(new Error('read failed'))
     const { supabase, enqueueMany } = createQueuedMockSupabase()
@@ -767,7 +778,7 @@ describe('the first run of the year after the latest recorded one', () => {
     const result = await bookPaidSalaryRun(supabase as never, { ...ARGS, confirmPaymentDateAhead: true })
 
     expect(result.ok).toBe(true)
-    expect(openNextFiscalYear).toHaveBeenCalledWith(expect.anything(), 'company-1', '2027-01-25')
+    expect(openNextFiscalYear).toHaveBeenCalledWith(expect.anything(), 'company-1', '2027-01-25', 'books')
     expect(createSalaryRunEntries).toHaveBeenCalledTimes(1)
   })
 

@@ -168,14 +168,25 @@ export const NAV_V3_AREAS: NavV3Area[] = [
         items: [
           // Hem lists what needs the person (it took over Behöver dig), and counts it.
           { href: '/', module: 'platform', labelKey: 'home', icon: HomeIcon, match: ['/onboarding/books', '/arkiv/granska'] },
+          // Inkorg, where it is switched on: one decision inbox of what the three rows below gather.
+          { href: '/att-gora', module: 'platform', labelKey: 'v3_decision_inbox', icon: InboxIcon, requiresDecisionInbox: true },
           // One list of what waits to be booked, beside the queues it gathers, while the booking screen rolls out.
-          { href: '/att-bokfora', module: 'platform', labelKey: 'v3_to_book', icon: InboxStackIcon, requiresBookingScreen: true },
-          { href: '/pending', module: 'platform', labelKey: 'v3_routine', icon: ArrowPathIcon },
-          { href: '/questions', module: 'platform', labelKey: 'v3_questions', icon: QuestionMarkCircleIcon, requiresCompanyQuestions: true },
+          { href: '/att-bokfora', module: 'platform', labelKey: 'v3_to_book', icon: InboxStackIcon, requiresBookingScreen: true, hiddenWithDecisionInbox: true },
+          { href: '/pending', module: 'platform', labelKey: 'v3_routine', icon: ArrowPathIcon, hiddenWithDecisionInbox: true },
+          {
+            href: '/questions',
+            module: 'platform',
+            labelKey: 'v3_questions',
+            icon: QuestionMarkCircleIcon,
+            requiresCompanyQuestions: true,
+            hiddenWithDecisionInbox: true,
+          },
           { href: '/?vy=gjort', module: 'platform', labelKey: 'v3_done', icon: CheckIcon },
         ],
       },
     ],
+    // Where underlag comes in from: the mailboxes, the intake address and the other doors.
+    settings: [{ href: '/settings/ways-in', labelKey: 'ways_in' }],
   },
   {
     id: 'money',
@@ -244,7 +255,7 @@ export const NAV_V3_AREAS: NavV3Area[] = [
           // booked; the area lands here, its first row.
           { href: '/purchases', module: 'ledger', labelKey: 'all_purchases', icon: ShoppingBagIcon },
           { href: '/supplier-invoices', module: 'supplier-invoices', labelKey: 'supplier_invoices', icon: WalletIcon },
-          { href: '/payments', module: 'payments', labelKey: 'v2_payments', icon: CreditCardIcon },
+          { href: '/payments', module: 'payments', labelKey: 'v2_payments', icon: CreditCardIcon, match: ['/northmill-transfers', '/northmill-payment-test'] },
           { href: '/suppliers', module: 'supplier-invoices', labelKey: 'suppliers', icon: TruckIcon },
           // Kortköp: card and spend platform expenses (Pleo and the like via
           // Accounted Connect), shown once a platform is connected.
@@ -276,10 +287,8 @@ export const NAV_V3_AREAS: NavV3Area[] = [
         ],
       },
     ],
-    settings: [
-      { href: '/settings/mail', labelKey: 'mail' },
-      { href: '/settings/whatsapp', labelKey: 'whatsapp' },
-    ],
+    // Vägar in holds every door, Gmail and WhatsApp included.
+    settings: [{ href: '/settings/ways-in', labelKey: 'ways_in' }],
   },
   {
     id: 'ledger',

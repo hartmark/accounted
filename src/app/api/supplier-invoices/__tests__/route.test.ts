@@ -28,6 +28,7 @@ vi.mock('@/lib/init', () => ({
 const readAttestHoldMock = vi.hoisted(() => vi.fn())
 vi.mock('@/lib/supplier-invoices/attest-hold', () => ({
   readAttestHold: (...args: unknown[]) => readAttestHoldMock(...args),
+  readAttestHoldOrUnread: (...args: unknown[]) => readAttestHoldMock(...args),
 }))
 
 // Who attested each open row or whom it waits for (lib/supplier-invoices/list-attest-read.ts, tested there).
@@ -167,12 +168,16 @@ describe('GET /api/supplier-invoices', () => {
     const inFile = makeSupplierInvoice({ id: 'si-file', status: 'approved' })
     const rejected = makeSupplierInvoice({ id: 'si-rejected', status: 'approved' })
     const paid = makeSupplierInvoice({ id: 'si-paid', status: 'paid' })
-    setTable('supplier_invoices', { data: [inBank, inFile, rejected, paid] })
+    const atProvider = makeSupplierInvoice({ id: 'si-provider', status: 'approved' })
+    setTable('supplier_invoices', { data: [inBank, inFile, rejected, paid, atProvider] })
     setTable('supplier_payment_batch_items', {
       data: [
         { supplier_invoice_id: 'si-file', batch: { id: 'batch-1', status: 'created', created_at: '2026-10-01T08:00:00Z' } },
         { supplier_invoice_id: 'si-rejected', batch: { id: 'batch-0', status: 'cancelled', created_at: '2026-09-01T08:00:00Z' } },
       ],
+    })
+    setTable('supplier_invoice_provider_handoffs', {
+      data: [{ id: 'handoff-1', supplier_invoice_id: 'si-provider', connection_id: 'conn-1', provider_name: 'Examplepay', status: 'sent', refusal: null, created_at: '2026-12-16T08:00:00Z' }],
     })
     setTable('payment_orders', {
       data: [
@@ -190,10 +195,15 @@ describe('GET /api/supplier-invoices', () => {
       payment_order: { id: 'order-1', status: 'accepted', created_at: '2026-10-15T13:54:35Z', provider_status: null, provider_error_code: null },
     })
     expect(byId.get('si-file')).toEqual({ batch: { id: 'batch-1', created_at: '2026-10-01T08:00:00Z' }, payment_order: null })
+    expect(byId.get('si-provider')).toEqual({
+      batch: null,
+      payment_order: null,
+      provider_handoff: { id: 'handoff-1', provider_name: 'Examplepay', status: 'sent', refusal: null, created_at: '2026-12-16T08:00:00Z' },
+    })
     expect(byId.get('si-rejected')).toBeNull()
     expect(byId.get('si-paid')).toBeNull()
     // Only the unsettled invoices are asked about, inside the company.
-    expect(findCall('payment_orders', 'in')).toEqual(['supplier_invoice_id', ['si-bank', 'si-file', 'si-rejected']])
+    expect(findCall('payment_orders', 'in')).toEqual(['supplier_invoice_id', ['si-bank', 'si-file', 'si-rejected', 'si-provider']])
     expect(findCalls('payment_orders', 'eq')).toContainEqual(['company_id', 'company-1'])
   })
 
@@ -353,6 +363,21 @@ describe('GET /api/supplier-invoices', () => {
     expect(readAttestHoldMock).toHaveBeenCalledWith(expect.anything(), 'company-1')
   })
 
+  it('says null, not "not held", on an unsettled invoice when the attest policy could not be read', async () => {
+    readAttestHoldMock.mockResolvedValue(() => null)
+    setTable('supplier_invoices', {
+      data: [
+        makeSupplierInvoice({ id: 'si-open', status: 'registered', approved_at: null }),
+        makeSupplierInvoice({ id: 'si-paid', status: 'paid', remaining_amount: 0 }),
+      ],
+    })
+
+    const response = await GET(createMockRequest('/api/supplier-invoices', { searchParams: { status: 'all' } }))
+    const { body } = await parseJsonResponse<{ data: Array<{ id: string; waits_for_attest: boolean | null }> }>(response)
+
+    expect(Object.fromEntries(body.data.map((row) => [row.id, row.waits_for_attest]))).toEqual({ 'si-open': null, 'si-paid': false })
+  })
+
   it('says on each unsettled invoice whether the attest policy holds it', async () => {
     readAttestHoldMock.mockResolvedValue((invoice: { id: string }) => invoice.id === 'si-held')
     setTable('supplier_invoices', {
@@ -467,7 +492,7 @@ describe('POST /api/supplier-invoices', () => {
   })
 
   it('returns 404 when supplier not found', async () => {
-    setTable('suppliers', { data: null, error: { message: 'Not found' } })
+    setTable('suppliers', { data: null, error: null })
 
     const request = createMockRequest('/api/supplier-invoices', {
       method: 'POST',
@@ -1272,6 +1297,30 @@ describe('POST /api/supplier-invoices', () => {
     )
   })
 
+  it('records no payee check, and leaves the supplier card alone, when the card could not be read for it', async () => {
+    const createdInvoice = makeSupplierInvoice({ id: 'si-priv-6', status: 'paid', document_id: DOCUMENT_UUID })
+    stubRegistration({ invoice: createdInvoice, arrival: 17 })
+    const card = { data: makeSupplier({ id: VALID_UUID, bankgiro: null }) }
+    setTable('suppliers', [card, { error: { message: 'statement timeout', code: '57014' } }, card])
+    setTable('invoice_inbox_items', {
+      data: {
+        id: INBOX_UUID, document_id: DOCUMENT_UUID, created_supplier_invoice_id: null, created_journal_entry_id: null,
+        extracted_data: { supplier: { bankgiro: '5050-1055' } },
+      },
+    })
+    setTable('document_attachments', { data: { id: DOCUMENT_UUID, journal_entry_id: null } })
+    setTable('supplier_invoices', [{ data: null }, { data: createdInvoice }])
+    setTable('companies', { data: { entity_type: 'aktiebolag' } })
+    mockRegisterExpenseClaim.mockResolvedValue(claimOk())
+
+    const response = await POST(createMockRequest('/api/supplier-invoices', { method: 'POST', body: privatelyPaidBody({ inbox_item_id: INBOX_UUID }) }))
+
+    expect(response.status).toBe(200)
+    expect(findCall('suppliers', 'update')).toBeUndefined()
+    const checks = vi.mocked(recordInboxDecision).mock.calls[0][4] as Array<{ id: string }>
+    expect(checks.map((check) => check.id)).toEqual(['already_booked', 'document_reuse', 'period_lock'])
+  })
+
   it('records the representation VAT cap on an inbox registration as a warning among its checks', async () => {
     const createdInvoice = makeSupplierInvoice({ id: 'si-priv-5', status: 'paid', document_id: DOCUMENT_UUID })
     stubRegistration({ invoice: createdInvoice, arrival: 16 })
@@ -1386,6 +1435,22 @@ describe('POST /api/supplier-invoices', () => {
     expect(status).toBe(400)
     expect(body.error.code).toBe('SI_CREATE_NO_FISCAL_PERIOD')
     expect(findCall('supplier_invoices', 'delete')).toBeDefined()
+  })
+
+  it('never says the invoice could not be created when it, its claim and the verifikat stand', async () => {
+    stubRegistration({ invoice: makeSupplierInvoice({ id: 'si-priv-7', status: 'paid' }), arrival: 18 })
+    setTable('companies', { data: { entity_type: 'aktiebolag' } })
+    mockRegisterExpenseClaim.mockResolvedValue({ ok: false, code: 'INBOX_ITEM_NOT_SETTLED', claim: { ...claimOk().claim, journal_entry_id: 'je-claim' }, detail: 'x' })
+
+    const response = await POST(createMockRequest('/api/supplier-invoices', { method: 'POST', body: privatelyPaidBody() }))
+    const { status, body } = await parseJsonResponse<{ error: { code: string; details?: unknown } }>(response)
+
+    expect(status).toBe(409)
+    expect(body.error).toMatchObject({ code: 'VOUCHER_POSTED_NOT_LINKED', details: { journal_entry_id: 'je-claim' } })
+    expect(findCall('supplier_invoices', 'delete')).toBeUndefined()
+    // Tied to its payment all the same: a later storno of the utlägg reopens it.
+    expect(findCalls('supplier_invoices', 'update')).toContainEqual([{ payment_journal_entry_id: 'je-claim' }])
+    expect(findCall('supplier_invoice_payments', 'insert')).toBeDefined()
   })
 
   it('a posted-but-unlinked claim is never rolled back: the verifikat is immutable', async () => {
@@ -1885,6 +1950,22 @@ describe('POST /api/supplier-invoices: unified registration guards', () => {
     // One statement: the rows go with the invoice (ON DELETE CASCADE).
     expect(findCall('supplier_invoice_items', 'delete')).toBeUndefined()
     expect(findCall('supplier_invoices', 'delete')).toBeDefined()
+    expect(mockReverseEntry).not.toHaveBeenCalled()
+  })
+
+  it('a failed registration keeps the invoice when the books could not be asked for its verifikat', async () => {
+    stubRegistration()
+    mockCreateSupplierInvoiceRegistrationEntry.mockRejectedValue(new Error('engine boom after commit'))
+    setTable('journal_entries', { data: null, error: { code: '57014', message: 'canceling statement due to statement timeout' } })
+
+    const response = await POST(createMockRequest('/api/supplier-invoices', { method: 'POST', body: body() }))
+    const { status, body: responseBody } = await parseJsonResponse<{ error: { code: string; details?: unknown } }>(response)
+
+    // Its own answer: "could not be created" would have the person register it again.
+    expect(status).toBe(500)
+    expect(responseBody.error.code).toBe('SI_CREATE_KEPT_UNBOOKED')
+    expect(responseBody.error.details).toHaveProperty('supplier_invoice_id')
+    expect(findCall('supplier_invoices', 'delete')).toBeUndefined()
     expect(mockReverseEntry).not.toHaveBeenCalled()
   })
 

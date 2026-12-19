@@ -1393,10 +1393,12 @@ export type BookkeepingOperation =
   | 'get_next_voucher_number'
   | 'peek_next_voucher_number'
   | 'resolve_account_ids'
+  | 'resolve_voucher_series'
   | 'create_draft_entry'
   | 'create_entry_lines'
   | 'cancel_draft_entry'
   | 'commit_entry'
+  | 'fetch_committed_entry'
   | 'commit_asset_disposal'
   | 'fetch_asset_disposal_entry'
   | 'commit_asset_depreciation'
@@ -1430,6 +1432,9 @@ export type BookkeepingOperation =
   // The register that names a verifikat, and whether its own correction flow
   // can act (lib/core/bookkeeping/own-correction-flow.ts).
   | 'load_correction_register'
+  // The bank rows a verifikat books and their accounts, before its rättelse
+  // (lib/core/bookkeeping/correction-bank-leg.ts).
+  | 'load_correction_bank_rows'
   | 'replace_opening_balance'
   | 'create_corrected_entry'
   | 'create_corrected_lines'
@@ -1454,6 +1459,13 @@ export type BookkeepingOperation =
   // link to the draft could not be written, so nothing was posted.
   | 'record_business_event'
   | 'link_business_event'
+  // Reads before a write whose failure is not "not found" (engine.ts): the
+  // open period for a date, the period an entry names, the draft an edit
+  // loads and the verifikat a storno reverses.
+  | 'find_fiscal_period'
+  | 'load_fiscal_period'
+  | 'load_draft_entry'
+  | 'load_reversal_original'
 
 export class BookkeepingDatabaseError extends Error {
   readonly code:

@@ -2,6 +2,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import type { EntityType } from '@/types'
 import { filesIncomeReturn, resolveCompanyEntityType } from '@/lib/company/entity-type'
 import { generateNEDeclaration } from '@/lib/reports/ne-bilaga/ne-engine'
+import type { NEDeclaration } from '@/lib/reports/ne-bilaga/types'
 import { swedishNumberKind, toRedovisare12 } from '@/lib/invariants/org-number'
 import {
   calculateEgenavgifter,
@@ -23,6 +24,7 @@ import { calculateExpansionsfondChange } from './expansionsfond-calculator'
 import { calculatePensionssparande } from './pensionssparande-calculator'
 import { ink1Transfers, neResult, R44_R46_NOT_COMPUTED, R48_TO_R24_NEXT_YEAR, type EfInk1Transfer } from './ink1-transfers'
 import type { EfDeclarationItem, EfNeRutor, EfOvrigUppgift } from './types'
+import { requireFiscalPeriod } from '@/lib/bookkeeping/fiscal-period-row'
 
 export interface EfDeclarationPreviewInput {
   /** The egenavgift category the owner chose. Absent: the owner's birth year gives it, else full. */
@@ -291,12 +293,18 @@ export function buildEfDeclarationFigures(
  * (Phase 7) calls this so agents can preview the same numbers without
  * round-tripping through the browser. Inputs default to "no adjustment"
  * which produces just the egenavgifter line.
+ *
+ * `neDeclaration` is the period's NE declaration when the caller has built it
+ * already: a door that files that declaration passes it, so the sida 2 figures
+ * are checked against the very R11, R13 and R14 the file carries, not against
+ * a second build that a booking or a changed momskod in between could move.
  */
 export async function computeEfDeclarationPreview(
   supabase: SupabaseClient,
   companyId: string,
   fiscalPeriodId: string,
   input: EfDeclarationPreviewInput = {},
+  neDeclaration?: NEDeclaration,
 ): Promise<EfDeclarationPreview> {
   // Resolved before any other read, never defaulted: an aktiebolag or an
   // ideell förening has no egenavgifter and no NE-bilaga, so computing the
@@ -304,23 +312,23 @@ export async function computeEfDeclarationPreview(
   const form = await resolveCompanyEntityType(supabase, companyId, input.entityType)
   if (filesIncomeReturn(form) !== 'NE') throw new EfDeclarationNotApplicableError(form)
 
-  const { data: period, error } = await supabase
+  const periodRead = await supabase
     .from('fiscal_periods')
     .select('id, name, period_start, period_end')
     .eq('id', fiscalPeriodId)
     .eq('company_id', companyId)
     .single()
-  if (error || !period) throw new Error('Fiscal period not found')
+  const period = requireFiscalPeriod(periodRead)
 
   // The base is NE R11 (bokfört resultat), the figure the declaration starts
   // from. The operating income statement leaves out every year-end entry, so
   // booked avskrivningar and the kontantmetod cut-off would be missing from
   // the surplus.
-  const neDeclaration = await generateNEDeclaration(supabase, companyId, fiscalPeriodId)
-  const bookedSurplus = neDeclaration.rutor.R11
+  const ne = neDeclaration ?? (await generateNEDeclaration(supabase, companyId, fiscalPeriodId))
+  const bookedSurplus = ne.rutor.R11
   // The owner's personnummer as the NE file states it (sru-generator.ts): a
   // legal person's number on the firm has no birth year.
-  const { orgNumber, entityType } = neDeclaration.companyInfo
+  const { orgNumber, entityType } = ne.companyInfo
   const ownerPersonnummer =
     orgNumber && swedishNumberKind(orgNumber) === 'person' ? toRedovisare12(orgNumber, entityType) : null
 
@@ -333,7 +341,7 @@ export async function computeEfDeclarationPreview(
       bookedSurplus,
       period,
       input,
-      { nonDeductibleExpenses: neDeclaration.sida2.R13, nonTaxableIncome: neDeclaration.sida2.R14 },
+      { nonDeductibleExpenses: ne.sida2.R13, nonTaxableIncome: ne.sida2.R14 },
       ownerPersonnummer,
     ),
   }

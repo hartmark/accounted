@@ -39,6 +39,7 @@ import { loadDocumentReading } from '@/lib/documents/reading/load'
 import { peppolReader } from '@/lib/invoices/peppol-reading'
 import { BankMatchNoMatchReasonSchema, BankMatchSchema } from '@/lib/documents/inbox-bank-match'
 import { proposeBankMatchForInboxItem } from './inbox-bank-match'
+import { sortInboxItem } from './inbox-sort'
 import { defineOperation } from './types'
 import { stagedTitle, titleWithin, type StagedTitle } from '@/lib/pending-operations/staged-title'
 
@@ -56,8 +57,8 @@ const text = (value: unknown): string | null => (typeof value === 'string' && va
 export function deleteInboxItemTitle(preview: Record<string, unknown>): StagedTitle {
   const what = [text(preview.supplier_name), text(preview.file_name) ?? text(preview.email_subject)].filter(Boolean)
   return what.length > 0
-    ? titleWithin(200, what.join(', '), (named) => stagedTitle('delete_inbox_item')`Ta bort post ur inkorgen: ${named}`)
-    : stagedTitle('delete_inbox_item_unnamed')`Ta bort post ur inkorgen`
+    ? titleWithin(200, what.join(', '), (named) => stagedTitle('delete_inbox_item')`Ta bort post ur Inkommande: ${named}`)
+    : stagedTitle('delete_inbox_item_unnamed')`Ta bort post ur Inkommande`
 }
 
 const UNDERLAG_STATUS = z
@@ -528,6 +529,8 @@ export const inboxItemsUpdateExtractedData = defineOperation({
     if (!outcome.ok || outcome.dryRun) return outcome
     // A corrected amount, OCR or giro can pair another bank row, or none.
     await proposeBankMatchForInboxItem(ctx.supabase, ctx.companyId, inbox_item_id, ctx.log)
+    // And it can change where the item belongs: the inflow sorter reads it again. Never throws.
+    await sortInboxItem(ctx.supabase, ctx.companyId, inbox_item_id, ctx.log)
     return { ok: true, data: { inbox_item_id: outcome.data.id, extracted_data: outcome.data.extracted_data } }
   },
 })
@@ -631,6 +634,7 @@ export const inboxItemsConvertToSupplierInvoice = defineOperation({
     pitfalls: [
       'An item already converted returns 409 INBOX_ITEM_ALREADY_CONVERTED; a supplier invoice number the supplier already has returns 409 SI_CREATE_DUPLICATE_INVOICE_NUMBER with details.existing: that invoice\'s id, status, paid_at (null until it is paid in full), remaining_amount and voucher (the verifikat it is booked on), so you can tell whether it is paid already.',
       'Where registering posts a verifikat, an item a live verifikat books already, by its stamp or because that verifikat holds its document, returns 409 INBOX_ITEM_ALREADY_BOOKED with details.journal_entry_id: a second verifikat would book the purchase twice.',
+
       'A credit note (read as one, or with a negative net or VAT) returns 409 INBOX_ITEM_IS_CREDIT_NOTE with details.credit_target: the invoice it credits, or the candidates to choose from.',
       'amount is per line EXCLUDING VAT. VAT is booked per rate as the document states it: on the summed base of each rate, or the figure in vat_breakdown when it is within half an öre per line of that (else 400 VAT_BREAKDOWN_MISMATCH), spread over the lines. items[].vat_amount books a line\'s own VAT as given. Private-payment fields are not accepted here.',
       'Reverse charge follows POST /supplier-invoices: an EU or non-EU supplier without reverse_charge defaults to it, vat_treatment follows the flag, the payable is the net, and a line with a vat_rate other than 0 returns 400 VALIDATION_ERROR. Send reverse_charge: false for a foreign supplier that charged its own or no VAT. Goods from an EU supplier take reverse_charge_kind: "eu_goods" (basis 4515, ruta 20); omitted books services (4535, ruta 21).',
@@ -713,6 +717,7 @@ export const inboxItemsConvertToSupplierInvoice = defineOperation({
     'SI_CREATE_NO_FISCAL_PERIOD',
     'DIMENSION_VALIDATION_FAILED',
     'SI_CREATE_FAILED',
+    'SI_CREATE_KEPT_UNBOOKED',
   ],
   http: {
     method: 'POST',

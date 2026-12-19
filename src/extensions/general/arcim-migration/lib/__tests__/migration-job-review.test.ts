@@ -227,9 +227,9 @@ describe('the review a finished import stops for', () => {
     const { status, reads, mock } = await longReview(repeated('a'), [repeated('a'), repeated('b'), repeated('c', '23502')])
     expect(status?.review).toEqual({ total: 600, acceptable: true, unchanged: true, truncated: true, staleOutsideYears: 0 })
     // The unlisted records are read for their codes only, in this company's job.
-    expect(reads).toEqual(['id,resource,source_id,error_code,error_phase,target_id,receipt', 'id,payload', 'id,error_code,receipt'])
-    expect(mock.findCalls('migration_job_chunks', 'eq').filter(args => args[0] === 'company_id')).toHaveLength(3)
-    expect(mock.findCalls('migration_job_chunks', 'eq').filter(args => args[0] === 'job_id' && args[1] === jobId)).toHaveLength(3)
+    expect(reads).toEqual(['id,resource,source_id,error_code,error_phase,target_id,receipt', 'id,payload', 'id,error_code,receipt','id,resource,source_id,target_id,payload,receipt','resource,receipt'])
+    expect(mock.findCalls('migration_job_chunks', 'eq').filter(args => args[0] === 'company_id')).toHaveLength(5)
+    expect(mock.findCalls('migration_job_chunks', 'eq').filter(args => args[0] === 'job_id' && args[1] === jobId)).toHaveLength(5)
   })
   it.each([
     ['was never retried', repeated('z', 'MIGRATION_INVOICE_NUMBER_TAKEN', null)],
@@ -242,6 +242,56 @@ describe('the review a finished import stops for', () => {
   it('does not read the unlisted records when a listed one already keeps the retry', async () => {
     const { status, reads } = await longReview(repeated('a', '23502', null), [])
     expect(status?.review).toEqual({ total: 600, acceptable: true, unchanged: false, truncated: true, staleOutsideYears: 0 })
-    expect(reads).toHaveLength(2)
+    expect(reads).toHaveLength(4)
+  })
+})
+
+// A later fetch, of any register, used to leave the earlier lists with no way in.
+describe('the lists earlier imports left', () => {
+  const read = migrationJobRoutes.find(r => r.method === 'GET' && r.path === '/migration-jobs')!.handler
+  const get = (query = '') => new Request(`http://localhost/api/extensions/ext/arcim-migration/migration-jobs${query}`)
+  const earlierJob = (id: string, count: number) => ({ id, provider: 'fortnox', created_at: '2026-11-03T09:00:00Z',
+    migration_job_chunks: [{ count }] })
+  function latestRead() {
+    const mock = context()
+    mock.enqueue({ data: job({ state: 'completed' }) })
+    mock.enqueue({ data: [] }) // counts
+    mock.enqueue({ data: [] }) // records
+    mock.enqueue({ data: [] }) // snapshots
+    mock.enqueue({ data: [] }) // further status reads the review makes
+    mock.enqueue({ data: [] }) // further status reads the review makes
+    mock.enqueue({ data: [] }) // further status reads the review makes
+    return mock
+  }
+
+  it('come with the read that opens the import page: this company\'s finished jobs that noted records', async () => {
+    const { ctx, enqueue, findCalls } = latestRead()
+    enqueue({ data: [earlierJob('with-records', 12), earlierJob('clean', 0)] })
+    const { data } = await (await read(get(), ctx)).json()
+    expect(data.job.id).toBe(jobId)
+    expect(data.earlier).toEqual([{ id: 'with-records', provider: 'fortnox', created_at: '2026-11-03T09:00:00Z', records: 12 }])
+    expect(findCalls('migration_jobs', 'eq')).toEqual([['company_id', 'company'],
+      ['company_id', 'company'], ['state', 'completed'], ['migration_job_chunks.state', 'needs_attention']])
+    expect(findCalls('migration_jobs', 'neq')).toEqual([['id', jobId]])
+  })
+  it('are not read again while a job is polled by its id', async () => {
+    const { ctx, findCalls } = latestRead()
+    const { data } = await (await read(get(`?jobId=${jobId}`), ctx)).json()
+    expect(data).not.toHaveProperty('earlier')
+    expect(findCalls('migration_jobs', 'neq')).toEqual([])
+  })
+  it('are left out, and the latest job still answers, when they cannot be read', async () => {
+    const { ctx, enqueue, log } = latestRead()
+    enqueue({ data: null, error: { code: '57014', message: 'canceling statement due to statement timeout' } })
+    const response = await read(get(), ctx)
+    expect(response.status).toBe(200)
+    expect((await response.json()).data).toMatchObject({ job: { id: jobId }, earlier: [] })
+    expect(log.warn).toHaveBeenCalledWith('earlier migration jobs not read', { pgCode: '57014' })
+  })
+  it('asks for none while the company has no job', async () => {
+    const { ctx, enqueue, findCalls } = context()
+    enqueue({ data: null })
+    expect(await (await read(get(), ctx)).json()).toEqual({ data: null })
+    expect(findCalls('migration_jobs', 'neq')).toEqual([])
   })
 })

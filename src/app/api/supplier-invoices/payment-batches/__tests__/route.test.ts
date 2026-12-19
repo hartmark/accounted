@@ -9,6 +9,22 @@ import {
 
 const { supabase: mockSupabase, enqueue, enqueueMany, reset, findCall, findCalls } =
   createQueuedMockSupabase()
+// Read in lib/payments/provider-handoffs.ts; no invoice here is with a payment provider unless a test says so.
+const handoffs = vi.hoisted(() => ({
+  loadOpenProviderHandoffs: vi.fn(async () => new Map<string, unknown>()),
+  loadInvoiceTakingProviders: vi.fn(async () => [] as Array<{ connection_id: string; name: string }>),
+  wasHandedToProvider: vi.fn(async () => false),
+}))
+vi.mock('@/lib/payments/provider-handoffs', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/payments/provider-handoffs')>()),
+  ...handoffs,
+}))
+
+// The paid suppliers' open credits (lib/supplier-invoices/open-credits.ts, tested
+// on its own): none unless a test says so, so the queued client keeps its order.
+const openCredits = vi.hoisted(() => ({ openSupplierCreditsOrNone: vi.fn(async (..._args: unknown[]) => [] as unknown[]) }))
+vi.mock('@/lib/supplier-invoices/open-credits', () => openCredits)
+
 vi.mock('@/lib/supabase/server', () => ({
   createClient: () => Promise.resolve(mockSupabase),
 }))
@@ -170,6 +186,26 @@ describe('POST /api/supplier-invoices/payment-batches/preview', () => {
     expect(body.data.excluded).toEqual([{ id: UUID_B, reason: 'not_found' }])
     expect(body.data.total).toBe(737.5)
     expect(body.data.debtor_ok).toBe(true)
+  })
+
+  it("names the paid suppliers' open credits, for the invoices the file pays only", async () => {
+    const open = [{ supplier_invoice_id: 'cre-1', supplier_id: 'sup-1', supplier_name: 'Derome AB', number: 'K-1', arrival_number: 8, currency: 'SEK', remaining_amount: 200 }]
+    openCredits.openSupplierCreditsOrNone.mockResolvedValueOnce(open)
+    enqueueMany([{ data: [invoiceRow()] }, { data: [] }, { data: companyRow }, { data: settingsRow }])
+    const response = await previewBatch(
+      createMockRequest('/api/supplier-invoices/payment-batches/preview', {
+        method: 'POST',
+        body: { format: 'pain001', ids: [UUID_A, UUID_B] },
+      }),
+      { params: Promise.resolve({}) },
+    )
+    const { status, body } = await parseJsonResponse<{ data: { open_credits: unknown; total: number } }>(response)
+
+    expect(status).toBe(200)
+    expect(body.data.open_credits).toEqual(open)
+    // Advice beside the payment: the file pays what it would without it.
+    expect(body.data.total).toBe(737.5)
+    expect(openCredits.openSupplierCreditsOrNone).toHaveBeenCalledWith(expect.anything(), 'company-1', [UUID_A], expect.anything())
   })
 })
 
@@ -497,6 +533,17 @@ describe('POST /api/supplier-invoices/payment-batches/[id]/cancel', () => {
     const { status, body } = await parseJsonResponse<{ data: { status: string } }>(response)
     expect(status).toBe(200)
     expect(body.data.status).toBe('cancelled')
+  })
+
+  it('never says cancelled when the write failed: the batch stands and its file is still served', async () => {
+    enqueueMany([{ error: { message: 'statement timeout', code: '57014' } }, { data: batchRow() }])
+    const response = await cancelBatch(
+      createMockRequest(`/api/supplier-invoices/payment-batches/${BATCH_ID}/cancel`, { method: 'POST' }),
+      params(BATCH_ID),
+    )
+    const { status, body } = await parseJsonResponse<{ error: { code: string } }>(response)
+    expect(status).toBeGreaterThanOrEqual(500)
+    expect(body.error.code).not.toBe('SI_BATCH_ALREADY_CANCELLED')
   })
 
   it('returns ALREADY_CANCELLED when the CAS update matches nothing but the batch exists', async () => {

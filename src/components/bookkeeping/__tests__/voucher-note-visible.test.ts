@@ -6,7 +6,7 @@ const read = (rel: string) => fs.readFileSync(path.resolve(__dirname, rel), 'utf
 
 const LIST = read('../JournalEntryList.tsx')
 const FORM = read('../JournalEntryForm.tsx')
-const DETAIL = read('../../../app/(dashboard)/bookkeeping/[id]/page.tsx')
+const DETAIL = read('../JournalEntryDetail.tsx')
 const SV = JSON.parse(read('../../../messages/sv.json'))
 const EN = JSON.parse(read('../../../messages/en.json'))
 
@@ -26,7 +26,7 @@ describe('internal note on a verifikat is easy to find', () => {
     expect(indicator).toContain('title={entry.notes}')
     expect(indicator).toContain('<ChatBubbleLeftIcon')
     // Before the attachment indicator, in the same control cell.
-    expect(start).toBeLessThan(LIST.indexOf('attachmentCounts[entry.id] ? (', start))
+    expect(start).toBeLessThan(LIST.indexOf('{attachmentCount ? (', start))
   })
 
   it('opens the note from a real button in the new-verifikat form', () => {

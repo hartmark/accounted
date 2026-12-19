@@ -12,9 +12,9 @@
  * The team's owners and admins also read the records of a former client, one
  * that left the team or was deleted, with the beneficial owner assessment each
  * links to (20261207150000, 5 kap. 3 §). The only service-role reads are the
- * authors' names (profiles RLS is self-only) and a former client's name
- * (companies RLS leaves a deleted company out), each for the ids read under
- * RLS.
+ * authors' names (profiles RLS is self-only), a former client's name
+ * (companies RLS leaves a deleted company out) and the client's org number
+ * for the register check (./register-check), each for the ids read under RLS.
  */
 import { z } from 'zod'
 import type { SupabaseClient } from '@supabase/supabase-js'
@@ -23,10 +23,12 @@ import { effectiveOrgNumber } from '@/lib/company/org-number'
 import { todayIsoStockholm } from '@/lib/dates/iso'
 import { fetchAllRows } from '@/lib/supabase/fetch-all'
 import { readInSlices } from '@/lib/supabase/read-in-slices'
+import { loadLinkedRegisterChecks, loadRegisterCheck } from './register-check'
 import {
   KYC_IDENTITY_METHODS,
   KYC_RISK_LEVELS,
   KYC_TEXT_MAX_LENGTH,
+  type ClientKycAnswer,
   type ClientKycView,
   type FormerKycClient,
   type KycBeneficialOwners,
@@ -125,9 +127,9 @@ export interface KycScope {
 
 /**
  * One client's kundkännedom: every record of the team for it, newest first,
- * each with the beneficial owner assessment it links to and its author's
- * name, and the company's latest assessment now (what a new record links to).
- * For a former client (`former`) the latest assessment is not read: it takes
+ * each with the beneficial owner assessment and the register check it links to
+ * and its author's name, and the company's latest of each now (what a new
+ * record links to). For a former client (`former`) the latest are not read: it takes
  * no new record, and the caller reads only the assessments its records link
  * to, so the newest of those is no answer to what the company has now. A
  * failed read throws.
@@ -138,7 +140,7 @@ export async function loadClientKyc(
   scope: KycScope,
   { former = false }: { former?: boolean } = {},
 ): Promise<ClientKycView> {
-  const [rows, latest, writable] = await Promise.all([
+  const [rows, latest, writable, answer, register] = await Promise.all([
     fetchAllRows<KycRow>(({ from, to }) =>
       supabase
         .from('byra_client_kyc')
@@ -161,6 +163,9 @@ export async function loadClientKyc(
           .limit(1),
     // The table's own write rule (a viewer of the client reads but writes none), asked rather than restated.
     supabase.rpc('byra_task_clients', { p_for_write: true }).eq('team_id', scope.teamId).eq('company_id', scope.companyId),
+    // A former client's too: the team's owners and admins keep reading it (5 kap. 3 §).
+    latestClientAnswer(supabase, scope),
+    former ? { check: null, due: false } : loadRegisterCheck(supabase, service, scope),
   ])
   if (latest.error) throw new Error(`beneficial_owner_assessments read failed: ${latest.error.message}`)
   if (writable.error) throw new Error(`byra_task_clients read failed: ${writable.error.message}`)
@@ -173,6 +178,9 @@ export async function loadClientKyc(
   if (linked.error) throw new Error(`beneficial_owner_assessments read failed: ${linked.error.message}`)
   const assessments = new Map(linked.data.map((a) => [a.id, ownersOf(a)]))
 
+  const registerChecks = await loadLinkedRegisterChecks(supabase, scope, rows.map((r) => r.id))
+  const canWrite = Array.isArray(writable.data) && writable.data.length > 0
+
   const names = await resolvePersonNames(service, rows.map((r) => r.created_by))
   const records: KycRecord[] = rows.map((r) => ({
     id: r.id,
@@ -184,6 +192,7 @@ export async function loadClientKyc(
     identity_methods: r.identity_methods,
     identity_note: r.identity_note,
     beneficial_owners: r.beneficial_owner_assessment_id ? (assessments.get(r.beneficial_owner_assessment_id) ?? null) : null,
+    register_check: registerChecks.get(r.id) ?? null,
     created_by_name: r.created_by ? (names.get(r.created_by) ?? null) : null,
     created_at: r.created_at,
     made_on: madeOn(r.created_at),
@@ -191,7 +200,42 @@ export async function loadClientKyc(
   return {
     records,
     beneficial_owners: current ? ownersOf(current) : null,
-    can_write: Array.isArray(writable.data) && writable.data.length > 0,
+    register_check: register.check,
+    register_check_due: canWrite && register.due,
+    can_write: canWrite,
+    client_answer: answer,
+  }
+}
+
+/**
+ * The newest person who identified with BankID on one of the team's connect
+ * links for the client, read on the caller's session (the table's RLS is the
+ * team's reach, as for the records). An answer to the PEP question wins over
+ * a newer identification without one. A missing table (code before its
+ * migration) reads as none; another failure throws.
+ */
+async function latestClientAnswer(supabase: SupabaseClient, scope: KycScope): Promise<ClientKycAnswer | null> {
+  const { data, error } = await supabase
+    .from('client_connect_identities')
+    .select('given_name, surname, signatory, pep, pep_note, answered_at, identified_at')
+    .eq('team_id', scope.teamId)
+    .eq('company_id', scope.companyId)
+    .order('identified_at', { ascending: false })
+    .limit(20)
+  if (error) {
+    if (error.code === '42P01' || error.code === 'PGRST205') return null
+    throw new Error(`client_connect_identities read failed: ${error.message}`)
+  }
+  type Row = { given_name: string; surname: string; signatory: boolean; pep: boolean | null; pep_note: string | null; answered_at: string | null; identified_at: string }
+  const rows = (data ?? []) as Row[]
+  const row = rows.find((r) => r.answered_at !== null) ?? rows[0]
+  if (!row) return null
+  return {
+    name: `${row.given_name} ${row.surname}`.trim(),
+    signatory: row.signatory,
+    identified_on: madeOn(row.identified_at),
+    pep: row.pep,
+    pep_note: row.pep_note,
   }
 }
 

@@ -23,7 +23,7 @@ import type { UploadedFile } from '@/components/bookkeeping/DocumentUploadZone'
 import { viewableUnderlag } from '@/components/bookkeeping/underlag-pane'
 import InboxDocumentPicker, { type AvailableInboxDoc } from '@/components/bookkeeping/InboxDocumentPicker'
 import { useHeldUnderlag } from '@/components/transactions/use-held-underlag'
-import { bankRowInitialLines } from '@/components/transactions/bank-row-lines'
+import { BANK_ROW_COUNTER_INDEX, bankRowInitialLines } from '@/components/transactions/bank-row-lines'
 import { HeldUnderlagRows } from '@/components/transactions/HeldUnderlagRows'
 import { resolveAccount } from '@/lib/cash-accounts/resolve-account'
 import { useCashAccounts } from '@/lib/reference-data/hooks'
@@ -34,7 +34,8 @@ import { BOOKING_SCREEN_PATH, bookingScreenHref, bookingScreenOrigin } from '@/l
 import { bookingWalk, bookingWalkOfBack, bookingWalkRows, toBookAmountLabel, toBookScreenSubject, type ToBookRow } from '@/lib/bookkeeping/to-book'
 import { focusKeyAction, focusPosition, neighbour } from '@/lib/inkorg/focus'
 import { isEditableTarget, isOverlayBlocking } from '@/lib/hooks/detail-pager-guards'
-import { categorizeBodyFor, type BookingProposal } from '@/lib/bookkeeping/proposal'
+import { categorizeBodyFor, statedAtShare, type BookingProposal } from '@/lib/bookkeeping/proposal'
+import { resolveSekAmountOrNull } from '@/lib/bookkeeping/currency-utils'
 import { rowProposal, type SuggestedTemplate } from '@/lib/transactions/category-suggestions'
 import { fetchProposalPreview } from '@/lib/hooks/use-proposal-preview'
 import { proposalLinesToFormLines, type ProposalLine } from '@/lib/bookkeeping/proposal-lines'
@@ -93,6 +94,7 @@ export function BookingScreen({ transaction, account, found, foundFailed = false
   const backHref = back ?? origin
   const backLabel = {
     '/att-bokfora': t('back_to_book'),
+    '/att-gora': t('back_to_inbox'),
     '/transactions': t('back_transactions'),
     '/bookkeeping': t('back_vouchers'),
     '/': t('back_home'),
@@ -130,8 +132,10 @@ export function BookingScreen({ transaction, account, found, foundFailed = false
   }, [walking, touched, walk.nextHref, walk.previousHref, backHref, router])
 
   return (
-    // A keystroke in the form is work the keys must not throw away.
-    <div className="space-y-6" onInputCapture={() => setTouched(true)}>
+    // A keystroke in the form is work the keys must not throw away. onInput,
+    // never onInputCapture: that renders before the field's own onChange, and
+    // React then puts the field's old value back (the first character is lost).
+    <div className="space-y-6" onInput={() => setTouched(true)}>
       <PageHeader
         title={t('title')}
         parent={{ label: backLabel, href: backHref }}
@@ -420,7 +424,9 @@ function TransactionBooking({
     setBusy(true)
     setApplyError(null)
     try {
-      const lines = await fetchProposalPreview({ transaction_id: transaction.id, booking: categorizeBodyFor(chosen) })
+      // A refund's share is stated on the row as it is now (statedAtShare).
+      const sek = resolveSekAmountOrNull(transaction.amount, transaction.amount_sek, transaction.currency, transaction.exchange_rate)
+      const lines = await fetchProposalPreview({ transaction_id: transaction.id, booking: categorizeBodyFor(statedAtShare(chosen, transaction.amount, sek)) })
       // Begun while the lines were read: what the person did stays.
       if (filled && personStarted.current) return
       if (lines.length > 0) setUsed({ proposal: chosen, lines, filled })
@@ -652,6 +658,7 @@ function TransactionBooking({
                         })
                       : bankRowInitialLines(transaction, bankAccountName ?? t('bank_line_description'), bankAccount, account)
                   }
+                  chosenAccountRow={!used && account ? BANK_ROW_COUNTER_INDEX : undefined}
                   initialDate={transaction.date}
                   initialDescription={transaction.description}
                   submitUrl={`/api/transactions/${transaction.id}/book`}

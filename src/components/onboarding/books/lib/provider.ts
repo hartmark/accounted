@@ -44,9 +44,12 @@ export interface ProviderPreview {
   /** Counts over the default years the preview read; shown via previewCountsForSelection. */
   sieStats: ProviderPreviewCounts | null
   sourceYears?: SourceFiscalYear[]
-  maxSelectedYears?: number
+  maxSelectedYears?: number | null
   /** Start years the company's completed SIE imports hold (crm#1686). */
   importedFiscalYears?: number[]
+  /** The preview stopped at a request limit: only the years it read fit one run. */
+  sieTooLarge?: boolean
+
   hasSieData: boolean
   /** Why the provider handed over no books: the classified code (and, for a refusal, licence or permission). */
   sieError?: { code: string; reason?: string } | null
@@ -327,7 +330,7 @@ export async function providerMigrate(
   const handle = (line: string) => {
     if (!line.trim()) return
     let ev: { kind?: string; currentStep?: string; progress?: number; results?: MigrateResults }
-    try { ev = JSON.parse(line) } catch { return }
+    try { ev = JSON.parse(line) } catch { /* a malformed line (a proxy split it): skipped, the next one is read */ return }
     if (ev.kind === 'progress' && typeof ev.progress === 'number') onProgress(ev.currentStep || undefined, ev.progress)
     else if (ev.kind === 'done') results = ev.results ?? {}
     else if (ev.kind === 'error') throw fail(ev, 'Migreringen misslyckades.')
@@ -350,7 +353,7 @@ export async function providerMigrate(
 }
 
 export async function providerAccept(consentId: string): Promise<void> {
-  await fetch(`${ARCIM}/accept`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ consentId }) }).catch(() => {})
+  await fetch(`${ARCIM}/accept`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ consentId }) }).catch(() => {}) // the import already landed; the route logs a consent it could not mark
 }
 
 /**

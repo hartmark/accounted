@@ -327,6 +327,9 @@ export interface UserUiState {
   // for every byrå and device. Read through readClientSort: a value this build
   // does not know reads as urgency.
   client_sort?: 'urgent' | 'client_number' | 'name'
+  // Ditt utseende: the chosen palette and the palettes this person made, by
+  // id (lib/theme/account-look.ts). Written by the route from a LookChange.
+  look?: import('@/lib/theme/look-record').AccountLook
 }
 
 export type AgentPanelMode = 'docked' | 'floating'
@@ -2988,6 +2991,11 @@ export interface CategorizationTemplate {
   vat_treatment: TemplateVatTreatment | null
   vat_account: string | null
   category: TransactionCategory | null
+  // The box a single reverse-charge pair was last booked in (migration
+  // 20261216161000): eu_goods ruta 20, eu_services ruta 21, non_eu_services
+  // ruta 22. Null books the EU-service default, as every pair learned before
+  // the column. Read through lib/bookkeeping/learned-reverse-charge-box.ts.
+  reverse_charge_kind?: ReverseChargeKind | null
   line_pattern: LinePatternEntry[] | null
   // Bag {sie_dim_no: code} learned from the latest tagged booking; applied to
   // the business line on the legacy single-line template path (line_pattern
@@ -3202,6 +3210,7 @@ export interface ResultatrapportRow {
 }
 
 import type { Class8GroupKey } from '@/lib/reports/class-8-groups'
+import type { ReverseChargeKind } from '@/lib/bookkeeping/vat-entries'
 
 /**
  * One block of class 8 in the resultatrapport, as the resultaträkning's
@@ -3854,6 +3863,13 @@ export interface InboxChannelContext {
   partner_key_label?: string | null
   /** Partner delivery: the partner's own id for it (external_ref). */
   external_ref?: string | null
+  /**
+   * Kivra or Billo delivery (lib/digital-mailboxes/receive.ts): the mailbox's
+   * own kind of the document, what the door said it is before it was read.
+   * Never a kind hint: the inflow sorter reads it below the reading
+   * (lib/intake/sorter.ts doorContextOf).
+   */
+  mailbox_kind?: 'invoice' | 'receipt' | 'letter' | 'other' | null
   /** Set by lib/invoices/peppol-inbox-delivery.ts: provenance of a received e-invoice. */
   peppol_provider?: string | null
   /** The provider's id for the received document (Qvalia integrationId). */
@@ -4473,8 +4489,12 @@ export type YearEndBlockerCode =
   | 'TRIAL_BALANCE_UNBALANCED'
   | 'CONTINUITY_MISMATCH'
   | 'NEXT_PERIOD_HAS_IB'
+  | 'NEXT_PERIOD_LOCKED'
+  | 'NEXT_PERIOD_IMPORT_UNFINISHED'
   | 'NEXT_PERIOD_NOT_CALENDAR_YEAR'
   | 'NEXT_PERIOD_OVERLAPS'
+  | 'NEXT_PERIOD_RESULT_MOVED'
+  | 'NEXT_PERIOD_RESULT_CHECK_FAILED'
   | 'KONTANTMETOD_CUTOFF_REQUIRED'
   | 'KONTANTMETOD_CUTOFF_CHECK_FAILED'
   | 'UNBOOKED_TRANSACTIONS'
@@ -4580,6 +4600,14 @@ export interface ResultAppropriationPreview {
   skipped_reason: 'already_disposed' | 'already_booked' | null
   /** Verifikat in the next period that already moved part or all of it. */
   disposed_by: string[]
+  /**
+   * Set when the result account will not hold `amount` there, because
+   * something is booked straight against it (a dividend Dr 2099 / Cr 2898):
+   * the close then refuses before anything is posted. `on_account` is what the
+   * account will hold, positive on the side `direction` gives the result;
+   * `booked_directly` is how far that is from `amount`. Null when it holds it.
+   */
+  mismatch: { on_account: number; booked_directly: number } | null
 }
 
 export interface YearEndResult {
@@ -5234,10 +5262,10 @@ export interface IngestResult {
   rows_left_at_company_switch?: number
 }
 
-// ── Webshop orders (Orders page; synced by the woocommerce/shopify/zettle extensions, read from a Kustom settlement file, sent over the API) ──
+// ── Webshop orders (Orders page; synced by the woocommerce/shopify/nyehandel/zettle extensions, read from a Kustom settlement file, sent over the API) ──
 
 /** 'api': rows a merchant's own system sends (operation webshop-orders.import). */
-export type WebshopPlatform = 'woocommerce' | 'shopify' | 'zettle' | 'kustom' | 'api'
+export type WebshopPlatform = 'woocommerce' | 'shopify' | 'nyehandel' | 'zettle' | 'kustom' | 'api'
 export type WebshopOrderRowType = 'order' | 'refund'
 
 /** One VAT rate bucket of an order, in the order's currency. */
@@ -5273,6 +5301,7 @@ export interface WebshopOrder {
   parent_order_id: string | null
   /**
    * Frozen feed scheme: woo_{scope}_order_{id} / woo_{scope}_refund_{id};
+   * nyehandel_{identifier}_order_{id} / nyehandel_{identifier}_refund_{id};
    * api_{store_key}_order_{order_id} / api_{store_key}_refund_{refund_id}.
    */
   external_id: string
@@ -5281,7 +5310,7 @@ export interface WebshopOrder {
   /**
    * Raw platform status (pending/processing/completed/refunded/...);
    * 'cancelled' when the store cancelled the order (WooCommerce's own status,
-   * Shopify's cancelledAt).
+   * Shopify's cancelledAt, Nyehandel's canceled).
    */
   status: string
   is_paid: boolean
@@ -5304,9 +5333,9 @@ export interface WebshopOrder {
   /**
    * Order country, ISO 3166-1 alpha-2; drives the country rules, the OSS
    * underlag, the export/EU 0%-sale hint and the bulk-book rate-0 guard.
-   * Shopify and WooCommerce store the country the sale is taxed in
+   * Shopify, WooCommerce and Nyehandel store the country the sale is taxed in
    * (taxedCountryOf): the SHIPPING (destination) country, or the billing
-   * country for an order with nothing to ship (Shopify) or without a
+   * country for an order with nothing to ship (Shopify, Nyehandel) or without a
    * shipping line (WooCommerce), null for a local pickup or when the store
    * withholds addresses. WooCommerce rows synced before the sync read the
    * shipping address hold the BILLING country (customer_country_taxed false).
@@ -5317,21 +5346,21 @@ export interface WebshopOrder {
    * WooCommerce: true when customer_country is the country the sale is taxed
    * in, read with the shipping address. False on rows synced before (their
    * customer_country is the billing country) until the sync reads the order
-   * again. True on every api row: its sender states the taxed country. False
-   * on the other platforms' rows. The country rules key on a WooCommerce or
-   * api row only when true (carriesTaxedCountry); a Shopify row always holds
-   * the taxed country.
+   * again. True on every Nyehandel row, and on every api row: its sender
+   * states the taxed country. False on the other platforms' rows. The country
+   * rules key on a WooCommerce, Nyehandel or api row only when true
+   * (carriesTaxedCountry); a Shopify row always holds the taxed country.
    */
   customer_country_taxed: boolean
   /**
    * The billing address country the store sent, beside the address lines
-   * below (WooCommerce and api order rows; null on the other platforms'
+   * below (WooCommerce, Nyehandel and api order rows; null on the other platforms'
    * rows, on refund rows and on rows synced before it was stored).
    */
   customer_address_country: string | null
   /**
-   * The billing address the store sent with the order, on WooCommerce and
-   * api order rows (null on the other platforms' rows and on refund rows). A
+   * The billing address the store sent with the order, on WooCommerce,
+   * Nyehandel and api order rows (null on the other platforms' rows and on refund rows). A
    * customer that the create-invoice route creates from the order gets it.
    */
   customer_address_line1: string | null
@@ -5339,15 +5368,15 @@ export interface WebshopOrder {
   customer_postal_code: string | null
   customer_city: string | null
   /**
-   * The buyer's EU VAT number from the store's checkout, on WooCommerce and
-   * api order rows (null on the other platforms' rows, on refund rows and on
+   * The buyer's EU VAT number from the store's checkout, on WooCommerce,
+   * Nyehandel and api order rows (null on the other platforms' rows, on refund rows and on
    * rows synced before it was stored). A customer that the create-invoice
    * route creates from the order gets it when VIES confirms it
    * (orderBuyerVatNumber).
    */
   customer_vat_number: string | null
   /**
-   * Shopify and api: true when the store reported that no line of the order
+   * Shopify, Nyehandel and api: true when the store reported that no line of the order
    * needs shipping (digital products, services), on the order row and its
    * refund rows. The country rules then book a sale abroad as services
    * (country-routing.ts). False when a line ships, when that is not known,
@@ -5355,7 +5384,7 @@ export interface WebshopOrder {
    */
   ships_nothing: boolean
   /**
-   * Shopify: true when the store reported that every line of the order needs
+   * Shopify and Nyehandel: true when the store reported that every line of the order needs
    * shipping (goods only), on the order row and its refund rows. False when a
    * line does not ship, when that is not known (a row stored before the
    * column included), and for every other platform. Goods or services is read
@@ -5500,6 +5529,23 @@ export type ExtractedDocumentKind =
   | 'credit_note'
   | 'government_letter'
   | 'other'
+/**
+ * What a document is within its kind, read by the inflow sorter
+ * (lib/intake/sorter.ts): a supplier invoice is an invoice, a reminder of one
+ * or a copy of one; a receipt is a receipt or the confirmation of an order or
+ * a booking; a government letter or another document is a notice or a letter.
+ */
+export const EXTRACTED_DOCUMENT_ROLES = [
+  'invoice',
+  'reminder',
+  'copy',
+  'receipt',
+  'order_confirmation',
+  'booking_confirmation',
+  'notice',
+  'letter',
+] as const
+export type ExtractedDocumentRole = (typeof EXTRACTED_DOCUMENT_ROLES)[number]
 export type ExtractedPaymentMethod = 'card' | 'swish' | 'cash' | 'invoice' | 'other'
 export type ExtractedMerchantCategory =
   | 'restaurant'
@@ -5517,6 +5563,10 @@ export interface InvoiceExtractionResult {
   // before they existed lack them. They route UI emphasis and clarifying
   // questions only: never bookings.
   documentKind?: ExtractedDocumentKind | null
+  // Refines documentKind (a reminder, a copy, an order confirmation, a
+  // notice). Optional and additive: no reader asks the model for it yet, and
+  // the sorter infers what it can when it is absent.
+  documentRole?: ExtractedDocumentRole | null
   merchantCategory?: ExtractedMerchantCategory | null
   legibility?: ExtractedLegibility | null
   purchaseTime?: string | null
@@ -5583,6 +5633,12 @@ export interface InvoiceExtractionResult {
   // (lib/documents/inbox-kind.ts), which stops counting it once a person
   // names a seller or types the document.
   sellerIsOwnCompany?: boolean
+  // On such a reading: whether it was read as a credit note before it became
+  // the company's own (ownSalesReading), which documentKind 'other' no longer
+  // says. Read through ownInvoiceIsCredit and ownInvoiceIsSale. Absent on
+  // everything else, and on a reading made the company's own before it was
+  // written down (then not known either way).
+  ownCreditNote?: boolean
   confidence: number
   suggestedTemplateId?: string
   // Set by the caller (not the model) when a long PDF was sliced before

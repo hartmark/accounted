@@ -3,16 +3,20 @@ import { resolveCompanyEntityType, resultClosingAccounts } from '@/lib/company/e
 import { roundOre, ORE_TOLERANCE } from '@/lib/bokslut/rounding'
 import { addDaysIso } from '@/lib/dates/iso'
 import { createLogger } from '@/lib/logger'
+import { dbError } from '@/lib/errors/db-error'
 import type {
   CreateJournalEntryLineInput,
   EntityType,
   JournalEntry,
   ResultAppropriationPreview,
+  TrialBalanceRow,
 } from '@/types'
 import { carryAfterDispositions, priorResultCarry, type PriorResultCarry } from './prior-result-carry'
+import { bookedOnResultAccount, carryStandsOnAccount } from './prior-result-guard'
 import { findNextPeriod } from './period-service'
 import { postingPort } from '@/lib/posting/port'
 import { resultAppropriationBusinessEvent, type YearEndPostingContext } from './year-end-business-events'
+import { requireFiscalPeriod } from '@/lib/bookkeeping/fiscal-period-row'
 
 const log = createLogger('result-appropriation-service')
 
@@ -85,6 +89,7 @@ export async function planResultAppropriation(
 ): Promise<ResultAppropriationPlan | null> {
   // Aktiebolag only. Same resolution as previewYearEndClosing's closing-account
   // decision, so the omföring runs exactly when the result was posted to 2099.
+  // read-error-ignored: without a hint resolveCompanyEntityType reads the form off the company itself and throws when that fails
   const { data: settings } = await supabase
     .from('company_settings')
     .select('entity_type')
@@ -99,13 +104,13 @@ export async function planResultAppropriation(
 
   if (await hasLiveAppropriation(supabase, companyId, periodId)) return null
 
-  const { data: period } = await supabase
+  const periodRead = await supabase
     .from('fiscal_periods')
     .select('period_start, name, opening_balance_entry_id')
     .eq('id', periodId)
     .eq('company_id', companyId)
     .single()
-  if (!period) throw new Error('Fiscal period not found')
+  const period = requireFiscalPeriod(periodRead)
 
   // What is still carried on the result account: its ingående balans less
   // what a disposition already booked in this period moved (by the owner, or
@@ -195,7 +200,7 @@ async function hasLiveAppropriation(
   companyId: string,
   periodId: string,
 ): Promise<boolean> {
-  const { data: existing } = await supabase
+  const { data: existing, error } = await supabase
     .from('journal_entries')
     .select('id')
     .eq('company_id', companyId)
@@ -204,6 +209,8 @@ async function hasLiveAppropriation(
     .eq('status', 'posted')
     .limit(1)
     .maybeSingle()
+  // A failed read is not "no omföring yet": that would book a second one.
+  if (error) throw dbError(error, 'result appropriation: existing omföring')
   return Boolean(existing)
 }
 
@@ -218,11 +225,24 @@ async function hasLiveAppropriation(
  * not exist yet (the close creates it); when it does, a disposition already
  * booked there counts exactly as it will after the close. Null for forms that
  * close straight into equity (enskild firma) and when there is nothing to move.
+ *
+ * `mismatch` says when the account will not hold what the omföring moves, by
+ * the measure the year-end check uses on a result already carried in
+ * (carryStandsOnAccount). The year-end readiness check refuses the close on
+ * it. `closing.readPeriodRows` reads what the next period's own verifikat
+ * booked per account, its own resultatavslut left out. A closed next period is
+ * not read: nothing is posted into it.
  */
 export async function previewResultAppropriation(
   supabase: SupabaseClient,
   companyId: string,
-  closing: { periodId: string; periodEnd: string; entityType: EntityType; projectedIbNet: number },
+  closing: {
+    periodId: string
+    periodEnd: string
+    entityType: EntityType
+    projectedIbNet: number
+    readPeriodRows: (periodId: string) => Promise<TrialBalanceRow[]>
+  },
 ): Promise<ResultAppropriationPreview | null> {
   const accounts = resultClosingAccounts(closing.entityType)
   if (!accounts.priorYearCarry || Math.abs(closing.projectedIbNet) < ORE_TOLERANCE) return null
@@ -236,7 +256,7 @@ export async function previewResultAppropriation(
     entry_date: next?.period_start ?? addDaysIso(closing.periodEnd, 1),
   }
   if (next && (await hasLiveAppropriation(supabase, companyId, next.id))) {
-    return { ...base, amount: 0, skipped_reason: 'already_booked', disposed_by: [] }
+    return { ...base, amount: 0, skipped_reason: 'already_booked', disposed_by: [], mismatch: null }
   }
 
   const carry = await carryAfterDispositions(
@@ -248,9 +268,23 @@ export async function previewResultAppropriation(
   )
   if (!carry || carry.ibNet === 0) return null
   if (carry.remaining === 0) {
-    return { ...base, amount: 0, skipped_reason: 'already_disposed', disposed_by: carry.movedBy }
+    return { ...base, amount: 0, skipped_reason: 'already_disposed', disposed_by: carry.movedBy, mismatch: null }
   }
-  return { ...base, amount: omforingFor(carry).amount, skipped_reason: null, disposed_by: carry.movedBy }
+  const booked =
+    next && !next.is_closed ? bookedOnResultAccount(await closing.readPeriodRows(next.id), carry.resultAccount) : null
+  const onAccount = booked === null ? carry.remaining : roundOre(carry.ibNet + booked)
+  return {
+    ...base,
+    amount: omforingFor(carry).amount,
+    skipped_reason: null,
+    disposed_by: carry.movedBy,
+    mismatch: carryStandsOnAccount(carry.remaining, onAccount)
+      ? null
+      : {
+          on_account: carry.remaining > 0 ? onAccount : roundOre(-onAccount),
+          booked_directly: roundOre(Math.abs(carry.remaining - onAccount)),
+        },
+  }
 }
 
 /**

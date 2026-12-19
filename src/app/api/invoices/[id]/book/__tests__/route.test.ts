@@ -88,11 +88,20 @@ describe('POST /api/invoices/[id]/book', () => {
   })
 
   it('returns 404 when the invoice does not exist', async () => {
-    enqueue({ data: null, error: { message: 'Not found' } })
+    enqueue({ data: null, error: null })
 
     const { status, body } = await parseJsonResponse<{ error: { code: string } }>(await bookRequest())
     expect(status).toBe(404)
     expect(body.error.code).toBe('INVOICE_NOT_FOUND')
+  })
+
+  it('fails, booking nothing, when the invoice cannot be read: no 404 for a read that failed', async () => {
+    enqueue({ data: null, error: { code: '57014', message: 'canceling statement due to statement timeout' } })
+
+    const { status, body } = await parseJsonResponse<{ error: { code: string } }>(await bookRequest())
+    expect(status).toBe(500)
+    expect(body.error.code).toBe('INVOICE_BOOK_FAILED')
+    expect(mockCreateInvoiceJournalEntry).not.toHaveBeenCalled()
   })
 
   it('rejects an already booked invoice', async () => {
@@ -122,6 +131,7 @@ describe('POST /api/invoices/[id]/book', () => {
 
   it('fails closed when company settings cannot be read', async () => {
     enqueue({ data: makeUnbookedInvoice(), error: null })
+    enqueue({ data: null, error: null }) // no verifikat stands for it
     enqueue({ data: null, error: { message: 'boom' } })
 
     const { status, body } = await parseJsonResponse<{ error: { code: string } }>(await bookRequest())
@@ -132,6 +142,7 @@ describe('POST /api/invoices/[id]/book', () => {
 
   it('rejects booking under the cash method', async () => {
     enqueue({ data: makeUnbookedInvoice(), error: null })
+    enqueue({ data: null, error: null }) // no verifikat stands for it
     enqueue({ data: { accounting_method: 'cash', entity_type: 'aktiebolag' }, error: null })
 
     const { status, body } = await parseJsonResponse<{ error: { code: string } }>(await bookRequest())
@@ -142,6 +153,7 @@ describe('POST /api/invoices/[id]/book', () => {
 
   it('refuses a locked period with PERIOD_LOCKED before generating the entry', async () => {
     enqueue({ data: makeUnbookedInvoice(), error: null })
+    enqueue({ data: null, error: null }) // no verifikat stands for it
     enqueue({ data: { accounting_method: 'accrual', entity_type: 'aktiebolag' }, error: null })
     enqueue({ data: { bookkeeping_locked_through: null }, error: null })
     enqueue({ data: { id: 'fp-1', is_closed: false, locked_at: '2026-02-01T00:00:00Z' }, error: null })
@@ -154,6 +166,7 @@ describe('POST /api/invoices/[id]/book', () => {
 
   it('returns 400 when no fiscal period covers the invoice date', async () => {
     enqueue({ data: makeUnbookedInvoice(), error: null })
+    enqueue({ data: null, error: null }) // no verifikat stands for it
     enqueue({ data: { accounting_method: 'accrual', entity_type: 'aktiebolag' }, error: null })
     // Period-lock pre-check (company lock date, covering period): nothing locked.
     enqueue({ data: null, error: null })
@@ -167,6 +180,7 @@ describe('POST /api/invoices/[id]/book', () => {
 
   it('cancels the entry and returns 409 when another request booked first', async () => {
     enqueue({ data: makeUnbookedInvoice(), error: null })
+    enqueue({ data: null, error: null }) // no verifikat stands for it
     enqueue({ data: { accounting_method: 'accrual', entity_type: 'aktiebolag' }, error: null })
     // Period-lock pre-check (company lock date, covering period): nothing locked.
     enqueue({ data: null, error: null })
@@ -190,6 +204,7 @@ describe('POST /api/invoices/[id]/book', () => {
   it('books the revenue entry and links it', async () => {
     const invoice = makeUnbookedInvoice()
     enqueue({ data: invoice, error: null })
+    enqueue({ data: null, error: null }) // no verifikat stands for it
     enqueue({ data: { accounting_method: 'accrual', entity_type: 'aktiebolag' }, error: null })
     // Period-lock pre-check (company lock date, covering period): nothing locked.
     enqueue({ data: null, error: null })
@@ -221,6 +236,7 @@ describe('POST /api/invoices/[id]/book', () => {
   it('links the delivered PDF to the deferred journal entry', async () => {
     const invoice = makeUnbookedInvoice()
     enqueue({ data: invoice, error: null })
+    enqueue({ data: null, error: null }) // no verifikat stands for it
     enqueue({ data: { accounting_method: 'accrual', entity_type: 'aktiebolag' }, error: null })
     // Period-lock pre-check (company lock date, covering period): nothing locked.
     enqueue({ data: null, error: null })

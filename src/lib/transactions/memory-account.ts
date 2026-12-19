@@ -11,7 +11,9 @@ import {
   withUnknownVat,
   type BookingProposal,
 } from '@/lib/bookkeeping/proposal'
-import { templatesForAccount } from './category-suggestions'
+import { refundAtShare, templatesForAccount } from './category-suggestions'
+import type { VatRegistration } from '@/lib/bookkeeping/vat-registration'
+import { resolveSekAmountOrNull } from '@/lib/bookkeeping/currency-utils'
 import type { EntityType, Transaction } from '@/types'
 
 /**
@@ -115,6 +117,24 @@ function rowNameWords(rowName: string): string[] {
   return counterpartyNameWords(rowName).filter((w) => w.length >= 3)
 }
 
+/** Whether a word is in a fact's text, by the catalog's keyword rule (see the top). */
+function factMentions(content: string): (word: string) => boolean {
+  return keywordMatcher(normalizeMerchantName(content))
+}
+
+/**
+ * The facts that speak of a counterparty, whatever they name: every word that
+ * names it is in the fact, by the rule above. None for a text that names no
+ * one. For a reader that shows the facts beside an affär
+ * (lib/operations/affar-context-load.ts) rather than reads an account off them.
+ */
+export function factsSpeakingOf<F extends MemoryFact>(name: string, facts: readonly F[]): F[] {
+  if (!namesCounterparty(name)) return []
+  const words = rowNameWords(name)
+  if (words.length === 0) return []
+  return facts.filter((fact) => words.every(factMentions(fact.content)))
+}
+
 /** The text a row is known by, as its counterparty is matched (counterparty-templates.ts). */
 function rowNameOf(tx: Pick<Transaction, 'merchant_name' | 'original_description' | 'description'>): string | null {
   return tx.merchant_name || tx.original_description || tx.description || null
@@ -135,7 +155,7 @@ export function factsNamingRows(
   facts: readonly MemoryFact[],
 ): Map<string, Array<{ id: string; numbers: readonly string[] }>> {
   const read: ReadFact[] = facts
-    .map((f) => ({ id: f.id, numbers: accountNumbersIn(f.content), mentions: keywordMatcher(normalizeMerchantName(f.content)) }))
+    .map((f) => ({ id: f.id, numbers: accountNumbersIn(f.content), mentions: factMentions(f.content) }))
     .filter((f) => f.numbers.length > 0)
   const out = new Map<string, Array<{ id: string; numbers: readonly string[] }>>()
   if (read.length === 0) return out
@@ -219,12 +239,14 @@ export const MEMORY_CONFIDENCE = 0.9
  * the row's direction books it with that template's moms, and an account
  * several templates or none book (5420 is Swedish software at 25 % and a SaaS
  * from abroad with reverse charge) books through a review that states the
- * underlag's moms (withUnknownVat).
+ * underlag's moms (withUnknownVat). A refund on an account a template books
+ * at part of its moms takes back that share (refundAtShare).
  */
 export function memoryProposal(
-  tx: Pick<Transaction, 'amount'>,
+  tx: Pick<Transaction, 'amount'> & Partial<Pick<Transaction, 'amount_sek' | 'currency' | 'exchange_rate'>>,
   memory: MemoryAccount,
   entityType?: EntityType,
+  vatRegistered?: VatRegistration,
 ): BookingProposal {
   const direction = tx.amount < 0 ? 'expense' : 'income'
   const templates = templatesForAccount(memory.account, direction, entityType)
@@ -244,5 +266,6 @@ export function memoryProposal(
             confidence: MEMORY_CONFIDENCE,
           }),
         )
-  return { ...base, description_sv: description, requires_review: true, memory_fact_ids: memory.fact_ids }
+  const amountSek = resolveSekAmountOrNull(tx.amount, tx.amount_sek, tx.currency, tx.exchange_rate)
+  return { ...(refundAtShare(base, tx.amount, entityType, vatRegistered, amountSek) ?? base), description_sv: description, requires_review: true, memory_fact_ids: memory.fact_ids }
 }

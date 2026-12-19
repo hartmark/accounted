@@ -82,6 +82,29 @@ describe('DELETE /api/bookkeeping/journal-entries/[id]', () => {
       createMockRouteParams({ id: 'je-1' }),
     )
 
+  const runExpecting = (status: string) =>
+    DELETE(
+      createMockRequest(`/api/bookkeeping/journal-entries/je-1?expected_status=${status}`, { method: 'DELETE' }),
+      createMockRouteParams({ id: 'je-1' }),
+    )
+
+  it('refuses when the voucher is no longer in the status the delete was confirmed for', async () => {
+    // A page showing a stale draft (posted meanwhile, its refresh failed) asks to delete a draft.
+    enqueue({ data: { id: 'je-1', status: 'posted', source_type: 'manual', source_id: null } })
+    const response = await runExpecting('draft')
+    expect(response.status).toBe(409)
+    expect((await response.json()).error).toMatchObject({ code: 'JOURNAL_ENTRY_STATUS_CHANGED' })
+    expect(mockSupabase.rpc).not.toHaveBeenCalledWith('delete_last_voucher', expect.anything())
+  })
+
+  it('deletes when the confirmed status still holds', async () => {
+    enqueue({ data: { id: 'je-1', status: 'draft', source_type: 'manual', source_id: null } })
+    enqueue({ data: [] })
+    enqueue({ data: { deleted: true, was_draft: true } })
+    const { status } = await parseJsonResponse(await runExpecting('draft'))
+    expect(status).toBe(200)
+  })
+
   it('re-anchors the documents the deleted voucher orphaned', async () => {
     // delete_last_voucher has to clear journal_entry_id on every attached
     // document (the FK is ON DELETE RESTRICT). A supplier invoice's retained
@@ -239,6 +262,57 @@ describe('DELETE /api/bookkeeping/journal-entries/[id]', () => {
   })
   type RefusalBody = { error: { code: string; message: string; details?: { entry_id?: string }; remediation?: { tool?: string } } }
 
+  // A register's foreign key (ON DELETE RESTRICT) refuses the delete: an
+  // expected refusal in the register's own words, never an error log.
+  it.each([
+    [
+      'the verifikat a periodisering starts from',
+      'accrual_schedules_origin_journal_entry_id_fkey',
+      'accrual_schedules',
+      'accrual_origin',
+      'En periodisering utgår från verifikatet, så det kan inte raderas. Om verifikatet bokför en faktura krediterar du fakturan, annars återför du verifikatet med storno. Ligger en periodisering som lagts upp för hand kvar ångrar du den under Periodiseringar.',
+    ],
+    [
+      "a periodisering's month",
+      'accrual_schedule_installments_journal_entry_id_fkey',
+      'accrual_schedule_installments',
+      'accrual_release',
+      'Verifikatet löser upp en periodisering och kan inte raderas. Gör en rättelse (storno) i stället.',
+    ],
+    [
+      'a planned depreciation',
+      'depreciation_schedules_journal_entry_id_fkey',
+      'depreciation_schedules',
+      'depreciation',
+      'Verifikatet bokför en avskrivning i anläggningsregistret och kan inte raderas. Gör en rättelse (storno) i stället.',
+    ],
+  ])('answers a typed 409 for %s', async (_label, constraint, table, register, sentence) => {
+    enqueue({ data: { id: 'je-1', source_type: 'manual', source_id: null, import_batch_id: null, reverses_id: null } })
+    enqueue({ data: [] })
+    enqueue({
+      error: {
+        code: '23503',
+        message: `update or delete on table "journal_entries" violates foreign key constraint "${constraint}" on table "${table}"`,
+        details: `Key (id)=(je-1) is still referenced from table "${table}".`,
+        hint: null,
+      },
+    })
+
+    const { status, body } = await parseJsonResponse<{
+      error: { code: string; message: string; details?: Record<string, unknown> }
+    }>(await run())
+
+    expect(status).toBe(409)
+    expect(body.error).toMatchObject({
+      code: 'JOURNAL_ENTRY_DELETE_BLOCKED_BY_REGISTER',
+      message: sentence,
+      details: { entry_id: 'je-1', register },
+    })
+    expect(getErrorMessage(body, { context: 'journal_entry' })).toBe(sentence)
+    expect(reanchorOrphanedSupplierInvoiceDocuments).not.toHaveBeenCalled()
+    expect(logRecords.filter((r) => r.level === 'error')).toEqual([])
+  })
+
   it('answers a typed 409 naming the storno for the verifikat a card expense is linked to', async () => {
     enqueue({ data: { id: 'je-1', source_type: 'manual', source_id: null, import_batch_id: null, reverses_id: null } })
     enqueue({ data: [] })
@@ -324,6 +398,31 @@ describe('DELETE /api/bookkeeping/journal-entries/[id]', () => {
     expect(status).toBeGreaterThanOrEqual(500)
     expect(mockSupabase.rpc).not.toHaveBeenCalled()
     expect(syncInvoiceStatusFromPaymentEntry).not.toHaveBeenCalled()
+  })
+
+  // Read as missing, a customer payment's verifikat would be deleted with no
+  // payment sync after it: the invoice would stay paid with no verifikat.
+  it('refuses the delete when the verifikat itself cannot be read', async () => {
+    enqueue({ data: null, error: { message: 'canceling statement due to statement timeout', code: '57014' } })
+
+    const { status } = await parseJsonResponse(await run())
+
+    expect(status).toBeGreaterThanOrEqual(500)
+    expect(mockSupabase.rpc).not.toHaveBeenCalled()
+    expect(loadPaymentEntryLinks).not.toHaveBeenCalled()
+    expect(syncInvoiceStatusFromPaymentEntry).not.toHaveBeenCalled()
+  })
+
+  // Read as none, the documents the delete orphans would never be re-anchored.
+  it('refuses the delete when the linked documents cannot be read', async () => {
+    enqueue({ data: { id: 'je-1', source_type: 'manual', source_id: null } })
+    enqueue({ data: null, error: { message: 'canceling statement due to statement timeout', code: '57014' } })
+
+    const { status } = await parseJsonResponse(await run())
+
+    expect(status).toBeGreaterThanOrEqual(500)
+    expect(mockSupabase.rpc).not.toHaveBeenCalled()
+    expect(reanchorOrphanedSupplierInvoiceDocuments).not.toHaveBeenCalled()
   })
   // PH 212, crm#1438: the database never deletes an SIE-imported verifikat
   // (retain_sie_batch_entry, 55000) nor the storno of an undone SIE import

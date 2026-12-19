@@ -41,6 +41,17 @@ vi.mock('../lib/gmail-client', () => ({
   getMailboxAddress: vi.fn(),
 }))
 
+// Connecting a new mailbox is the consent to automatic reading: the consent
+// write and the watch after it are the reader's own, faked here.
+vi.mock('../lib/mail-reader-state', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/mail-reader-state')>()),
+  setReaderConsent: vi.fn(),
+}))
+vi.mock('../lib/mail-push', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../lib/mail-push')>()),
+  afterConsentChange: vi.fn(),
+}))
+
 // Only this host resolves in the brands table: a registered white-label domain.
 const BRAND_ORIGIN = 'https://books.partner.example'
 vi.mock('@/lib/branding/resolve', () => ({
@@ -66,6 +77,8 @@ import {
 } from '../lib/google-oauth'
 import { getMailboxAddress } from '../lib/gmail-client'
 import { saveConnection } from '../lib/connections'
+import { setReaderConsent } from '../lib/mail-reader-state'
+import { afterConsentChange } from '../lib/mail-push'
 import { testRoutes } from '@/tests/helpers'
 
 const APP_URL = 'https://app.example'
@@ -132,7 +145,7 @@ describe('mail GET /oauth/callback: the completing session must be the initiator
       scopes: ['https://www.googleapis.com/auth/gmail.readonly'],
     })
     ;(getMailboxAddress as Mock).mockResolvedValue('ekonomi@example.se')
-    ;(saveConnection as Mock).mockResolvedValue(undefined)
+    ;(saveConnection as Mock).mockResolvedValue({ id: 'conn-1', alreadyActive: false, created: true })
   })
 
   afterEach(() => {
@@ -146,7 +159,7 @@ describe('mail GET /oauth/callback: the completing session must be the initiator
     const res = await callbackRoute().handler(callbackRequest(state))
 
     expect(res.status).toBe(307)
-    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/mail?mail=connected`)
+    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/ways-in?mail=connected`)
     expect(exchangeCodeForTokens).toHaveBeenCalledTimes(1)
     expect(saveConnection).toHaveBeenCalledWith(
       expect.anything(),
@@ -161,13 +174,28 @@ describe('mail GET /oauth/callback: the completing session must be the initiator
     expect(getMailboxAddress).toHaveBeenCalledWith('access-1')
   })
 
+  it('says the mailbox is already connected when Google answers with one this company reads', async () => {
+    // One Google account signed in, "Koppla en brevlåda till" pressed, and the
+    // same account picked again: nothing new was connected, and the page names
+    // the mailbox by its id rather than carrying the address in the URL.
+    useSession('user-1')
+    ;(saveConnection as Mock).mockResolvedValue({ id: 'conn-7', alreadyActive: true, created: false })
+
+    const res = await callbackRoute().handler(callbackRequest(state))
+
+    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/ways-in?mail=already_connected&connection=conn-7`)
+    expect(res.headers.get('location')).not.toContain('ekonomi')
+    // The grant itself is still refreshed, as any re-grant is.
+    expect(saveConnection).toHaveBeenCalledTimes(1)
+  })
+
   it('saves nothing when Gmail returns no address for the grant', async () => {
     useSession('user-1')
     ;(getMailboxAddress as Mock).mockResolvedValue(null)
 
     const res = await callbackRoute().handler(callbackRequest(state))
 
-    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/mail?mail=no_address`)
+    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/ways-in?mail=no_address`)
     expect(saveConnection).not.toHaveBeenCalled()
   })
 
@@ -178,7 +206,7 @@ describe('mail GET /oauth/callback: the completing session must be the initiator
     const res = await callbackRoute().handler(callbackRequest(state))
 
     expect(res.status).toBe(307)
-    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/mail?mail=mismatch`)
+    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/ways-in?mail=mismatch`)
     expect(exchangeCodeForTokens).not.toHaveBeenCalled()
     expect(saveConnection).not.toHaveBeenCalled()
   })
@@ -207,7 +235,7 @@ describe('mail GET /oauth/callback: the completing session must be the initiator
 
     const res = await callbackRoute().handler(callbackRequest('not-a-real-state'))
 
-    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/mail?mail=expired`)
+    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/ways-in?mail=expired`)
     expect(mockCreateClient).not.toHaveBeenCalled()
     expect(saveConnection).not.toHaveBeenCalled()
   })
@@ -228,7 +256,7 @@ describe('mail GET /oauth/callback: what Google returned decides what is saved',
     state = createOAuthState('user-1', 'company-1')
     useSession('user-1')
     ;(getMailboxAddress as Mock).mockResolvedValue('ekonomi@example.se')
-    ;(saveConnection as Mock).mockResolvedValue(undefined)
+    ;(saveConnection as Mock).mockResolvedValue({ id: 'conn-1', alreadyActive: false, created: true })
     ;(revokeGoogleToken as Mock).mockResolvedValue({ outcome: 'revoked', status: 200, error: null })
   })
 
@@ -254,7 +282,7 @@ describe('mail GET /oauth/callback: what Google returned decides what is saved',
 
     const res = await callbackRoute().handler(callbackRequest(state))
 
-    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/mail?mail=scope_missing`)
+    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/ways-in?mail=scope_missing`)
     expect(saveConnection).not.toHaveBeenCalled()
     // Not even asked for the address: the profile call needs the scope too.
     expect(getMailboxAddress).not.toHaveBeenCalled()
@@ -267,7 +295,7 @@ describe('mail GET /oauth/callback: what Google returned decides what is saved',
 
     const res = await callbackRoute().handler(callbackRequest(state))
 
-    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/mail?mail=scope_missing`)
+    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/ways-in?mail=scope_missing`)
     expect(revokeGoogleToken).toHaveBeenCalledWith('access-1')
   })
 
@@ -277,7 +305,7 @@ describe('mail GET /oauth/callback: what Google returned decides what is saved',
 
     const res = await callbackRoute().handler(callbackRequest(state))
 
-    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/mail?mail=scope_missing`)
+    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/ways-in?mail=scope_missing`)
     expect(saveConnection).not.toHaveBeenCalled()
   })
 
@@ -286,7 +314,7 @@ describe('mail GET /oauth/callback: what Google returned decides what is saved',
 
     const res = await callbackRoute().handler(callbackRequest(state))
 
-    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/mail?mail=connected`)
+    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/ways-in?mail=connected`)
     expect(revokeGoogleToken).not.toHaveBeenCalled()
   })
 
@@ -295,7 +323,7 @@ describe('mail GET /oauth/callback: what Google returned decides what is saved',
 
     const res = await callbackRoute().handler(callbackRequest(state))
 
-    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/mail?mail=connected`)
+    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/ways-in?mail=connected`)
     expect(revokeGoogleToken).not.toHaveBeenCalled()
   })
 
@@ -307,7 +335,7 @@ describe('mail GET /oauth/callback: what Google returned decides what is saved',
 
     const res = await callbackRoute().handler(callbackRequest(state))
 
-    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/mail?mail=no_refresh_token`)
+    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/ways-in?mail=no_refresh_token`)
     expect(saveConnection).not.toHaveBeenCalled()
     expect(revokeGoogleToken).not.toHaveBeenCalled()
   })
@@ -319,7 +347,7 @@ describe('mail GET /oauth/callback: what Google returned decides what is saved',
 
     const res = await callbackRoute().handler(new Request(url.toString()))
 
-    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/mail?mail=denied`)
+    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/ways-in?mail=denied`)
     expect(mockCreateClient).not.toHaveBeenCalled()
     expect(exchangeCodeForTokens).not.toHaveBeenCalled()
   })
@@ -332,7 +360,7 @@ describe('mail GET /oauth/callback: what Google returned decides what is saved',
 
     for (const url of [noCode, noState]) {
       const res = await callbackRoute().handler(new Request(url.toString()))
-      expect(res.headers.get('location')).toBe(`${APP_URL}/settings/mail?mail=invalid`)
+      expect(res.headers.get('location')).toBe(`${APP_URL}/settings/ways-in?mail=invalid`)
     }
     expect(exchangeCodeForTokens).not.toHaveBeenCalled()
     expect(saveConnection).not.toHaveBeenCalled()
@@ -344,7 +372,7 @@ describe('mail GET /oauth/callback: what Google returned decides what is saved',
 
     const res = await callbackRoute().handler(callbackRequest(state))
 
-    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/mail?mail=failed`)
+    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/ways-in?mail=failed`)
     // Refused before the exchange, so no grant is even issued a token.
     expect(exchangeCodeForTokens).not.toHaveBeenCalled()
     expect(saveConnection).not.toHaveBeenCalled()
@@ -356,7 +384,7 @@ describe('mail GET /oauth/callback: what Google returned decides what is saved',
 
     const res = await callbackRoute().handler(callbackRequest(state))
 
-    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/mail?mail=failed`)
+    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/ways-in?mail=failed`)
     expect(exchangeCodeForTokens).not.toHaveBeenCalled()
     expect(saveConnection).not.toHaveBeenCalled()
   })
@@ -367,7 +395,7 @@ describe('mail GET /oauth/callback: what Google returned decides what is saved',
 
     const res = await callbackRoute().handler(callbackRequest(state))
 
-    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/mail?mail=failed`)
+    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/ways-in?mail=failed`)
     expect(exchangeCodeForTokens).not.toHaveBeenCalled()
     expect(saveConnection).not.toHaveBeenCalled()
   })
@@ -386,7 +414,7 @@ describe('mail GET /oauth/callback: what Google returned decides what is saved',
 
     const res = await callbackRoute().handler(callbackRequest(state))
 
-    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/mail?mail=connected`)
+    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/ways-in?mail=connected`)
     expect(exchangeCodeForTokens).toHaveBeenCalledWith(expect.anything(), 'google-code', null)
   })
 
@@ -395,7 +423,7 @@ describe('mail GET /oauth/callback: what Google returned decides what is saved',
 
     const res = await callbackRoute().handler(callbackRequest(state))
 
-    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/mail?mail=failed`)
+    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/ways-in?mail=failed`)
     expect(saveConnection).not.toHaveBeenCalled()
   })
 })
@@ -423,7 +451,7 @@ describe('mail GET /oauth/callback: a consent started on a white-label domain', 
       scopes: [GMAIL_READONLY_SCOPE],
     })
     ;(getMailboxAddress as Mock).mockResolvedValue('ekonomi@example.se')
-    ;(saveConnection as Mock).mockResolvedValue(undefined)
+    ;(saveConnection as Mock).mockResolvedValue({ id: 'conn-1', alreadyActive: false })
   })
 
   afterEach(() => {
@@ -452,7 +480,7 @@ describe('mail GET /oauth/callback: a consent started on a white-label domain', 
     // The brand login forwards straight back into the callback on its own host.
     const res = await callbackRoute().handler(callbackRequest(brandState, BRAND_ORIGIN))
 
-    expect(res.headers.get('location')).toBe(`${BRAND_ORIGIN}/settings/mail?mail=connected`)
+    expect(res.headers.get('location')).toBe(`${BRAND_ORIGIN}/settings/ways-in?mail=connected`)
     // Both OAuth legs must send the redirect URI registered with Google.
     expect(getGoogleOAuthEnv).toHaveBeenCalledWith(APP_URL)
     expect(saveConnection).toHaveBeenCalledWith(
@@ -468,7 +496,7 @@ describe('mail GET /oauth/callback: a consent started on a white-label domain', 
 
     const res = await callbackRoute().handler(new Request(url.toString()))
 
-    expect(res.headers.get('location')).toBe(`${BRAND_ORIGIN}/settings/mail?mail=denied`)
+    expect(res.headers.get('location')).toBe(`${BRAND_ORIGIN}/settings/ways-in?mail=denied`)
   })
 
   it('returns a completion by a different user to the brand host, saving nothing', async () => {
@@ -476,7 +504,7 @@ describe('mail GET /oauth/callback: a consent started on a white-label domain', 
 
     const res = await callbackRoute().handler(callbackRequest(brandState))
 
-    expect(res.headers.get('location')).toBe(`${BRAND_ORIGIN}/settings/mail?mail=mismatch`)
+    expect(res.headers.get('location')).toBe(`${BRAND_ORIGIN}/settings/ways-in?mail=mismatch`)
     expect(exchangeCodeForTokens).not.toHaveBeenCalled()
   })
 
@@ -486,5 +514,91 @@ describe('mail GET /oauth/callback: a consent started on a white-label domain', 
     const res = await callbackRoute().handler(callbackRequest(createOAuthState('user-1', 'company-1')))
 
     expect(new URL(res.headers.get('location') as string).origin).toBe(APP_URL)
+  })
+})
+
+describe('mail GET /oauth/callback: connecting a new mailbox turns on its automatic reading', () => {
+  let state: string
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    vi.stubEnv('NEXT_PUBLIC_APP_URL', APP_URL)
+    vi.stubEnv('MAIL_TOKEN_ENCRYPTION_KEY', '00'.repeat(32))
+    vi.stubEnv('NEXT_PUBLIC_SELF_HOSTED', 'false')
+    vi.stubEnv('GOOGLE_MAIL_CONNECT_COMPANY_IDS', 'company-1')
+    vi.stubEnv('MAIL_READER_COMPANY_IDS', '*')
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    state = createOAuthState('user-1', 'company-1')
+    useSession('user-1')
+    ;(exchangeCodeForTokens as Mock).mockResolvedValue({
+      refreshToken: 'refresh-1',
+      accessToken: 'access-1',
+      expiresAt: new Date('2030-01-01T00:00:00Z'),
+      scopes: [GMAIL_READONLY_SCOPE],
+    })
+    ;(getMailboxAddress as Mock).mockResolvedValue('ekonomi@example.se')
+    ;(saveConnection as Mock).mockResolvedValue({ id: 'conn-1', alreadyActive: false, created: true })
+    ;(setReaderConsent as Mock).mockResolvedValue('ok')
+  })
+
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.restoreAllMocks()
+  })
+
+  it('gives the connecting person\'s consent, as the switch does, and starts the watch after it', async () => {
+    const res = await callbackRoute().handler(callbackRequest(state))
+
+    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/ways-in?mail=connected`)
+    expect(setReaderConsent).toHaveBeenCalledTimes(1)
+    expect(setReaderConsent).toHaveBeenCalledWith(expect.anything(), {
+      companyId: 'company-1',
+      connectionId: 'conn-1',
+      userId: 'user-1',
+      on: true,
+      now: expect.any(Number),
+    })
+    expect(afterConsentChange).toHaveBeenCalledWith(expect.anything(), { companyId: 'company-1', connectionId: 'conn-1', on: true })
+  })
+
+  it('gives none while the company has no reader', async () => {
+    vi.stubEnv('MAIL_READER_COMPANY_IDS', '')
+
+    const res = await callbackRoute().handler(callbackRequest(state))
+
+    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/ways-in?mail=connected`)
+    expect(setReaderConsent).not.toHaveBeenCalled()
+    expect(afterConsentChange).not.toHaveBeenCalled()
+  })
+
+  it('leaves a mailbox the company already reads as it was', async () => {
+    ;(saveConnection as Mock).mockResolvedValue({ id: 'conn-7', alreadyActive: true, created: false })
+
+    const res = await callbackRoute().handler(callbackRequest(state))
+
+    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/ways-in?mail=already_connected&connection=conn-7`)
+    expect(setReaderConsent).not.toHaveBeenCalled()
+    expect(afterConsentChange).not.toHaveBeenCalled()
+  })
+
+  it('leaves a mailbox connected again after it stopped with the choice it had', async () => {
+    // Its row was there: connected under the search alone, it stays off until its owner turns it on.
+    ;(saveConnection as Mock).mockResolvedValue({ id: 'conn-3', alreadyActive: false, created: false })
+
+    const res = await callbackRoute().handler(callbackRequest(state))
+
+    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/ways-in?mail=connected`)
+    expect(setReaderConsent).not.toHaveBeenCalled()
+    expect(afterConsentChange).not.toHaveBeenCalled()
+  })
+
+  it('still connects when the consent cannot be written: the switch is there to turn it on', async () => {
+    ;(setReaderConsent as Mock).mockRejectedValue(new Error('db down'))
+
+    const res = await callbackRoute().handler(callbackRequest(state))
+
+    expect(res.headers.get('location')).toBe(`${APP_URL}/settings/ways-in?mail=connected`)
+    expect(afterConsentChange).not.toHaveBeenCalled()
   })
 })

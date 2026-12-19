@@ -1,14 +1,17 @@
 'use client'
 
 import { useRef, useState } from 'react'
+import { useRouter } from 'next/navigation'
 import { useLocale, useTranslations } from 'next-intl'
 import { ArrowUpTrayIcon } from '@/components/icons'
 import { Button } from '@/components/ui/button'
+import { ToastAction } from '@/components/ui/toast'
 import { useToast } from '@/components/ui/use-toast'
-import { INBOX_UPLOAD_ACCEPT } from '@/lib/documents/upload-types'
+import { INBOX_UPLOAD_WITH_MAIL_ACCEPT, isSavedMailFile } from '@/lib/documents/upload-types'
 import { formatMegabytes, INBOX_MAX_UPLOAD_BYTES } from '@/lib/documents/upload-size'
+import { uploadAnswer, type UploadedFile } from '@/lib/inkorg/upload-answer'
 import { formatDateLong } from '@/lib/utils'
-import { uploadToInbox, type UploadDuplicate, type UploadOutcome } from './attach-underlag'
+import { uploadSavedMail, uploadToInbox, type UploadOutcome } from './attach-underlag'
 
 /**
  * Ladda upp, the page's primary action in the top bar: files chosen here
@@ -17,9 +20,14 @@ import { uploadToInbox, type UploadDuplicate, type UploadOutcome } from './attac
  * (uploadToInbox, the calls the Underlag workspace makes), and show up under
  * Behöver dig once they are read. Nothing is matched to a purchase here:
  * a file for a purchase is dropped on that purchase under Saknar underlag.
- * A file the company already had is not filed again: it joins the item that
- * came in first, and the toast says where that one is (PH 225), since a
- * booked item never shows under Behöver dig.
+ * The toast names the file and opens it where it is (Visa). A file the
+ * company already had is not filed again: it joins the item that came in
+ * first, and the toast says when that one came in and where it is now, on its
+ * verifikat, in the Inkorg or in Dokument, and opens it there (PH 225).
+ *
+ * A saved mail (.eml) goes up too, and is filed as the mail it is: its
+ * attachments and its body when that is the receipt (uploadSavedMail). One
+ * that holds nothing to file is answered with the words a mailed one gets.
  *
  * A large selection outruns the inbox's per-minute upload limit: the file
  * that meets it waits for the limit to reset and is sent again, and the
@@ -55,6 +63,7 @@ export function useInboxUpload(onUploaded: () => Promise<void>) {
   // The waiting and stopped wording is the Underlag workspace's, so both uploads say it alike.
   const tUpload = useTranslations('inbox_workspace')
   const locale = useLocale() === 'en' ? 'en' : 'sv'
+  const router = useRouter()
   const { toast } = useToast()
   const inputRef = useRef<HTMLInputElement | null>(null)
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
@@ -65,47 +74,95 @@ export function useInboxUpload(onUploaded: () => Promise<void>) {
     if (files.length === 0 || progress) return { sent: 0, failed: 0 }
     setProgress({ done: 0, total: files.length })
     const failures: Extract<UploadOutcome, { ok: false }>[] = []
-    const duplicates: UploadDuplicate[] = []
-    let uploaded = 0
+    // Every file that went in, a new one or one the company already had, with where it is now.
+    const landed: UploadedFile[] = []
+    // Saved mails that held nothing the inbox takes, that held only what the company had, and their parts past a mail's caps.
+    let nothingFiled = 0
+    let mailsHad = 0
+    let notTaken = 0
     // Set when the upload limit still refuses after waiting: this file and the rest are not uploaded.
     let stopped: { count: number; message: string } | null = null
     try {
       for (const [index, file] of files.entries()) {
-        const outcome = await uploadToInbox(file, locale, { onWait: setWaitSec })
+        const outcome = isSavedMailFile(file)
+          ? await uploadSavedMail(file, locale, { onWait: setWaitSec })
+          : await uploadToInbox(file, locale, { onWait: setWaitSec })
         if (!outcome.ok && outcome.reason === 'failed' && outcome.limited) {
           stopped = { count: files.length - index, message: outcome.message }
           break
         }
         if (!outcome.ok) failures.push(outcome)
-        else if (outcome.duplicateOf) duplicates.push(outcome.duplicateOf)
-        else uploaded += 1
+        else if ('nothingToFile' in outcome) {
+          notTaken += outcome.truncated
+          // A saved mail is filed as the mail it is; its parts land in Inkommande, as
+          // possibly several items, so the answer names no single one to open.
+          if (outcome.nothingToFile) nothingFiled += 1
+          else if (outcome.alreadyHad) mailsHad += 1
+          else landed.push({ name: file.name, place: { kind: 'inbox', voucher: null, href: null } })
+        } else {
+          landed.push({
+            name: file.name,
+            place: outcome.place,
+            ...(outcome.duplicateOf ? { alreadyHad: { receivedAt: outcome.duplicateOf.receivedAt } } : {}),
+          })
+        }
         setProgress((p) => (p ? { ...p, done: p.done + 1 } : p))
       }
     } finally {
       setProgress(null)
       setWaitSec(null)
     }
-    if (uploaded > 0) {
-      toast({ title: t('uploaded', { count: uploaded }), description: t('uploaded_body', { count: uploaded }) })
+    // Parts a saved mail's caps left unread, said calmly beside what went in, with what to do: upload them on their own.
+    const overCap = notTaken > 0 ? t('upload_mail_over_cap', { count: notTaken }) : null
+    // One toast for what went in: what happened first, then where it is, and one action that opens it there.
+    const answer = uploadAnswer(landed)
+    if (answer) {
+      const open = (label: string, href: string | null) =>
+        href ? (
+          <ToastAction altText={label} onClick={() => router.push(href)}>
+            {label}
+          </ToastAction>
+        ) : undefined
+      if (answer.kind === 'uploaded') {
+        toast({
+          title: answer.name ? t('uploaded_named', { name: answer.name }) : t('uploaded', { count: answer.count }),
+          description: [
+            t('uploaded_body', { count: answer.count }),
+            answer.alreadyHad + mailsHad > 0 ? t('uploaded_also_had', { count: answer.alreadyHad + mailsHad }) : null,
+            overCap,
+          ]
+            .filter(Boolean)
+            .join(' '),
+          action: open(t('upload_show'), answer.href),
+        })
+      } else {
+        const where = { name: answer.name, place: answer.place.kind, voucher: answer.place.voucher ?? '' }
+        toast({
+          title: t('upload_duplicate', { count: answer.count + mailsHad }),
+          description:
+            answer.count + mailsHad > 1
+              ? t('upload_duplicate_many_where', where)
+              : answer.receivedAt
+                ? t('upload_duplicate_where', { ...where, date: formatDateLong(answer.receivedAt, locale) })
+                : t('upload_duplicate_where_undated', where),
+          action: open(t('upload_open'), answer.href),
+        })
+      }
+      await onUploaded()
+    } else if (mailsHad > 0) {
+      // A saved mail sent again: nothing in it is filed twice, and the answer says so, not "uploaded".
+      toast({ title: t('upload_duplicate', { count: mailsHad }), description: overCap ?? t('upload_mail_already_had', { count: mailsHad }) })
+      await onUploaded()
     }
-    const duplicate = duplicates[0]
-    if (duplicate) {
-      const when = duplicate.receivedAt ? formatDateLong(duplicate.receivedAt, locale) : null
-      toast({
-        title: t('upload_duplicate', { count: duplicates.length }),
-        description:
-          duplicates.length > 1
-            ? t('upload_duplicate_many_body')
-            : when
-              ? t(`upload_duplicate_${duplicate.state}`, { date: when })
-              : t(`upload_duplicate_${duplicate.state}_undated`),
-      })
+    // A mail with nothing to file: what a mailed one is told, worded for an upload, calmly.
+    if (nothingFiled > 0) {
+      toast({ description: overCap ?? t('upload_mail_nothing') })
+      if (!answer && mailsHad === 0) await onUploaded()
     }
-    if (uploaded > 0 || duplicates.length > 0) await onUploaded()
     // The page shows one toast at a time: a stopped upload is the message that
     // stays, counting every file that did not go in (any earlier failure too),
     // with the limit's reason, which says when to try again.
-    const outcome = { sent: uploaded + duplicates.length, failed: failures.length + (stopped?.count ?? 0) }
+    const outcome = { sent: landed.length + mailsHad, failed: failures.length + (stopped?.count ?? 0) }
     if (stopped) {
       toast({
         title: tUpload('upload_queue_stopped_title'),
@@ -132,12 +189,12 @@ export function useInboxUpload(onUploaded: () => Promise<void>) {
   }
 
   const input = (
-    // The inbox route's own list (lib/documents/upload-types), as the workspace's upload uses.
+    // The inbox route's own list (lib/documents/upload-types), and a saved mail.
     <input
       ref={inputRef}
       type="file"
       multiple
-      accept={INBOX_UPLOAD_ACCEPT}
+      accept={INBOX_UPLOAD_WITH_MAIL_ACCEPT}
       className="hidden"
       onChange={(e) => {
         const files = Array.from(e.target.files ?? [])

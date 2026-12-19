@@ -105,7 +105,7 @@ function seed(options: { order?: Record<string, unknown>; linkedAfter?: boolean;
     transactions: [{ data: options.debit ?? arcimDebit() }, { data: [{ id: ARCIM.transactionId }] }], // read again, then the row claim
     supplier_invoices: [{ data: arcimInvoice() }, { data: [{ id: ARCIM.invoiceId }] }],
     company_settings: { data: { accounting_method: 'accrual' } },
-    cash_accounts: { data: { ledger_account: '1930' } },
+    cash_accounts: { data: { ledger_account: '1930', currency: 'SEK' } },
     supplier_invoice_payments: [{ data: { id: 'sip-9' } }],
     payment_match_log: { data: null },
     payment_order_events: { data: null },
@@ -302,6 +302,28 @@ describe('settleOrderWithDebit', () => {
     expect(await settle()).toMatchObject({ ok: false, reason: 'booking_failed', code: 'TARGET_PERIOD_LOCKED' })
     expect(db.findCalls('supplier_invoices', 'update')).toEqual([])
     expect(db.findCalls('supplier_invoice_payments', 'insert')).toEqual([])
+  })
+
+  it('books nothing when the order cannot be read again: booking_failed, never "not open"', async () => {
+    db.setTable('payment_orders', { data: null, error: { message: 'canceling statement due to statement timeout', code: '57014' } })
+
+    expect(await settle()).toEqual({ ok: false, reason: 'booking_failed', code: 'UNEXPECTED_ERROR' })
+    expect(mockCreateJournalEntry).not.toHaveBeenCalled()
+    expect(db.findCalls('supplier_invoice_payments', 'insert')).toEqual([])
+  })
+
+  it('books nothing when the debit cannot be read again: booking_failed, never "not open"', async () => {
+    db.setTable('transactions', { data: null, error: { message: 'canceling statement due to statement timeout', code: '57014' } })
+
+    expect(await settle()).toEqual({ ok: false, reason: 'booking_failed', code: 'UNEXPECTED_ERROR' })
+    expect(mockCreateJournalEntry).not.toHaveBeenCalled()
+  })
+
+  it('books nothing when the invoice cannot be read: booking_failed, never "not matchable"', async () => {
+    db.setTable('supplier_invoices', { data: null, error: { message: 'canceling statement due to statement timeout', code: '57014' } })
+
+    expect(await settle()).toEqual({ ok: false, reason: 'booking_failed', code: 'UNEXPECTED_ERROR' })
+    expect(mockCreateJournalEntry).not.toHaveBeenCalled()
   })
 
   it('never throws: an unexpected failure is a refusal', async () => {

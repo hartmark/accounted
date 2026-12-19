@@ -8,7 +8,7 @@ const otherAccountHintMock = vi.hoisted(() => vi.fn())
 const ombudReadAccessMock = vi.hoisted(() => vi.fn(async () => false))
 
 vi.mock('@/lib/extensions/_generated/enabled-extensions', () => ({
-  ENABLED_EXTENSION_IDS: new Set(['cloud-backup', 'skatteverket', 'arcim-migration']),
+  ENABLED_EXTENSION_IDS: new Set(['cloud-backup', 'skatteverket', 'arcim-migration', 'mail']),
 }))
 vi.mock('@/lib/notices/other-account-hint', () => ({
   shouldShowOtherAccountHint: otherAccountHintMock,
@@ -31,6 +31,7 @@ import {
   detectBrokenBankConnections,
   detectExpiringBankConnections,
   detectKivraActivationWaiting,
+  detectMailConnectionBroken,
   detectNoFiscalYear,
   detectOtherAccountHint,
   detectPosConnectionAction,
@@ -642,6 +643,7 @@ describe('never-throws contract', () => {
     await expect(detectNoFiscalYear(throwing, COMPANY)).resolves.toBeNull()
     await expect(detectPosConnectionAction(throwing, COMPANY)).resolves.toBeNull()
     await expect(detectKivraActivationWaiting(throwing, COMPANY, NOW)).resolves.toBeNull()
+    await expect(detectMailConnectionBroken(throwing, USER, COMPANY)).resolves.toBeNull()
   })
 })
 
@@ -657,14 +659,14 @@ describe('detectVoucherFilesMissing', () => {
   })
   const detect = () => detectVoucherFilesMissing(supabase, COMPANY, USER)
 
-  it('says how many verifikat lack their files and leads to the connection', async () => {
+  it('says for how many verifikat the files can be fetched and leads to the connection', async () => {
     enqueue(run())
     enqueue({ data: { id: 'consent-1' } })
     enqueue({ data: { role: 'member' } })
     await expect(detect()).resolves.toEqual({
       id: 'voucher_files_missing:consent-1',
       category: 'voucher_files_missing',
-      severity: 'warning',
+      severity: 'info',
       messageKey: 'voucher_files_missing',
       messageParams: { count: 1240, provider: 'Fortnox' },
       actionKey: 'voucher_files_missing_action',
@@ -699,6 +701,7 @@ describe('detectVoucherFilesMissing', () => {
     enqueue({ data: { role: 'owner' } })
     await expect(detect()).resolves.toMatchObject({
       id: 'voucher_files_missing:consent-2',
+      severity: 'info',
       messageKey: 'voucher_files_stopped',
       messageParams: { provider: 'Bokio' },
       actionHref: '/import?mode=migration',
@@ -832,6 +835,62 @@ describe('detectKivraActivationWaiting', () => {
   })
 })
 
+describe('detectMailConnectionBroken', () => {
+  it('reads only the caller\'s own mailboxes of the company that are not working', async () => {
+    enqueue({ data: [] })
+    await expect(detectMailConnectionBroken(supabase, USER, COMPANY)).resolves.toBeNull()
+    expect(findCalls('mail_connections', 'eq')).toEqual([
+      ['company_id', COMPANY],
+      ['connected_by', USER],
+    ])
+    expect(findCalls('mail_connections', 'neq')).toEqual([['status', 'active']])
+    // Safe columns only: never a token.
+    expect(String(findCall('mail_connections', 'select')?.[0])).not.toContain('token')
+  })
+
+  it('names the one mailbox that stopped, and leads to Vägar in to connect it again', async () => {
+    enqueue({ data: [{ id: 'm1', email_address: 'anna@example.se', status: 'needs_reconsent' }] })
+    await expect(detectMailConnectionBroken(supabase, USER, COMPANY)).resolves.toEqual({
+      id: 'mail_connection_broken:m1=needs_reconsent',
+      category: 'mail_connection_broken',
+      severity: 'warning',
+      messageKey: 'mail_connection_broken_one',
+      messageParams: { address: 'anna@example.se' },
+      actionKey: 'mail_connection_broken_action',
+      actionHref: '/settings/ways-in',
+    })
+  })
+
+  it('counts several, under one bounded id that does not depend on their order', async () => {
+    const rows = [
+      { id: 'm1', email_address: 'a@example.se', status: 'needs_reconsent' },
+      { id: 'm2', email_address: 'b@example.se', status: 'revoked' },
+    ]
+    enqueue({ data: rows })
+    const first = await detectMailConnectionBroken(supabase, USER, COMPANY)
+    enqueue({ data: [...rows].reverse() })
+    const second = await detectMailConnectionBroken(supabase, USER, COMPANY)
+    expect(first).toMatchObject({ messageKey: 'mail_connection_broken_many', messageParams: { count: 2 } })
+    expect(first?.id).toMatch(/^mail_connection_broken:2@[0-9a-f]{8}$/)
+    expect(second?.id).toBe(first?.id)
+  })
+
+  it('soft-fails to null on query error', async () => {
+    enqueue({ error: { message: 'boom' } })
+    await expect(detectMailConnectionBroken(supabase, USER, COMPANY)).resolves.toBeNull()
+  })
+
+  it('has its wording in both locales, naming the address and nothing about reading', () => {
+    for (const locale of ['sv', 'en']) {
+      const { notices } = JSON.parse(readFileSync(`src/messages/${locale}.json`, 'utf8')) as { notices: Record<string, string> }
+      for (const key of ['mail_connection_broken_one', 'mail_connection_broken_many', 'mail_connection_broken_action']) {
+        expect(notices[key], `${locale}.${key}`).toBeTruthy()
+      }
+      expect(notices.mail_connection_broken_one).toContain('{address}')
+    }
+  })
+})
+
 describe('detectNoFiscalYear', () => {
   // The state a migration reset leaves behind: the replacement company has a
   // chart and its settings but no fiscal period, and its owner may book by
@@ -864,29 +923,33 @@ describe('detectNoFiscalYear', () => {
 })
 
 describe('detectSkvUnexplained', () => {
-  const latest = (unexplained: number | null, external: number | null = 1000) => ({
+  // NOW is 2026-08-19; the saldo was read that morning unless a test says otherwise.
+  const latest = (unexplained: number | null, external: number | null = 1000, asOf = '2026-08-19T04:00:00Z') => ({
     key: 'skattekonto_reconciliation_latest',
     value: {
-      as_of: '2026-08-19T04:00:00Z',
-      computed_at: '2026-08-19T04:00:05Z',
+      as_of: asOf,
+      computed_at: asOf,
       external_balance: external,
       ledger_balance: 900,
       unexplained_difference: unexplained,
       counts: { proposed: 0, unmatched_external: 1, unmatched_ledger: 0 },
     },
   })
+  const connected = () => enqueue({ data: [{ id: 'token-1' }] })
+  const notConnected = () => enqueue({ data: [] })
 
   it('returns null without a persisted summary or within tolerance', async () => {
     enqueue({ data: [] })
-    await expect(detectSkvUnexplained(supabase, COMPANY)).resolves.toBeNull()
+    await expect(detectSkvUnexplained(supabase, COMPANY, NOW)).resolves.toBeNull()
     reset()
     enqueue({ data: [latest(0.4)] })
-    await expect(detectSkvUnexplained(supabase, COMPANY)).resolves.toBeNull()
+    await expect(detectSkvUnexplained(supabase, COMPANY, NOW)).resolves.toBeNull()
   })
 
   it('surfaces the unexplained amount with a whole-krona discriminator and the reconciliation link', async () => {
     enqueue({ data: [latest(-1234.56)] })
-    const notice = await detectSkvUnexplained(supabase, COMPANY)
+    connected()
+    const notice = await detectSkvUnexplained(supabase, COMPANY, NOW)
     expect(notice).toMatchObject({
       id: 'skv_unexplained:-1235',
       category: 'skv_unexplained',
@@ -897,15 +960,57 @@ describe('detectSkvUnexplained', () => {
     })
     expect(String(notice?.messageParams?.amount)).toMatch(/1.?234/)
     expect(mockSupabase.from).toHaveBeenCalledWith('extension_data')
+    expect(findCall('skatteverket_tokens', 'eq')).toEqual(['company_id', COMPANY])
   })
 
   it('honours the configured drift tolerance', async () => {
     enqueue({ data: [latest(40), { key: 'skattekonto_drift_tolerance', value: 50 }] })
-    await expect(detectSkvUnexplained(supabase, COMPANY)).resolves.toBeNull()
+    await expect(detectSkvUnexplained(supabase, COMPANY, NOW)).resolves.toBeNull()
+  })
+
+  // The summary is rewritten only by a successful sync: once the syncs stop,
+  // its figure is history, by the reconciliation's own staleness rule.
+  it('stays quiet on a summary whose saldo is older than the stale limit, and speaks on the last fresh day', async () => {
+    enqueue({ data: [latest(500, 1000, '2026-08-11T04:00:00Z')] })
+    connected()
+    await expect(detectSkvUnexplained(supabase, COMPANY, NOW)).resolves.toBeNull()
+    reset()
+    enqueue({ data: [latest(500, 1000, '2026-08-12T04:00:00Z')] })
+    connected()
+    await expect(detectSkvUnexplained(supabase, COMPANY, NOW)).resolves.toMatchObject({ id: 'skv_unexplained:+500' })
+  })
+
+  it('stays quiet on a summary without a readable date', async () => {
+    for (const asOf of ['', 'not a date']) {
+      reset()
+      enqueue({ data: [latest(500, 1000, asOf)] })
+      connected()
+      await expect(detectSkvUnexplained(supabase, COMPANY, NOW)).resolves.toBeNull()
+    }
+  })
+
+  it('stays quiet for a company no longer connected to Skatteverket, however fresh the summary', async () => {
+    enqueue({ data: [latest(500)] })
+    notConnected()
+    await expect(detectSkvUnexplained(supabase, COMPANY, NOW)).resolves.toBeNull()
+    expect(ombudReadAccessMock).toHaveBeenCalledWith(COMPANY)
+  })
+
+  it('counts an ombud grant as a connection, like the reconciliation', async () => {
+    enqueue({ data: [latest(500)] })
+    notConnected()
+    ombudReadAccessMock.mockResolvedValueOnce(true)
+    await expect(detectSkvUnexplained(supabase, COMPANY, NOW)).resolves.toMatchObject({ id: 'skv_unexplained:+500' })
+  })
+
+  it('keeps the notice when the connection cannot be read: a failed read is never "not connected"', async () => {
+    enqueue({ data: [latest(500)] })
+    enqueue({ error: { message: 'boom' } })
+    await expect(detectSkvUnexplained(supabase, COMPANY, NOW)).resolves.toMatchObject({ id: 'skv_unexplained:+500' })
   })
 
   it('soft-fails to null on a query error', async () => {
     enqueue({ error: { message: 'boom' } })
-    await expect(detectSkvUnexplained(supabase, COMPANY)).resolves.toBeNull()
+    await expect(detectSkvUnexplained(supabase, COMPANY, NOW)).resolves.toBeNull()
   })
 })

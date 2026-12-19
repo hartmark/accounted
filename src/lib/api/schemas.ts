@@ -153,6 +153,7 @@ import { amountOnlyIssueField, amountOnlyLineIssue, AMOUNT_ONLY_LINE_MESSAGES } 
 import { SEND_ORDER_WAYS } from '@/lib/invoices/send-order'
 import { CUSTOMER_PEPPOL_ID_MESSAGES, parseCustomerPeppolId } from '@/lib/invoices/peppol-identifiers'
 import { VoucherWhoFilterSchema } from '@/lib/bookkeeping/voucher-actor'
+import { JOURNAL_ENTRY_SOURCE_TYPES } from '@/lib/bookkeeping/journal-entry-source-types'
 import { PAY_TYPE_ITEM_TYPES } from '@/lib/salary/pay-type-item-types'
 
 export const SIECreateAccountsSchema = z.object({
@@ -173,7 +174,7 @@ export const SIEJobOptionsSchema = z.object({
   onlyUsedAccounts: z.boolean().optional(),
   // 'append' adds only the file's vouchers the year's import does not hold,
   // as their own batch (issue #108, lib/import/sie-append.ts).
-  onExistingPeriod: z.enum(['block','replace','append']).default('block'),
+  onExistingPeriod: z.enum(['block','replace','append','incremental']).default('block'),
   supersedesImportId: z.string().uuid().optional(),
   // Append only: also book the vouchers that match a posted entry's date and
   // lines but carry no matching source number (skipped by default).
@@ -499,45 +500,7 @@ export const TransactionCategorySchema = z.enum([
   'uncategorized',
 ])
 
-export const JournalEntrySourceTypeSchema = z.enum([
-  'manual',
-  'bank_transaction',
-  'invoice_created',
-  'invoice_paid',
-  'invoice_cash_payment',
-  'credit_note',
-  'salary_payment',
-  'opening_balance',
-  'year_end',
-  'storno',
-  'correction',
-  'import',
-  'system',
-  'tax_account',
-  'inbox_item',
-  'supplier_invoice_registered',
-  'supplier_invoice_paid',
-  'supplier_invoice_cash_payment',
-  'supplier_invoice_privately_paid',
-  'supplier_credit_note',
-  'currency_revaluation',
-  'reminder_fee',
-  'accrual',
-  'result_appropriation',
-  'rot_rut_payout',
-  'vat_settlement',
-  'stripe_payout',
-  'webshop_order',
-  'expense_claim',
-  'expense_payout',
-  'rot_rut_reclaim',
-  'pos_daily_sales',
-  'collection_settlement',
-  'customer_loss',
-  'counterparty_setoff',
-  'rot_rut_reclassification',
-  'spend_item',
-])
+export const JournalEntrySourceTypeSchema = z.enum(JOURNAL_ENTRY_SOURCE_TYPES)
 
 /** Query params for GET /api/bookkeeping/voucher-sequences/next. */
 export const VoucherSequenceNextQuerySchema = z.object({
@@ -1043,9 +1006,21 @@ export const UpdateInvoiceSchema = CreateInvoiceBaseSchema
   .superRefine(refineRotRutLineCompleteness)
   .superRefine(refineQuoteFields)
 
+/**
+ * The rows of the original a partial credit takes, each for a quantity in the
+ * row's own unit (lib/invoices/partial-credit.ts): the credit page's lines,
+ * as POST /api/v1/.../invoices/{id}/credit takes them.
+ */
+const CreditNoteLinesSchema = z
+  .array(z.object({ line_id: uuid, quantity: z.number().finite().positive() }))
+  .min(1)
+  .max(500)
+
 export const CreateCreditNoteSchema = z.object({
   credited_invoice_id: uuid,
   reason: z.string().optional(),
+  // Absent: the credit note mirrors the whole invoice.
+  lines: CreditNoteLinesSchema.optional(),
 })
 
 // A date field of a form being filled in: empty means "not set yet"; an
@@ -1100,11 +1075,13 @@ const PreviewInvoiceItemSchema = z.object({
  *
  * credited_invoice_id previews the kreditfaktura of that invoice: its rows
  * and amounts come from the original, as POST /api/invoices creates it, and
- * notes is the reason printed on it.
+ * notes is the reason printed on it. With lines, only those rows for
+ * those quantities (a partial credit).
  */
 export const InvoicePreviewSchema = z.object({
   customer_id: z.union([uuid, z.literal('')]).nullish().transform((v) => v || null),
   credited_invoice_id: uuid.nullish(),
+  lines: CreditNoteLinesSchema.nullish(),
   document_type: InvoiceDocumentTypeSchema.optional(),
   // The predicted number the editor shows ("får nummer N när den skickas").
   invoice_number: z.string().max(64).nullish(),
@@ -3159,7 +3136,7 @@ export const BookTransactionSchema = z
 
 // ── Webshop orders (Orders page) ──────────────────────────────
 
-export const WebshopPlatformSchema = z.enum(['woocommerce', 'shopify', 'zettle', 'kustom', 'api'])
+export const WebshopPlatformSchema = z.enum(['woocommerce', 'shopify', 'nyehandel', 'zettle', 'kustom', 'api'])
 
 export const WebshopOrdersListQuerySchema = z.object({
   platform: WebshopPlatformSchema.optional(),
@@ -3976,6 +3953,19 @@ const OneClickAnswerFields = {
 export const InboxItemBookingPlanQuerySchema = z.object(OneClickAnswerFields)
 
 /**
+ * GET /api/inkorg/context: the affär an opened item is, by exactly one of
+ * its inbox item (a document) or its bank row (a purchase under Saknar
+ * underlag), as gnubok_get_affar_context takes it.
+ */
+export const AffarContextQuerySchema = z.object({
+  inbox_item_id: uuid.optional(),
+  transaction_id: uuid.optional(),
+}).refine((query) => !query.inbox_item_id !== !query.transaction_id, {
+  message: 'Give exactly one of inbox_item_id and transaction_id',
+  path: ['inbox_item_id'],
+})
+
+/**
  * POST /api/inkorg/items/:id/book: the plan's preview token, the answers it
  * was planned with, and the bank row the page showed. After a
  * VOUCHER_NEEDS_CONFIRMATION answer the person read, the same request again
@@ -4134,7 +4124,13 @@ export const CreateCashAccountSchema = z.object({
   currency: CurrencySchema,
   ledger_account: z.string().regex(/^19[2-9]\d$/, 'Bankkonton bokförs på 1920-1999').optional(),
   invoice_payee: z.boolean().optional(),
-  payee: InvoicePaymentAccountSchema.optional(),
+  // An account that is never shown on invoices may carry a bank's own shorter number (an Avanza
+  // kapitalförsäkring has five digits); one customers pay to keeps 6-12, checked below.
+  payee: InvoicePaymentAccountSchema.extend({
+    account_number: z.string().regex(/^\d{4,12}$/, 'Kontonummer måste vara 4-12 siffror').nullable().optional().or(z.literal('')),
+  }).optional(),
+  /** The bank's reference for an account without an account number (an OCR, digits). */
+  external_reference: z.string().regex(/^\d{4,25}$/, 'Referensen ska vara 4-25 siffror').optional(),
 }).strict()
 
 const CARD_LEDGER_MESSAGE = `Ett företagskort bokförs på ${CARD_LEDGER_RANGE_TEXT}`
@@ -4193,6 +4189,9 @@ export const CreateCashAccountRequestSchema = CreateCashAccountSchema.extend({
   if (value.ledger_account !== undefined && !/^19[2-9]\d$/.test(value.ledger_account)) {
     issue('ledger_account', 'Bankkonton bokförs på 1920-1999')
   }
+  if (value.invoice_payee !== false && value.payee?.account_number && !/^\d{6,12}$/.test(value.payee.account_number)) {
+    issue('payee', 'Kontonummer måste vara 6-12 siffror för ett konto som visas på fakturor')
+  }
   if (value.card_issuer !== undefined) issue('card_issuer', 'Bara ett företagskort har kortutgivare')
   if (value.card_last4 !== undefined) issue('card_last4', 'Bara ett företagskort har kortsiffror')
   if (value.voucher_series !== undefined) issue('voucher_series', 'Sätt verifikationsserien på kontot efteråt')
@@ -4229,6 +4228,7 @@ export function splitCreateCashAccountRequest(
       ...(request.ledger_account !== undefined ? { ledger_account: request.ledger_account } : {}),
       ...(request.invoice_payee !== undefined ? { invoice_payee: request.invoice_payee } : {}),
       ...(request.payee !== undefined ? { payee: request.payee } : {}),
+      ...(request.external_reference !== undefined ? { external_reference: request.external_reference } : {}),
     },
   }
 }
@@ -7172,6 +7172,12 @@ export const DecideEmployeeExpenseReportSchema = z.discriminatedUnion('decision'
   }),
 ])
 
+/** A person who may report expenses without being employed (lib/expenses/expense-submitters.ts). */
+export const AddExpenseSubmitterSchema = z.object({
+  name: z.string().trim().min(1).max(200),
+  email: z.string().trim().max(254).email(),
+})
+
 export const CreateExpensePayoutSchema = z.object({
   claim_ids: z.array(uuid).min(1).max(200),
   payout_date: saneIsoDate,
@@ -7299,6 +7305,7 @@ export const BANK_FILE_FORMAT_IDS = [
   'pleo',
   'generic_csv',
   'camt053',
+  'bokio',
 ] as const satisfies readonly BankFileFormatId[]
 
 /**

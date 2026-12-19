@@ -10,7 +10,7 @@ import {
 import { resolveSkattekontoAccount, type SkattekontoLedgerAccount } from '@/lib/skatteverket/skattekonto-account'
 import { readSkatteverketConnection, type SkatteverketConnectionState } from '@/lib/skatteverket/connection-state'
 import { loadImportedStornoPairs } from '@/lib/skatteverket/skattekonto-cancelled-entries'
-import { isSkattekontoRowBeforeHistory } from '@/lib/skatteverket/skattekonto-open-rows'
+import { isSkattekontoRowBeforeHistory, whereSkatteverketRow, whereSkattekontoRowOpen } from '@/lib/skatteverket/skattekonto-open-rows'
 import { readSkattekontoInBooksOrDefault } from '@/lib/company/skattekonto-in-books'
 import { createLogger } from '@/lib/logger'
 import { roundOre } from '@/lib/money'
@@ -25,8 +25,8 @@ import {
 import { resolveLedgerSettlements, type LedgerSettlementMember } from './ledger-settlement-store'
 import {
   AWAITING_EXTERNAL_DAYS,
+  isOutsideTruthStale,
   SKATTEKONTO_ACCOUNT_KEY,
-  STALE_AFTER_DAYS,
   type BridgeLine,
   type ReconciliationItem,
   type ReconciliationProposal,
@@ -204,6 +204,11 @@ export interface SkattekontoPlannedHold {
   /** The earliest and latest date among the rows and the verifikat. */
   from_date: string
   to_date: string
+  /**
+   * Other open verifikat of the same amount, in date order, that the rows
+   * could belong to just as well: the link is not proposed, a person picks.
+   */
+  rivals?: SkattekontoCoveringEntry[]
 }
 
 /**
@@ -312,15 +317,18 @@ async function readSnapshot(
   return { saldo: roundOre(saldo), fetchedAt }
 }
 
+/** The company's rows on Skatteverket's side: a Kronofogden-only row moves no saldo here (whereSkatteverketRow). */
 async function fetchRows(supabase: SupabaseClient, companyId: string): Promise<SkattekontoRow[]> {
   return fetchAllRows<SkattekontoRow>(
     ({ from, to }) =>
-      supabase
-        .from('skattekonto_transactions')
-        .select(
-          'id, transaktionsdatum, forfallodatum, transaktionstext, belopp_skatteverket, status, journal_entry_id, suggested_journal_entry_id, is_ignored',
-        )
-        .eq('company_id', companyId)
+      whereSkatteverketRow(
+        supabase
+          .from('skattekonto_transactions')
+          .select(
+            'id, transaktionsdatum, forfallodatum, transaktionstext, belopp_skatteverket, status, journal_entry_id, suggested_journal_entry_id, is_ignored',
+          )
+          .eq('company_id', companyId),
+      )
         .order('transaktionsdatum', { ascending: true })
         .order('id', { ascending: true })
         .range(from, to),
@@ -548,7 +556,8 @@ function proposalFrom(
  * holds it and, for a group, every row of it (external_ids), so linking the
  * proposal links the group as one exact N:1 pair. The counts move with the
  * rows whether they are in the window or not; the bridge counts both buckets
- * on one line and no total changes.
+ * on one line and no total changes. A link with rivals is not passed in: its
+ * rows stay in unmatched_external, marked covered_by_ledger.
  */
 function proposeLedgerPlan(input: {
   planned: PlannedLedgerLink[]
@@ -592,6 +601,19 @@ function proposeLedgerPlan(input: {
   items.proposed = [...items.proposed, ...moved]
     .sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))
     .slice(0, MAX_ITEMS_PER_BUCKET)
+}
+
+/** An open verifikat as the cover and the plan list it. */
+function toCoveringEntry({ head, amount }: { head: EntryHead; amount: number }): SkattekontoCoveringEntry {
+  return {
+    journal_entry_id: head.id,
+    voucher_number: head.voucher_number,
+    voucher_series: head.voucher_series,
+    entry_date: head.entry_date,
+    description: head.description ?? '',
+    status: head.status,
+    open_amount: amount,
+  }
 }
 
 /** Holder ids listed per verifikat (held_by_uncounted_rows); the count and amount cover all of them. */
@@ -710,7 +732,7 @@ export async function getSkattekontoReconciliationStatus(
 
   const cutoffDate = snapshot ? toIsoDate(snapshot.fetchedAt) : today
   const asOf = snapshot ? snapshot.fetchedAt.toISOString() : new Date(today + 'T00:00:00Z').toISOString()
-  const stale = !snapshot || daysBetweenIso(cutoffDate, today) > STALE_AFTER_DAYS
+  const stale = isOutsideTruthStale(snapshot ? asOf : null, today)
 
   // The IB floor (see the function doc). When it cannot be read the balances
   // are not computed at all: an unfloored sum may count prior years twice.
@@ -1259,29 +1281,30 @@ export async function getSkattekontoReconciliationStatus(
     })
     const openById = new Map(openEntries.map((e) => [e.head.id, e]))
     proposeLedgerPlan({
-      planned,
+      planned: planned.filter((link) => !link.rival_entry_ids),
       heads: new Map(openEntries.map((e) => [e.head.id, e.head])),
       items,
       counts,
       account,
     })
+    const unproposedIds = new Set(planned.flatMap((link) => (link.rival_entry_ids ? link.event_ids : [])))
+    for (const item of items.unmatched_external) {
+      if (unproposedIds.has(item.item_id)) item.covered_by_ledger = true
+    }
     for (const link of planned) {
       const open = openById.get(link.journal_entry_id)
       if (!open) continue
+      const rivals = (link.rival_entry_ids ?? []).flatMap((id) => {
+        const rival = openById.get(id)
+        return rival ? [toCoveringEntry(rival)] : []
+      })
       const hold: SkattekontoPlannedHold = {
-        entry: {
-          journal_entry_id: open.head.id,
-          voucher_number: open.head.voucher_number,
-          voucher_series: open.head.voucher_series,
-          entry_date: open.head.entry_date,
-          description: open.head.description ?? '',
-          status: open.head.status,
-          open_amount: open.amount,
-        },
+        entry: toCoveringEntry(open),
         event_ids: link.event_ids,
         total: link.total,
         from_date: link.from_date,
         to_date: link.to_date,
+        ...(rivals.length > 0 ? { rivals } : {}),
       }
       for (const id of link.event_ids) plannedHolds.set(id, hold)
     }
@@ -1311,15 +1334,7 @@ export async function getSkattekontoReconciliationStatus(
       event_ids: coveredEvents.map((e) => e.id),
       event_count: coveredEvents.length,
       event_total: coveredEvents.reduce((sum, e) => roundOre(sum + e.amount), 0),
-      entries: coveringEntries.map(({ head, amount }) => ({
-        journal_entry_id: head.id,
-        voucher_number: head.voucher_number,
-        voucher_series: head.voucher_series,
-        entry_date: head.entry_date,
-        description: head.description ?? '',
-        status: head.status,
-        open_amount: amount,
-      })),
+      entries: coveringEntries.map(toCoveringEntry),
       entry_total: coveringEntries.reduce((sum, e) => roundOre(sum + e.amount), 0),
     }
     const coveredIds = new Set(cover.event_ids)
@@ -1452,4 +1467,76 @@ export async function getSkattekontoReconciliationStatus(
   openLedgerOfStatus.set(result, openLedger)
   plannedHoldsOfStatus.set(result, plannedHolds)
   return result
+}
+
+/** A skattekonto row as Konton's balance including unbooked rows reads it (lib/reconciliation/unbooked-balance.ts). */
+export interface SkattekontoBalanceRow {
+  id: string
+  transaktionsdatum: string
+  forfallodatum: string | null
+  belopp_skatteverket: number | string
+}
+
+/**
+ * The skattekonto rows not booked yet, dated from `openingDate` (the account's latest IB; null:
+ * none) through `today`: the open rows (skattekonto-open-rows.ts) and the upcoming charges no
+ * verifikat holds that are due by `today` (forfallodatum, else the transaction day). Each read
+ * takes at most `maxRows` rows. Throws on a failed read and when a read holds more than
+ * `maxRows`: a balance that silently left rows out would be wrong without a sign.
+ */
+export async function readUnbookedSkattekontoRows(
+  supabase: SupabaseClient,
+  companyId: string,
+  today: string,
+  options: { openingDate: string | null; maxRows: number },
+): Promise<{ open: SkattekontoBalanceRow[]; upcoming: SkattekontoBalanceRow[] }> {
+  const { openingDate, maxRows } = options
+  const open = await fetchAllRows<SkattekontoBalanceRow>(
+    ({ from, to }) =>
+      whereSkattekontoRowOpen(
+        supabase.from('skattekonto_transactions').select('id, transaktionsdatum, forfallodatum, belopp_skatteverket').eq('company_id', companyId),
+        openingDate,
+      )
+        .lte('transaktionsdatum', today)
+        .order('id', { ascending: true })
+        .range(from, to),
+    { dedupeBy: (r) => r.id, maxRows: maxRows + 1 },
+  )
+  if (open.length > maxRows) throw new Error(`more than ${maxRows} open skattekonto rows`)
+  // Due on (forfallodatum, else the transaction day) within [openingDate, today]: two reads, one
+  // per due column (a NULL forfallodatum fails its lte), so every filter names a literal column.
+  const [upcomingWithDueDate, upcomingWithoutDueDate] = await Promise.all([
+    fetchAllRows<SkattekontoBalanceRow>(
+      ({ from, to }) => {
+        const due = supabase
+          .from('skattekonto_transactions')
+          .select('id, transaktionsdatum, forfallodatum, belopp_skatteverket')
+          .eq('company_id', companyId)
+          .eq('status', 'upcoming')
+          .is('journal_entry_id', null)
+          .eq('is_ignored', false)
+          .lte('forfallodatum', today)
+        return (openingDate ? due.gte('forfallodatum', openingDate) : due).order('id', { ascending: true }).range(from, to)
+      },
+      { dedupeBy: (r) => r.id, maxRows: maxRows + 1 },
+    ),
+    fetchAllRows<SkattekontoBalanceRow>(
+      ({ from, to }) => {
+        const undated = supabase
+          .from('skattekonto_transactions')
+          .select('id, transaktionsdatum, forfallodatum, belopp_skatteverket')
+          .eq('company_id', companyId)
+          .eq('status', 'upcoming')
+          .is('journal_entry_id', null)
+          .eq('is_ignored', false)
+          .is('forfallodatum', null)
+          .lte('transaktionsdatum', today)
+        return (openingDate ? undated.gte('transaktionsdatum', openingDate) : undated).order('id', { ascending: true }).range(from, to)
+      },
+      { dedupeBy: (r) => r.id, maxRows: maxRows + 1 },
+    ),
+  ])
+  const upcoming = [...upcomingWithDueDate, ...upcomingWithoutDueDate].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+  if (upcoming.length > maxRows) throw new Error(`more than ${maxRows} upcoming skattekonto rows`)
+  return { open, upcoming }
 }

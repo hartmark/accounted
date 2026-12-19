@@ -12,8 +12,13 @@
  *   - purpose: the purpose and nature of the business relationship (3 kap. 12 §);
  *   - identity_methods, identity_note: how identity was checked (3 kap. 7 §);
  *   - beneficial_owners: the company's own beneficial owner assessment in force
- *     then (3 kap. 8 §), linked by the database, never copied.
+ *     then (3 kap. 8 §), linked by the database, never copied;
+ *   - register_check: the byrå's own search in Bolagsverket's registers, the
+ *     least an investigation of the beneficial owner must be (3 kap. 8 §),
+ *     linked by the database (public.byra_client_register_checks).
  */
+
+import type { RegisterFacts } from '@/lib/company-lookup/register-facts'
 
 /** Mirrors byra_client_kyc_risk_level. */
 export const KYC_RISK_LEVELS = ['low', 'normal', 'high'] as const
@@ -35,6 +40,33 @@ export interface KycBeneficialOwners {
   names: string[]
 }
 
+/** What Bolagsverket's registers said when the byrå read them for the client. Names only, never a personnummer. */
+export interface KycRegisterCheck {
+  id: string
+  facts: RegisterFacts
+  /** The day it was read in Sweden (YYYY-MM-DD). */
+  checked_on: string
+}
+
+/** A byrå's reads of the registers when they are used up (lib/clients/register-allowance.ts). */
+export interface RegisterLimit {
+  /** The reads the byrå had this cycle. */
+  allowance: number
+  /** Whether one more client whose firmatecknare identifies gives one more read. */
+  can_earn: boolean
+  /** The day new reads come (YYYY-MM-DD). */
+  frees_on: string
+}
+
+/** What asking the registers about one client answers. */
+export type RegisterCheckAnswer =
+  | { status: 'checked'; check: KycRegisterCheck }
+  /** The registers hold no company under the client's number. */
+  | { status: 'not_found' }
+  /** No number the registers know a company by (an enskild firma, or none entered). */
+  | { status: 'not_applicable' }
+  | ({ status: 'limit_reached' } & RegisterLimit)
+
 /** One kundkännedom record, as the drawer shows it. */
 export interface KycRecord {
   id: string
@@ -47,6 +79,8 @@ export interface KycRecord {
   identity_note: string | null
   /** Null when the company had no assessment when the record was made. */
   beneficial_owners: KycBeneficialOwners | null
+  /** Null when the byrå had not read the registers when the record was made. */
+  register_check: KycRegisterCheck | null
   /** Who made it: their name or e-mail, null when it cannot be read. */
   created_by_name: string | null
   created_at: string
@@ -59,8 +93,37 @@ export interface ClientKycView {
   records: KycRecord[]
   /** The company's latest beneficial owner assessment now, null when it has none and for a former client, which takes no new record. */
   beneficial_owners: KycBeneficialOwners | null
+  /** The byrå's latest register check of the client, which a new record links to while it is recent; null when there is none and for a former client. */
+  register_check: KycRegisterCheck | null
+  /**
+   * Whether a new record offers to read the registers: the client is a legal
+   * person the registers know by its number, the caller may write, and there
+   * is no check, or the latest is older than REGISTER_CHECK_FRESH_DAYS or of
+   * another number.
+   */
+  register_check_due: boolean
   /** The caller may make a new record: a viewer of the client reads only. */
   can_write: boolean
+  /**
+   * The client's own answer on its connect link (public.client_connect_identities):
+   * who identified with BankID, when, whether the register lists them as
+   * signing for the company, and their answer to the PEP question. Input to
+   * the byrå's assessment, which stays the byrå's. Null when nobody has
+   * identified on a link.
+   */
+  client_answer: ClientKycAnswer | null
+}
+
+/** A person's own BankID identification and PEP answer on the client connect link. */
+export interface ClientKycAnswer {
+  name: string
+  signatory: boolean
+  /** The day they identified in Sweden (YYYY-MM-DD). */
+  identified_on: string
+  /** Null when they identified but did not answer the question. */
+  pep: boolean | null
+  /** Which post, in their own words, when the answer is yes. */
+  pep_note: string | null
 }
 
 /** The record in force of a client, for the client list's column. */

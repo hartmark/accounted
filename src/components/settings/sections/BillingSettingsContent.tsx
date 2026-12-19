@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { useSearchParams } from 'next/navigation'
 import { useLocale, useTranslations } from 'next-intl'
 import { CheckIcon, ChevronDownIcon } from '@/components/icons'
 import { AttnLine } from '@/components/ui/attn-line'
@@ -36,7 +37,7 @@ import { UPGRADE_REASONS, type UpgradeReason } from '@/lib/entitlements/upgrade-
 // What the paid tier unlocks: the external connections. One item per PAID
 // capability in lib/entitlements/keys.ts (bank_sync, skatteverket,
 // email_send, and stripe_payments + woocommerce_sync + shopify_sync +
-// zettle_sync as one "payments and webshop" item). Keep in step with
+// nyehandel_sync + zettle_sync as one "payments and webshop" item). Keep in step with
 // PAID_CAPABILITIES when a key is added. Bank payments have no key of their
 // own (they ride bank_sync, lib/payments/orders/switched-on.ts) but get an
 // item of their own, under the name Kopplingar gives them: "Bankkoppling"
@@ -247,11 +248,13 @@ function BillingCoreContent({ reason }: { reason: UpgradeReason | null }) {
   const [loadError, setLoadError] = useState<{ detail: string | null } | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
   const [plan, setPlan] = useState<BillingPlan>('yearly')
-  const [tab, setTab] = useState<BillingTab>('plan')
+  // ?tab=usage opens Användning: the mails about a charge link there.
+  const openUsage = useSearchParams().get('tab') === 'usage'
+  const [tab, setTab] = useState<BillingTab>(openUsage ? 'usage' : 'plan')
   // The receipts panel mounts on first open and then stays mounted, so
   // switching back and forth does not refetch.
   const [receiptsOpened, setReceiptsOpened] = useState(false)
-  const [usageOpened, setUsageOpened] = useState(false)
+  const [usageOpened, setUsageOpened] = useState(openUsage)
   // A paying company sees its plan as one row; the two sales cards open
   // behind "Jämför planer".
   const [comparing, setComparing] = useState(false)
@@ -270,7 +273,7 @@ function BillingCoreContent({ reason }: { reason: UpgradeReason | null }) {
       .then((body: { data?: { enabled?: unknown; pilot?: unknown } } | null) => {
         if (active) setCollectionsOffered(body?.data?.enabled === true && body.data.pilot === true)
       })
-      .catch(() => {})
+      .catch(() => {}) // no answer: collections is left off the paid list, as before the read lands
     return () => {
       active = false
     }

@@ -46,6 +46,7 @@ import type {
   IncomeStatementReport,
 } from '@/types'
 import { createLogger } from '@/lib/logger'
+import { requireFiscalPeriod } from '@/lib/bookkeeping/fiscal-period-row'
 
 const log = createLogger('reports/full-archive-export')
 
@@ -471,17 +472,13 @@ async function fetchSinglePeriod(
   companyId: string,
   periodId: string
 ): Promise<FiscalPeriodRow> {
-  const { data } = await supabase
+  const periodRead = await supabase
     .from('fiscal_periods')
     .select('id, period_start, period_end, opening_balance_entry_id')
     .eq('id', periodId)
     .eq('company_id', companyId)
     .single()
-
-  if (!data) {
-    throw new Error('Fiscal period not found')
-  }
-  return data as FiscalPeriodRow
+  return requireFiscalPeriod<FiscalPeriodRow>(periodRead)
 }
 
 async function fetchAllPeriods(
@@ -1136,6 +1133,7 @@ export const MASTER_DATA_DUMP_TABLES: MasterDataTableSpec[] = [
     denormalize: { prefix: 'invoice_', columns: ['currency', 'exchange_rate'] },
   },
   { name: 'migration_source_records', file: 'migration_source_records.json' },
+  { name: 'historical_receivable_references', file: 'historical_receivable_references.json', orderBy: 'created_at' },
   { name: 'invoice_payments', file: 'invoice_payments.json', orderBy: 'payment_date' },
   { name: 'invoice_reminders', file: 'invoice_reminders.json' },
   // Delivery metadata proves which recipient received the archived PDF and
@@ -1375,6 +1373,8 @@ export const MASTER_DATA_DUMP_TABLES: MasterDataTableSpec[] = [
   // Expenses an employee reported through their own login, with the
   // employer's decision: the underlag behind the expense claims they became.
   { name: 'employee_expense_reports', file: 'employee_expense_reports.json', orderBy: 'created_at' },
+  // The people who are not employed and reported some of them: who they are from.
+  { name: 'expense_submitters', file: 'expense_submitters.json', orderBy: 'created_at' },
   // Cutover state (payroll gap-closure 2.1): part of the payroll underlag a
   // switching company brings; belongs in the archive like the run data it
   // seeds.
@@ -1637,10 +1637,12 @@ export const ARCHIVE_COVERED_ELSEWHERE_TABLES: Record<string, string> = {
  * a portable räkenskapsinformation backup.
  */
 export const ARCHIVE_EXCLUDED_TABLES: Record<string, string> = {
+  transfer_recipients: 'saved recipients that prefill a bank transfer; each payment order is exported with its own copy of the account',
   company_features: 'which product features operators switched on for the company; configuration of the installation, no accounting content',
   company_ownership_trees: 'the public ownership tree last fetched from the registers for the Koncern page, re-fetchable at source; the aktiebok and the group links are exported',
   company_free_email_months: 'how many emails a company without email_send sent each month (a counter for the free plan); the emails themselves are in the delivery logs',
   company_formations: 'the founder\'s draft before the company existed (answers, payment state); the company it set up exports its aktiebok, roles, verifikat and the founding documents themselves',
+  payment_order_native_bindings: 'which bank browser session a Northmill payment is signed in; short-lived and empty of accounting content, the payment order itself is exported',
   ledger_account_days: 'sums of the journal per account and day, derived by triggers and rebuilt from it; the journal itself is exported',
   vat_eu_trade_fiscal_years: 'which räkenskapsår the nightly pass saw EU trade in, derived from the journal exported here; it only dates the helårsmoms deadline',
   vat_skatteverket_decisions:
@@ -1675,6 +1677,9 @@ export const ARCHIVE_EXCLUDED_TABLES: Record<string, string> = {
   service_accounts:
     'non-human principals and their sponsors (API access control), not räkenskapsinformation; their creation and revocation are in audit_log and every write names the account by label',
   bank_connect_invites: 'signatory link tokens (secrets, hashed) for a bank consent; expire in 7 days, not räkenskapsinformation',
+  client_connect_links: "a byrå's client connect links (token hashes, the steps asked for, the reminders); expire in 30 days, not räkenskapsinformation",
+  client_connect_identities:
+    "who identified with BankID on a byrå's client connect link and their PEP answer, which feeds the byrå's kundkännedom and is never shown to the client company (Lag 2017:630 4 kap. 9 §), as byra_client_kyc",
   supplier_invoice_attest_links: 'attest mail link tokens (secrets, hashed) for one attester and one invoice; expire in 7 days, not räkenskapsinformation (every decision made through them is exported in supplier_invoice_attestations)',
   supplier_invoice_attest_batches: 'batched attest mail link tokens (secrets, hashed) for one attester and the invoices one mail listed; expire in 7 days, not räkenskapsinformation (every decision made through them is exported in supplier_invoice_attestations)',
   supplier_invoice_attest_mail_state: 'which attest mails (request, reminders, notices) have gone out for an invoice, so each goes once; mail bookkeeping, not räkenskapsinformation (the decisions are exported in supplier_invoice_attestations)',
@@ -1714,6 +1719,8 @@ export const ARCHIVE_EXCLUDED_TABLES: Record<string, string> = {
   byra_task_completions: 'who in the byrå team ticked which recurring task done, and when: the firm\'s own work log, as byra_task_rules',
   byra_client_kyc:
     "a byrå team's kundkännedom of the client (risk profile, PEP answer): the firm's own record under the anti-money-laundering act, which it must not show the client (Lag 2017:630 4 kap. 9 §), not the company's räkenskapsinformation",
+  byra_client_register_checks:
+    "what Bolagsverket's registers said when a byrå team read them for its kundkännedom of the client: the firm's own documentation of its search, as byra_client_kyc",
   company_inbound_domains: 'inbound-mail infrastructure',
   company_inboxes: 'inbound-mail infrastructure',
   company_sending_domains: 'outbound-mail infrastructure (sender domain verification state)',
@@ -1810,9 +1817,12 @@ export const ARCHIVE_EXCLUDED_TABLES: Record<string, string> = {
   webhooks: 'automation config with signing secrets',
   woocommerce_connections: 'WooCommerce connection state (encrypted API secrets)',
   shopify_connections: 'Shopify connection state (encrypted API secrets)',
+  nyehandel_connections: 'Nyehandel connection state (encrypted API secrets)',
   zettle_connections: 'Zettle connection state (encrypted OAuth refresh token)',
   pos_connections: 'POS connection state (venue, fetch schedule, account mapping); the days and their vouchers are dumped',
   spend_connections: 'Spend platform connection state (provider company, delivery schedule, wallet and utlägg accounts); the expenses and their vouchers are dumped',
+  supplier_invoice_provider_handoffs:
+    'Supplier invoices handed over to a payment provider to be paid there: delivery state (what was sent, whether the provider holds it). The invoices, their payments and vouchers are dumped',
   payment_feed_connections:
     'Payment provider connection state (merchant, fetch schedule, chosen cash accounts, how far each feed is read); the bank rows and payouts it delivered are dumped',
 }

@@ -495,6 +495,8 @@ const DEFINITIONS: readonly ModuleDefinition[] = [
     uses: ['parties', 'vat'],
     libFolders: [
       'arkiv',
+      // Invoices fetched from a supplier's own site into the inbox (Tele2).
+      'supplier-portals',
       // The new Inkorg page's rollout flag and its pure view logic (views,
       // doors, queue order, the focus view's decision and keyboard map, the
       // field panel's labels, formatting and correction payloads).
@@ -580,7 +582,9 @@ const DEFINITIONS: readonly ModuleDefinition[] = [
     // momsdeklaration boxes (lib/webshop-orders/country-routing.ts).
     // transactions: a booking that names its bank row links it to the
     // verifikat through the link door (lib/webshop-orders/order-bank-row.ts).
-    uses: ['transactions', 'vat'],
+    // payments: a supplier invoice handed over to a connected payment provider
+    // is held to the payment file's own rules (payment-feeds/handoffs.ts).
+    uses: ['payments', 'transactions', 'vat'],
     libFolders: ['webshop-orders'],
     operationPrefixes: ['webshop-orders'],
     v1Segments: ['webshop-orders'],
@@ -630,7 +634,7 @@ const DEFINITIONS: readonly ModuleDefinition[] = [
     // payroll: the employee register import (lib/import/employees) checks and
     // seals personnummer and reads tax columns the way the employee commands do.
     uses: ['bank-feed', 'invoicing', 'parties', 'payroll', 'skatteverket', 'transactions', 'vat'],
-    libFolders: ['import', 'providers', 'onboarding-books'],
+    libFolders: ['import', 'providers', 'onboarding-books', 'bank-browser'],
     operationPrefixes: ['imports'],
     v1Segments: ['imports'],
     jurisdictions: SE,
@@ -729,12 +733,16 @@ const DEFINITIONS: readonly ModuleDefinition[] = [
     // supplier-invoices: the client list's Väntar på kund and Redo att betala read its attest queues (crm#1569).
     // invoicing: the client list sorts by the byrå's customer number with the customer register's
     // Kundnr collation (lib/customers/sort.ts). Code only: a pure compare, no invoicing data.
-    uses: ['bank-feed', 'deadlines', 'invoicing', 'supplier-invoices'],
+    // parties, skatteverket: the client connect link (lib/clients/connect-link) proves who signs for
+    // the client from the register roles (company-lookup/signatory.ts) and reads and mints the ombud
+    // appointment through the Skatteverket extension's seam. Code only.
+    uses: ['bank-feed', 'deadlines', 'invoicing', 'parties', 'skatteverket', 'supplier-invoices'],
     // byra-billing: the firm chooses which clients keep full access and who pays.
     libFolders: ['byra', 'byra-billing', 'clients', 'portfolio'],
     // The firm's recurring tasks for agents (#4166): the writes per client, the week across them.
-    operationPrefixes: ['byra-tasks'],
-    v1Segments: ['portfolio', 'byra', 'byra-tasks'],
+    // The client connect link for a firm's own portal (lib/clients/connect-link).
+    operationPrefixes: ['byra-tasks', 'client-links'],
+    v1Segments: ['portfolio', 'byra', 'byra-tasks', 'client-links'],
     jurisdictions: [],
   },
 ]

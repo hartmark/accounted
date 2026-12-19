@@ -82,6 +82,9 @@ export const SESSION_SEGMENT_PACKAGES: Readonly<Record<string, SwitchablePackage
   'webshop-orders': 'pos-and-webshop',
   bank: 'bank',
   koppla: 'bank',
+  // A byrå's client connect link: its steps reach the bank feed, Skatteverket
+  // and Kivra, each behind that connection's own door (lib/clients/connect-link).
+  anslut: null,
   arkiv: 'receipts-and-documents',
   'receipt-hunt': 'receipts-and-documents',
   inkorg: 'receipts-and-documents',
@@ -172,6 +175,7 @@ export const EXTENSION_PACKAGES: Readonly<Record<string, SwitchablePackageId | n
   'whatsapp-inbox': 'receipts-and-documents',
   woocommerce: 'pos-and-webshop',
   shopify: 'pos-and-webshop',
+  nyehandel: 'pos-and-webshop',
   zettle: 'pos-and-webshop',
   // A payment provider's feed into the inbox and payment links on invoices:
   // no package of its own.
@@ -370,6 +374,7 @@ const CUSTOMER_INVOICES: PackageDoors = {
     // A set-off of two invoices already issued and registered.
     'op:invoices.setoff.book',
     'op:invoices.send-peppol',
+    'op:invoices.send-digital-mailbox',
     'op:invoices.send-payment-confirmation',
     'op:invoices.underlag.attach',
     'op:invoices.underlag.detach',
@@ -422,6 +427,19 @@ const SUPPLIER_INVOICES_AND_PAYMENTS: PackageDoors = {
     'POST /api/betala/:token/signing/:id/poll',
     'POST /api/betala/:token/signing/:id/restart',
     'POST /api/payments/allowance-requests',
+    'POST /api/payments/northmill/recipients',
+    'DELETE /api/payments/northmill/recipients/:id',
+    'POST /api/payments/northmill/session',
+    'DELETE /api/payments/northmill/session',
+    'DELETE /api/payments/northmill/session/:id',
+    'POST /api/payments/northmill/session/:id/:resource',
+    'POST /api/payments/northmill/sync',
+    'POST /api/payments/northmill/sync/:id',
+    'DELETE /api/payments/northmill/sync/:id',
+    'POST /api/payments/northmill/sync/:id/:resource',
+    'POST /api/payments/northmill/transfers/:id/settlement',
+    'POST /api/payments/northmill/transfers/prepare',
+    'POST /api/payments/northmill/transfers/preview',
     'POST /api/payments/orders',
     'POST /api/payments/orders/:id/cancel',
     'POST /api/payments/orders/:id/resolve',
@@ -429,6 +447,7 @@ const SUPPLIER_INVOICES_AND_PAYMENTS: PackageDoors = {
     'POST /api/payments/orders/approve',
     // Pays expense claims already registered, as the payout button does.
     'POST /api/payments/orders/expense-payout',
+    'POST /api/payments/orders/archive',
     'POST /api/payments/orders/manual',
     'POST /api/payments/orders/skattekonto',
     'POST /api/payments/orders/unapprove',
@@ -513,6 +532,8 @@ const RECEIPTS_AND_DOCUMENTS: PackageDoors = {
   start: [
     'POST /api/digital-mailboxes/:provider/receive',
     'POST /api/extensions/ext/mail/oauth/start',
+    // The consent to reading a connected mailbox on a schedule: a way in, as connecting one is.
+    'PUT /api/extensions/ext/mail/connections/reader',
     // A supplier portal is a new way in for underlag, as a connected mailbox is.
     'POST /api/inkorg/portals',
     'POST /api/spend/connections',
@@ -552,7 +573,14 @@ const RECEIPTS_AND_DOCUMENTS: PackageDoors = {
     'POST /api/inkorg/items/remove',
     // The removal undone: the item the inbox held comes back.
     'POST /api/inkorg/items/restore',
+    // The inflow sorter's two person decisions on an item already in the
+    // inbox: putting back what it linked or made a task, and a task's Klar.
+    // Both act on what the inbox holds; neither starts anything.
+    'POST /api/inkorg/items/:id/return',
+    'POST /api/inkorg/items/:id/handled',
     'DELETE /api/extensions/ext/mail/connections',
+    'POST /api/extensions/ext/whatsapp-inbox/company-link/revoke',
+    'POST /api/extensions/ext/whatsapp-inbox/company-link/start',
     'POST /api/extensions/ext/whatsapp-inbox/link/default-company',
     'POST /api/extensions/ext/whatsapp-inbox/link/questions',
     'POST /api/extensions/ext/whatsapp-inbox/link/revoke',
@@ -594,6 +622,9 @@ const RECEIPTS_AND_DOCUMENTS: PackageDoors = {
 const EXPENSES: PackageDoors = {
   start: [
     'POST /api/expense-claims',
+    // A login for a person who is not employed and only reports expenses: offered while Utlägg is on.
+    'POST /api/expense-claims/submitters',
+    'POST /api/expense-claims/submitters/:id',
     'POST /api/mileage/trips',
     'op:expense-claims.create',
     'op:mileage-trips.create',
@@ -606,6 +637,8 @@ const EXPENSES: PackageDoors = {
     'POST /api/expense-claims/:id/attest',
     // The decision on an expense an employee already reported: approving registers its claim.
     'POST /api/expense-claims/employee-reports/:id/decision',
+    // Ending such a login.
+    'DELETE /api/expense-claims/submitters/:id',
     'POST /api/expense-claims/payouts',
     'POST /api/expense-claims/suggest-template',
     'POST /api/mileage/book',
@@ -794,6 +827,7 @@ const ASSETS: PackageDoors = {
 
 const POS_AND_WEBSHOP: PackageDoors = {
   start: [
+    'POST /api/extensions/ext/nyehandel/connect',
     'POST /api/extensions/ext/shopify/connect',
     'POST /api/extensions/ext/woocommerce/connect',
     'POST /api/extensions/ext/woocommerce/manual-connect',
@@ -806,6 +840,10 @@ const POS_AND_WEBSHOP: PackageDoors = {
     'op:pos-sales.connect',
   ],
   continue: [
+    'POST /api/extensions/ext/nyehandel/backfill',
+    'DELETE /api/extensions/ext/nyehandel/disconnect',
+    'POST /api/extensions/ext/nyehandel/sync',
+    'POST /api/extensions/ext/nyehandel/transaction-sync',
     'POST /api/extensions/ext/shopify/backfill',
     'DELETE /api/extensions/ext/shopify/disconnect',
     'POST /api/extensions/ext/shopify/sync',
@@ -834,6 +872,9 @@ const POS_AND_WEBSHOP: PackageDoors = {
     'POST /api/webshop-orders/payment-feeds/connections/:id/disconnect',
     'PATCH /api/webshop-orders/payment-feeds/connections/:id/settings',
     'POST /api/webshop-orders/payment-feeds/fetch',
+    'POST /api/webshop-orders/payment-feeds/supplier-invoices',
+    'POST /api/webshop-orders/payment-feeds/supplier-invoices/preview',
+    'POST /api/webshop-orders/payment-feeds/supplier-invoices/take-back',
     'PUT /api/webshop-orders/settings',
     'op:pos-sales.day-book',
     'op:pos-sales.disconnect',

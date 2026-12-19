@@ -18,6 +18,7 @@ import { refundCreditNote, type RefundCreditNoteRow, type RefundCustomLine } fro
 import type { RouteContext } from '@/lib/api/with-route-context'
 import type { Logger } from '@/lib/logger'
 import type { Invoice } from '@/types'
+import { roundOre } from '@/lib/money'
 
 /**
  * The refund of a kreditfaktura (follow-up of crm#1435): the body is the
@@ -251,8 +252,8 @@ export const POST = withRouteContext(
         })
       : paymentAmount
 
-    const paidRounded = Math.round(paymentAmountInInvoiceCurrency * 100) / 100
-    const remainingRounded = Math.round(remainingAmount * 100) / 100
+    const paidRounded = roundOre(paymentAmountInInvoiceCurrency)
+    const remainingRounded = roundOre(remainingAmount)
     const guardApplies = paidRounded >= remainingRounded
     if (!force && guardApplies) {
       const customerName = (invoice as Invoice & { customer?: { name?: string } }).customer?.name
@@ -272,6 +273,7 @@ export const POST = withRouteContext(
           companyId: companyId!,
           invoice: {
             invoice_number: invoice.invoice_number,
+            invoice_date: invoice.invoice_date ?? null,
             customer_name: customerName,
             currency: invoice.currency ?? null,
             total: invoice.total ?? null,
@@ -402,7 +404,7 @@ export const GET = withRouteContext(
 
     const { data: invoice, error } = await supabase
       .from('invoices')
-      .select('id, currency, total, paid_amount, remaining_amount, journal_entry_id, document_type, credited_invoice_id')
+      .select('id, currency, total, paid_amount, remaining_amount, journal_entry_id, document_type, credited_invoice_id, is_self_billed')
       .eq('id', id)
       .eq('company_id', companyId)
       .single()

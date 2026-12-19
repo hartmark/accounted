@@ -99,9 +99,10 @@ export default function SkattekontoBookDialog({
   // closes itself first. Optional: callers without a match flow fall back to
   // manual verifikat creation only.
   onMatch?: () => void
-  // Opens the manual match view for a row a summarised verifikat covers; the
-  // dialog closes itself first. Omitted: the dialog navigates there itself.
-  onLinkCovered?: () => void
+  // Opens the manual match view, on the year of the row's date, for a row a
+  // summarised verifikat covers; the dialog closes itself first. Omitted: the
+  // dialog navigates there itself.
+  onLinkCovered?: (rowDate?: string) => void
   // Rows were linked (or the link undone) from the cover answer, or ignored
   // from the direct answer: reload them.
   onLinked?: () => void
@@ -222,6 +223,9 @@ export default function SkattekontoBookDialog({
   // null (not undefined) means the rules were evaluated and none matched:
   // the draft endpoint would be a guaranteed 422 (NO_COUNTER_ACCOUNT).
   const noRuleMatched = suggestion === null
+  // An ended anstånd that was never booked on 2852 needs no booking: the
+  // primary action ignores the row (resolveDeferralEnded).
+  const noBookingNeeded = noRuleMatched && row.booking_gate === 'deferral_not_booked'
 
   // duplicateReason: the override, book although the ledger holds the event.
   async function handleBook(duplicateReason: string | null) {
@@ -370,7 +374,7 @@ export default function SkattekontoBookDialog({
   // The direct answer's primary action: the event is already in the books,
   // so the row needs no verifikat of its own. Ignoring is reversible (the
   // ignored rows can be restored on the lists).
-  async function handleIgnoreInstead() {
+  async function handleIgnoreInstead(description: string = t('direct_ignored_description')) {
     if (!row) return
     setIsIgnoring(true)
     try {
@@ -388,7 +392,7 @@ export default function SkattekontoBookDialog({
         })
         return
       }
-      toast({ title: t('direct_ignored_title'), description: t('direct_ignored_description') })
+      toast({ title: t('direct_ignored_title'), description })
       handleOpenChange(false)
       onLinked?.()
     } catch (err) {
@@ -451,7 +455,7 @@ export default function SkattekontoBookDialog({
           if (!next) handleOpenChange(false)
         }}
         onLinked={onLinked}
-        focusRowId={row.id}
+        focusRow={{ id: row.id, date: row.transaktionsdatum }}
         onManual={onLinkCovered}
         skattekontoAccount={skattekontoAccount}
       />
@@ -549,7 +553,8 @@ export default function SkattekontoBookDialog({
           <p className="leading-6">
             {cover
               ? cover.kind === 'planned_link'
-                ? t('cover_body_planned', {
+                ? t(cover.entry_count > 1 ? 'cover_body_planned_choice' : 'cover_body_planned', {
+                    candidates: cover.entry_count,
                     others: cover.event_count - 1,
                     total: formatCurrency(cover.event_total),
                     skattekonto: skattekontoAccount,
@@ -714,18 +719,20 @@ export default function SkattekontoBookDialog({
       open={open}
       onOpenChange={handleOpenChange}
       title={t('title')}
-      isSubmitting={isBooking || isOpeningDraft}
+      isSubmitting={isBooking || isOpeningDraft || isIgnoring}
       // Held until the on-open twin probe has answered: a click before then
       // would only reach the server refusal the probe is about to show.
       confirmDisabled={isProbing}
       confirmLabel={
         canBookDirectly
           ? t('confirm_book')
-          : noRuleMatched
-            ? onMatch
-              ? t('match_cta')
-              : t('manual_create_cta')
-            : t('open_draft')
+          : noBookingNeeded
+            ? t('direct_ignore_cta')
+            : noRuleMatched
+              ? onMatch
+                ? t('match_cta')
+                : t('manual_create_cta')
+              : t('open_draft')
       }
       // A draft is still editable: the immutable-verifikat warning only
       // applies when the confirm commits directly.
@@ -733,11 +740,13 @@ export default function SkattekontoBookDialog({
       onConfirm={
         canBookDirectly
           ? () => void handleBook(null)
-          : noRuleMatched
-            ? onMatch
-              ? handleMatchInstead
-              : () => void handleManualCreate(false)
-            : () => void handleOpenDraft(null)
+          : noBookingNeeded
+            ? () => void handleIgnoreInstead(t('deferral_ignored_description'))
+            : noRuleMatched
+              ? onMatch
+                ? handleMatchInstead
+                : () => void handleManualCreate(false)
+              : () => void handleOpenDraft(null)
       }
       extraActions={
         canBookDirectly ? (
@@ -750,11 +759,11 @@ export default function SkattekontoBookDialog({
           >
             {t('open_draft')}
           </Button>
-        ) : noRuleMatched && onMatch ? (
+        ) : noBookingNeeded || (noRuleMatched && onMatch) ? (
           <Button
             variant="ghost"
             onClick={() => void handleManualCreate(false)}
-            disabled={isBooking || isOpeningDraft || isProbing}
+            disabled={isBooking || isOpeningDraft || isIgnoring || isProbing}
             loading={isOpeningDraft}
             className="w-full sm:w-auto text-muted-foreground"
           >
@@ -835,7 +844,9 @@ export default function SkattekontoBookDialog({
                 the row is fine. */}
             {row.booking_gate === 'requires_employer'
               ? t('ef_private_tax_hint')
-              : t('no_rule_matched')}
+              : noBookingNeeded
+                ? t('deferral_not_booked_hint')
+                : t('no_rule_matched')}
           </p>
         ) : null}
       </dl>

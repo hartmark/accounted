@@ -50,9 +50,11 @@ import { ContextPicker } from '@/components/common/ContextPicker'
 import AccountCombobox from '@/components/bookkeeping/AccountCombobox'
 import InboxDocumentPicker, { type AvailableInboxDoc } from '@/components/bookkeeping/InboxDocumentPicker'
 import DocumentViewerPane from '@/components/bookkeeping/DocumentViewerPane'
+import HallonExpenseFetch from '@/components/expenses/HallonExpenseFetch'
 import LineDimensionFields from '@/components/dimensions/LineDimensionFields'
 import { FriskvardAllowanceNote } from '@/components/expenses/FriskvardAllowanceNote'
 import { EmployeeExpenseReportsPanel } from '@/components/expenses/EmployeeExpenseReportsPanel'
+import { ExpenseSubmittersPanel } from '@/components/expenses/ExpenseSubmittersPanel'
 import { useAccounts, useBookingTemplates, useCompanySettings, useEmployees } from '@/lib/reference-data/hooks'
 import type { BookingTemplateWithUsage } from '@/lib/reference-data/fetchers'
 import { TemplateForm } from '@/components/settings/TemplateForm'
@@ -75,7 +77,7 @@ import { getErrorMessage } from '@/lib/errors/get-error-message'
 import { ATTEST_COMMENT_MAX } from '@/lib/supplier-invoices/attest-policy'
 import { postDocumentForm, uploadViaSignedUrl } from '@/lib/documents/direct-upload'
 import { expenseClaimantKey, outstandingByClaimant as groupOutstandingByClaimant } from '@/lib/expenses/expense-payout-candidates'
-import { lastOwnerClaimantName } from '@/lib/expenses/payer'
+import { lastOwnerClaimantName, takesExpenseSubmitters } from '@/lib/expenses/payer'
 import { claimExpenseAccount, receiptCostSplit } from '@/lib/expenses/receipt-rows'
 import { readingRowsPerRate, type PartialReading } from '@/lib/supplier-invoices/reading-rate-rows'
 import {
@@ -224,6 +226,8 @@ export default function ExpenseClaimsPage() {
   const [inboxOptions, setInboxOptions] = useState<InboxOption[]>([])
   const [inboxLoaded, setInboxLoaded] = useState(false)
   const [payoutBatches, setPayoutBatches] = useState<PayoutBatch[]>([])
+  // A failed read of the booked payouts is not "none booked": the list says so, with a retry.
+  const [payoutsFailed, setPayoutsFailed] = useState(false)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState(false)
   const [statusFilter, setStatusFilter] = useState<'all' | 'registered' | 'paid'>('all')
@@ -357,9 +361,12 @@ export default function ExpenseClaimsPage() {
 
   const loadPayouts = useCallback(() => {
     fetch('/api/expense-claims/payouts')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((json) => setPayoutBatches(json?.data ?? []))
-      .catch(() => {})
+      .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`payouts read failed: ${res.status}`))))
+      .then((json) => {
+        setPayoutBatches(json?.data ?? [])
+        setPayoutsFailed(false)
+      })
+      .catch(() => setPayoutsFailed(true))
   }, [])
 
   useEffect(() => {
@@ -662,7 +669,7 @@ export default function ExpenseClaimsPage() {
           if (aiRequestKey.current !== key) return
           setAiSuggestedIds(json?.data?.template_ids ?? [])
         })
-        .catch(() => {})
+        .catch(() => {}) // a suggestion only: on a failure the picker offers its plain list
         .finally(() => {
           if (aiRequestKey.current === key) setAiPending(false)
         })
@@ -1092,6 +1099,11 @@ export default function ExpenseClaimsPage() {
           description: getErrorMessage(result, { statusCode: res.status }),
           variant: 'destructive',
         })
+        // The claim was saved: it is in the list, to be taken out there, and never sent again from here.
+        if (result?.error?.code === 'EXPENSE_CLAIM_KEPT_UNREAD') {
+          resetCreate()
+          await load()
+        }
       }
     } catch {
       toast({ title: t('create_failed'), variant: 'destructive' })
@@ -1238,6 +1250,7 @@ export default function ExpenseClaimsPage() {
       />
 
       <EmployeeExpenseReportsPanel canWrite={canWrite} onDecided={() => void load()} />
+      {canWrite && <HallonExpenseFetch disabled={loading} ownerName={ownerName} onRegistered={() => void load()} />}
 
       {outstandingByClaimant.length > 0 && (
         <div className="flex flex-wrap gap-x-8 gap-y-2 text-sm">
@@ -1521,9 +1534,18 @@ export default function ExpenseClaimsPage() {
 
       {/* Booked payouts: each row is one bank transfer (skuld -> likvidkonto),
           so the list doubles as the transfer checklist after booking. */}
+      {payoutsFailed && payoutBatches.length === 0 && (
+        <div className="space-y-2 pt-4">
+          <h2 className="text-sm font-medium text-muted-foreground">{t('payouts_heading')}</h2>
+          <AttnLine action={{ label: tCommon('retry'), onClick: loadPayouts }}>{tCommon('refresh_failed')}</AttnLine>
+        </div>
+      )}
       {payoutBatches.length > 0 && (
         <div className="space-y-2 pt-4">
           <h2 className="text-sm font-medium text-muted-foreground">{t('payouts_heading')}</h2>
+          {payoutsFailed && (
+            <AttnLine action={{ label: tCommon('retry'), onClick: loadPayouts }}>{tCommon('refresh_failed')}</AttnLine>
+          )}
           <div className="-mx-2 overflow-x-auto">
           <table className="w-full border-collapse text-[13px]">
             <thead>
@@ -1561,6 +1583,8 @@ export default function ExpenseClaimsPage() {
           </div>
         </div>
       )}
+
+      {takesExpenseSubmitters(entityType) && <ExpenseSubmittersPanel canWrite={canWrite} />}
 
       {/* Create dialog: step 1 receipt + details, step 2 verifikat review. */}
       <Dialog open={creating} onOpenChange={(open) => !open && !submitting && resetCreate()}>

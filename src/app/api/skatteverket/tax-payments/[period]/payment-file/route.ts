@@ -6,7 +6,7 @@ import { generateSupplierPain001 } from '@/lib/payments/pain001-supplier'
 import { paysThroughSwedbankIso2, resolveBatchDebtor, supplierPain001Debtor } from '@/lib/payments/batch-service'
 import { NORDEA_AGREEMENT_ID_MISSING_SV, NORDEA_SIGNER_ID_MISSING_SV } from '@/lib/payments/nordea'
 import { payingAccountMissingSv } from '@/lib/payments/paying-account'
-import { resolveSkattekontoOcr, SKATTEKONTO_BANKGIRO } from '@/lib/skatteverket/skattekonto-ocr'
+import { ReportedOcrUnreadError, resolveSkattekontoOcr, SKATTEKONTO_BANKGIRO } from '@/lib/skatteverket/skattekonto-ocr'
 import { parseEntityType } from '@/lib/company/entity-type'
 import { bankFileIdOrg, readCompanyOrgNumber } from '@/lib/company/org-number'
 import { orgNumberKey } from '@/lib/invariants/org-number'
@@ -62,13 +62,16 @@ export const GET = withRouteContext<{ params: Promise<{ period: string }> }>(
     )
   }
 
-  const { data: agi } = await supabase
+  // A failed read below is thrown (the wrapper answers it), never read as
+  // "no AGI", "no company" or "no bankgiro".
+  const { data: agi, error: agiError } = await supabase
     .from('agi_declarations')
     .select('id, status, salary_run_id, total_tax, total_avgifter')
     .eq('company_id', companyId)
     .eq('period_year', periodYear)
     .eq('period_month', periodMonth)
-    .single()
+    .maybeSingle()
+  if (agiError) throw agiError
 
   if (!agi) {
     return NextResponse.json(
@@ -114,11 +117,12 @@ export const GET = withRouteContext<{ params: Promise<{ period: string }> }>(
     )
   }
 
-  const { data: company } = await supabase
+  const { data: company, error: companyError } = await supabase
     .from('companies')
     .select('name, org_number, entity_type')
     .eq('id', companyId)
-    .single()
+    .maybeSingle()
+  if (companyError) throw companyError
 
   const orgNumber = company ? await readCompanyOrgNumber(supabase, companyId) : null
   // The skattekonto's OCR is made from the number: without one, the refusal
@@ -140,6 +144,8 @@ export const GET = withRouteContext<{ params: Promise<{ period: string }> }>(
       parseEntityType(company.entity_type),
     )
   } catch (err) {
+    // The OCR Skatteverket reported could not be read: the wrapper answers it.
+    if (err instanceof ReportedOcrUnreadError) throw err
     return NextResponse.json({ error: getErrorMessage(err) }, { status: 400 })
   }
 
@@ -247,11 +253,12 @@ export const GET = withRouteContext<{ params: Promise<{ period: string }> }>(
     filename = `pain001_skatt_${period}.xml`
     contentType = 'application/xml; charset=utf-8'
   } else {
-    const { data: settings } = await supabase
+    const { data: settings, error: settingsError } = await supabase
       .from('company_settings')
       .select('bankgiro')
       .eq('company_id', companyId)
-      .single()
+      .maybeSingle()
+    if (settingsError) throw settingsError
 
     if (!settings?.bankgiro) {
       return NextResponse.json(

@@ -200,7 +200,7 @@ describe('DELETE /transactions/:id (transactions.delete)', () => {
   })
 
   it('404 when the row is not in the company', async () => {
-    mockServiceClient.mockReturnValue(makeClient({ company_members: OWNER, transactions: { data: null, error: { code: 'PGRST116' } } }))
+    mockServiceClient.mockReturnValue(makeClient({ company_members: OWNER, transactions: { data: null, error: null } }))
     const res = await del()
     expect(res.status).toBe(404)
     expect((await res.json()).error.code).toBe('TX_CATEGORIZE_TX_NOT_FOUND')
@@ -290,7 +290,7 @@ describe('PATCH /transactions/:id (transactions.update)', () => {
   })
 
   it('404 when the row is not in the company', async () => {
-    mockServiceClient.mockReturnValue(makeClient({ company_members: OWNER, transactions: { data: null, error: { code: 'PGRST116' } } }))
+    mockServiceClient.mockReturnValue(makeClient({ company_members: OWNER, transactions: { data: null, error: null } }))
     expect((await patch({ description: 'Lunch' })).status).toBe(404)
   })
 
@@ -346,6 +346,22 @@ describe('PATCH /transactions/:id (transactions.update)', () => {
     expect(wrote(client)).toBe(false)
   })
 
+  it.each([
+    ['revoked', true],
+    ['expired', false],
+  ])('dry run onto a turned-off account whose connection is %s: comes back on = %s', async (status, on) => {
+    mockServiceClient.mockReturnValue(
+      makeClient({
+        company_members: OWNER,
+        transactions: { data: manualTx(), error: null },
+        transaction_voucher_links: { data: [], error: null },
+        cash_accounts: { data: { id: CA_ID, ledger_account: '1931', currency: 'SEK', enabled: false, bank_connection_id: 'conn-1', bank_connection: { status } }, error: null },
+      }),
+    )
+    const res = await patch({ account_number: '1931' }, '?dry_run=true')
+    expect((await res.json()).data.preview.cash_account.reenables_account).toBe(on)
+  })
+
   it('200 updates title and account in one guarded UPDATE', async () => {
     const client = makeClient({
       company_members: OWNER,
@@ -374,7 +390,7 @@ describe('POST /transactions/:id/refresh-exchange-rate', () => {
 
   it('401 / 403 / 404', async () => {
     mockValidate.mockResolvedValueOnce({ error: 'Invalid API key', status: 401 })
-    mockServiceClient.mockReturnValue(makeClient({ company_members: OWNER, transactions: { data: null, error: { code: 'PGRST116' } } }))
+    mockServiceClient.mockReturnValue(makeClient({ company_members: OWNER, transactions: { data: null, error: null } }))
     expect((await post()).status).toBe(401)
     mockValidate.mockResolvedValueOnce({ userId: 'user-1', companyId: COMPANY_ID, scopes: ['transactions:read'], mode: 'live' })
     expect((await post()).status).toBe(403)
@@ -444,7 +460,7 @@ describe('POST /transactions/:id/link-journal-entry', () => {
   })
 
   it('404 when the transaction is not in the company', async () => {
-    mockServiceClient.mockReturnValue(makeClient({ company_members: OWNER, transactions: { data: null, error: { code: 'PGRST116' } } }))
+    mockServiceClient.mockReturnValue(makeClient({ company_members: OWNER, transactions: { data: null, error: null } }))
     expect((await (await post({ journal_entry_id: JE_ID })).json()).error.code).toBe('TX_CATEGORIZE_TX_NOT_FOUND')
   })
 

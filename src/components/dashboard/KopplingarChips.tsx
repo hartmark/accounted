@@ -15,11 +15,15 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { ENABLED_EXTENSION_IDS } from '@/lib/extensions/_generated/enabled-extensions'
 import { useBranding } from '@/lib/branding/brand-context'
+import { bankLogoUrl } from '@/lib/cash-accounts/bank-logos'
+import { POPULAR_BANKS } from '@/lib/cash-accounts/popular-banks'
 import { useCapability, useCompanyOptional } from '@/contexts/CompanyContext'
 import { CAPABILITY } from '@/lib/entitlements/keys'
 import { AI_CLIENTS, agentChipView, aiConnectAction, aiPrefilledChatLink, openAiConnector, type AiClient, type AiConnection } from '@/lib/onboarding/ai-clients'
 import { useOmbudAppointWithToasts } from '@/components/skatteverket/ombud-appoint'
 import { trackInstructions } from '@/components/skills/track'
+import { useFetchBanksEnabled } from '@/lib/hooks/use-fetch-banks-enabled'
+import { FETCH_BANKS, FETCH_BANK_IDS } from '@/lib/cash-accounts/fetch-banks'
 
 /**
  * Kopplingar: the three things Att göra can be wired to (an AI agent, the
@@ -96,6 +100,9 @@ export function KopplingarChips({
   const showBank = canWrite && !firstTaskOnly && !hasBank
   const showSkvChip = canWrite && !firstTaskOnly && showSkv && !hasSkatteverket
   const firstTaskAgent = AI_CLIENTS.find((c) => c.id === firstTask)
+  // Banks the private bank-browser worker fetches with BankID (no PSD2 connection exists for
+  // them): offered beside the PSD2 connection when the worker is configured.
+  const fetchBanksEnabled = useFetchBanksEnabled(showBank)
 
   function connect(client: AiClient) {
     const action = aiConnectAction(client, { origin: window.location.origin, appName })
@@ -122,7 +129,7 @@ export function KopplingarChips({
               <span className="flex items-center -space-x-1">
                 {agentLogos.map((c) => (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img key={c.id} src={c.logo} alt="" className="h-4 w-4 rounded-full bg-background ring-1 ring-background" />
+                  <img key={c.id} src={c.logo} alt="" className="h-4 w-4 rounded-full bg-background ring-1 ring-background dark:bg-white" />
                 ))}
               </span>
             }
@@ -173,10 +180,47 @@ export function KopplingarChips({
         )}
         {showBank && (
           <Chip
-            icon={<BuildingLibraryIcon className="h-[13px] w-[13px] text-muted-foreground" aria-hidden />}
+            icon={
+              // The three banks companies here connect most. Side by side, not
+              // stacked like the agents' round marks: an overlap cuts SEB's name.
+              <span className="flex items-center gap-1" aria-hidden="true">
+                {POPULAR_BANKS.slice(0, 3).map((bank) => (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img key={bank.bic} src={bankLogoUrl(bank.name) ?? undefined} alt="" className="h-4 w-4 rounded-sm bg-white object-contain" />
+                ))}
+              </span>
+            }
             name={t('kopplingar_bank_short')}
             status={t('kopplingar_bank_off')}
-            action={
+            action={fetchBanksEnabled ? (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <button type="button" className={pillClass} aria-label={t('kopplingar_bank_aria')}>
+                    {t('kopplingar_connect')}
+                  </button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start">
+                  {FETCH_BANK_IDS.map((id) => {
+                    const bank = FETCH_BANKS[id]
+                    const logo = bank.logo
+                    return (
+                      // Konton's add dialog for the bank: BankID, pick or type the account, first sync.
+                      <DropdownMenuItem key={bank.id} onSelect={() => router.push(`/accounts?add=${bank.id}`)}>
+                        {logo
+                          // eslint-disable-next-line @next/next/no-img-element
+                          ? <img src={logo} alt="" className="mr-2 h-4 w-4 rounded-sm" />
+                          : <BuildingLibraryIcon className="mr-2 h-4 w-4 text-muted-foreground" aria-hidden />}
+                        {bank.name}
+                      </DropdownMenuItem>
+                    )
+                  })}
+                  <DropdownMenuItem onSelect={() => router.push(hasBankingExtension ? '/import?mode=psd2' : '/import?mode=bank')}>
+                    <BuildingLibraryIcon className="mr-2 h-4 w-4 text-muted-foreground" aria-hidden />
+                    {t('kopplingar_bank_other')}
+                  </DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : (
               <Link
                 href={hasBankingExtension ? '/import?mode=psd2' : '/import?mode=bank'}
                 className={pillClass}
@@ -184,7 +228,7 @@ export function KopplingarChips({
               >
                 {t('kopplingar_connect')}
               </Link>
-            }
+            )}
           />
         )}
         {showSkvChip && (

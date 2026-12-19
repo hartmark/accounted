@@ -300,6 +300,7 @@ import '@/app/api/v1/companies/[companyId]/reports/budget-vs-actual/route'
 import '@/app/api/v1/companies/[companyId]/invoices/[id]/peppol/route'
 import '@/app/api/v1/companies/[companyId]/invoices/[id]/peppol/deliveries/route'
 import '@/app/api/v1/companies/[companyId]/invoices/[id]/send-peppol/route'
+import '@/app/api/v1/companies/[companyId]/invoices/[id]/send-digital-mailbox/route'
 import '@/app/api/v1/companies/[companyId]/peppol/registration/route'
 import '@/app/api/v1/companies/[companyId]/peppol/access-request/route'
 import '@/app/api/v1/companies/[companyId]/fiscal-periods/[id]/arsredovisning/narrative/route'
@@ -557,6 +558,7 @@ import '@/app/api/v1/byra/tasks/route'
 import '@/app/api/v1/companies/[companyId]/byra-tasks/route'
 import '@/app/api/v1/companies/[companyId]/byra-tasks/[id]/route'
 import '@/app/api/v1/companies/[companyId]/byra-tasks/[id]/complete/route'
+import '@/app/api/v1/companies/[companyId]/client-links/route'
 
 // crm#1367: kvittning, a customer invoice set off against a supplier invoice
 // of the same counterparty, and the counterparty's open items and net.

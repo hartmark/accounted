@@ -3,9 +3,12 @@ import type { StoredSkattekontoTransaction } from '../types'
 import { roundOre } from '@/lib/money'
 import { fetchAllRows } from '@/lib/supabase/fetch-all'
 import { chunk } from '@/lib/utils'
+import { dbError } from '@/lib/errors/db-error'
+import { linkBasisColumns } from '@/lib/links/stamp'
 import { ID_READ_CHUNK } from '@/lib/supabase/read-in-slices'
 import { resolveSkattekontoAccount, type SkattekontoLedgerAccount } from '@/lib/skatteverket/skattekonto-account'
 import { assertSkattekontoInBooks } from '@/lib/company/skattekonto-in-books'
+import { KRONOFOGDEN_ROW_REFUSAL, isKronofogdenOnlyRow } from '@/lib/skatteverket/skattekonto-open-rows'
 import { SKATTEKONTO_MONTH_NUMBERS } from '@/lib/tax/skattekonto-declared-periods'
 import { findCancelledEntryIds, loadLiveSkattekontoEntries } from '@/lib/skatteverket/skattekonto-cancelled-entries'
 import { fetchLiveLedgerSettlements } from '@/lib/reconciliation/ledger-settlement-store'
@@ -236,12 +239,14 @@ async function loadAgiEntryIndex(
   const years = Array.from(new Set(periods.map(p => p.year)))
   const months = Array.from(new Set(periods.map(p => p.month)))
 
-  const { data: agiRows } = await supabase
+  // A failed read throws: an AGI period read as empty would propose another verifikat for the row.
+  const { data: agiRows, error: agiError } = await supabase
     .from('agi_declarations')
     .select('period_year, period_month, salary_run_id')
     .eq('company_id', companyId)
     .in('period_year', years)
     .in('period_month', months)
+  if (agiError) throw dbError(agiError, 'agi_declarations read failed')
 
   const salaryRunIdsByPeriod = new Map<string, string[]>()
   for (const row of (agiRows ?? []) as Array<{
@@ -262,11 +267,12 @@ async function loadAgiEntryIndex(
   )
   if (allSalaryRunIds.length === 0) return index
 
-  const { data: salaryRows } = await supabase
+  const { data: salaryRows, error: salaryError } = await supabase
     .from('salary_runs')
     .select('id, salary_entry_id, avgifter_entry_id, vacation_entry_id')
     .eq('company_id', companyId)
     .in('id', allSalaryRunIds)
+  if (salaryError) throw dbError(salaryError, 'salary_runs read failed')
 
   const entryIdsByRun = new Map<string, string[]>()
   for (const row of (salaryRows ?? []) as Array<{
@@ -581,6 +587,31 @@ export async function findMatchSuggestionsBulk(
  * would clear every proposal (refreshSkattekontoProposals).
  */
 export async function findMatchSuggestionsBulkOrNull(
+  ...args: Parameters<typeof matchOpenRows>
+): Promise<Map<string, SkattekontoMatchCandidate> | null> {
+  if (args[2].every(r => r.journal_entry_id)) return new Map()
+  return (await matchOpenRows(...args))?.suggestions ?? null
+}
+
+/** What the bulk matcher worked out for a set of open rows. */
+export interface OpenRowMatches {
+  /** The one verifikat proposed per row (findMatchSuggestionsBulk). */
+  suggestions: Map<string, SkattekontoMatchCandidate>
+  /** Every verifikat each row could settle on its own in the matching window, nearest date first. */
+  candidatesByRow: Map<string, SkattekontoMatchCandidate[]>
+  /** The verifikat the rows were weighed against, by id. */
+  entryViews: Map<string, EntryView>
+  /** The skattekonto account they were weighed on. */
+  account: SkattekontoLedgerAccount
+}
+
+/**
+ * findMatchSuggestionsBulk with what it weighed: the proposals, and the
+ * candidates behind them, so a caller that asks for more than a proposal
+ * (skattekonto-exact-links.ts: is this the only verifikat possible?) reads
+ * the same answer. Null when a read it needs failed.
+ */
+export async function matchOpenRows(
   supabase: SupabaseClient,
   companyId: string,
   rows: Array<{
@@ -591,9 +622,7 @@ export async function findMatchSuggestionsBulkOrNull(
     journal_entry_id: string | null
   }>,
   skattekontoAccount?: SkattekontoLedgerAccount,
-): Promise<Map<string, SkattekontoMatchCandidate> | null> {
-  const unmatched = rows.filter(r => !r.journal_entry_id)
-  if (unmatched.length === 0) return new Map()
+): Promise<OpenRowMatches | null> {
   let account: SkattekontoLedgerAccount
   try {
     account = skattekontoAccount ?? (await resolveSkattekontoAccount(supabase, companyId))
@@ -601,6 +630,8 @@ export async function findMatchSuggestionsBulkOrNull(
     // Same posture as a failed candidate search: no answer.
     return null
   }
+  const unmatched = rows.filter(r => !r.journal_entry_id)
+  if (unmatched.length === 0) return { suggestions: new Map(), candidatesByRow: new Map(), entryViews: new Map(), account }
 
   const dates = unmatched.map(r => r.transaktionsdatum).sort()
   const widest = unmatched
@@ -652,7 +683,7 @@ export async function findMatchSuggestionsBulkOrNull(
   const periodIdsByRow = new Map<string, Set<string> | null>()
 
   for (const row of ordered) {
-    const amount = Math.round(Math.abs(Number(row.belopp_skatteverket)) * 100) / 100
+    const amount = roundOre(Math.abs(Number(row.belopp_skatteverket)))
     const side = expectedSide(Number(row.belopp_skatteverket))
     const rowFrom = addDays(row.transaktionsdatum, -DATE_WINDOW_DAYS)
     const rowTo = addDays(row.transaktionsdatum, DATE_WINDOW_DAYS)
@@ -835,7 +866,7 @@ export async function findMatchSuggestionsBulkOrNull(
     for (const id of sharedIds) usedEntries.add(id)
   }
 
-  return suggestions
+  return { suggestions, candidatesByRow, entryViews, account }
 }
 
 function daysBetweenIso(a: string, b: string): number {
@@ -891,8 +922,11 @@ export async function findMatchCandidates(
     .select('*')
     .eq('id', transactionId)
     .eq('company_id', companyId)
-    .single<StoredSkattekontoTransaction>()
+    .maybeSingle<StoredSkattekontoTransaction>()
 
+  // A failed read is no answer about the row; an id that is no uuid (22P02)
+  // matches none and stays not found.
+  if (txError && txError.code !== '22P02') throw dbError(txError, 'skattekonto_transactions read failed')
   if (txError || !tx) {
     throw new SkattekontoMatchError(
       'Skattekonto-transaktionen hittades inte.',
@@ -905,6 +939,9 @@ export async function findMatchCandidates(
       'Transaktionen är redan kopplad till ett verifikat.',
       'ALREADY_BOOKED',
     )
+  }
+  if (isKronofogdenOnlyRow(tx)) {
+    throw new SkattekontoMatchError(KRONOFOGDEN_ROW_REFUSAL, 'INVALID_CANDIDATE')
   }
 
   const byRow = await findLedgerTwinCandidates(supabase, companyId, [tx], account)
@@ -964,6 +1001,7 @@ export async function findGroupMatchCandidates(
     .eq('company_id', companyId)
     .in('id', ids)
   const rows = (data ?? []) as GroupRow[]
+  if (error && error.code !== '22P02') throw dbError(error, 'skattekonto_transactions read failed')
   if (error || rows.length !== ids.length) {
     throw new SkattekontoMatchError(
       'Någon av skattekonto-transaktionerna hittades inte.',
@@ -1287,9 +1325,14 @@ async function searchLedgerTwinWindow(
     periods.push(period)
     periodKeyByProbe.set(p.id, periodKey(period.year, period.month))
   }
-  const agiIndex = periods.length
-    ? await loadAgiEntryIndex(supabase, companyId, periods)
-    : new Map<string, AgiEntryLookup>()
+  let agiIndex = new Map<string, AgiEntryLookup>()
+  if (periods.length) {
+    try {
+      agiIndex = await loadAgiEntryIndex(supabase, companyId, periods)
+    } catch (err) {
+      throw searchFailed(err)
+    }
+  }
 
   // Open rows on the probes' dates and up to COMPANION_WINDOW_DAYS around
   // them: the pool a combined candidate draws from. Read as one range; which
@@ -1328,7 +1371,7 @@ async function searchLedgerTwinWindow(
 
   for (const p of probes) {
     const belopp = Number(p.belopp_skatteverket)
-    const amount = Math.round(Math.abs(belopp) * 100) / 100
+    const amount = roundOre(Math.abs(belopp))
     const side = expectedSide(belopp)
     const singleFrom = addDays(p.transaktionsdatum, -DATE_WINDOW_DAYS)
     const singleTo = addDays(p.transaktionsdatum, DATE_WINDOW_DAYS)
@@ -1506,8 +1549,11 @@ export async function matchSkattekontoToEntry(
     .select('*')
     .eq('id', transactionId)
     .eq('company_id', companyId)
-    .single<StoredSkattekontoTransaction>()
+    .maybeSingle<StoredSkattekontoTransaction>()
 
+  // A failed read is no answer about the row; an id that is no uuid (22P02)
+  // matches none and stays not found.
+  if (txError && txError.code !== '22P02') throw dbError(txError, 'skattekonto_transactions read failed')
   if (txError || !tx) {
     throw new SkattekontoMatchError(
       'Skattekonto-transaktionen hittades inte.',
@@ -1519,6 +1565,9 @@ export async function matchSkattekontoToEntry(
       'Transaktionen är redan kopplad till ett verifikat.',
       'ALREADY_BOOKED',
     )
+  }
+  if (isKronofogdenOnlyRow(tx)) {
+    throw new SkattekontoMatchError(KRONOFOGDEN_ROW_REFUSAL, 'INVALID_CANDIDATE')
   }
 
   // Same gate as bokforSkattekontoTransaction: an ignored row was explicitly
@@ -1546,8 +1595,9 @@ export async function matchSkattekontoToEntry(
     )
     .eq('id', journalEntryId)
     .eq('company_id', companyId)
-    .single()
+    .maybeSingle()
 
+  if (entryError && entryError.code !== '22P02') throw dbError(entryError, 'journal_entries read failed')
   if (entryError || !entry) {
     throw new SkattekontoMatchError(
       'Verifikatet hittades inte.',
@@ -1597,7 +1647,7 @@ export async function matchSkattekontoToEntry(
 
   const { error: updateError } = await supabase
     .from('skattekonto_transactions')
-    .update({ journal_entry_id: journalEntryId })
+    .update({ journal_entry_id: journalEntryId, ...linkBasisColumns('user_confirmed') })
     .eq('id', transactionId)
     .eq('company_id', companyId)
     .is('journal_entry_id', null) // guard against concurrent updates

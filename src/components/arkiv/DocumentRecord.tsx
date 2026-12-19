@@ -14,6 +14,7 @@ import { LoadError, NotFoundState } from '@/components/ui/empty-state'
 import { QUIET_LINK_CLASS, TD_CLASS, TH_CLASS } from '@/components/ui/dry-table'
 import type { DocumentRecordView } from '@/app/api/arkiv/documents/[id]/route'
 import type { DocumentTextView } from '@/app/api/documents/[id]/text/route'
+import { folderHref } from '@/lib/arkiv/folders'
 import { DOC_TYPES } from '@/lib/documents/classify/taxonomy'
 import { primaryFields, schemaForType } from '@/lib/documents/extract/schemas'
 import { formatCurrency, formatDateLong } from '@/lib/utils'
@@ -46,7 +47,6 @@ function failureOf(error: unknown): 'missing' | 'error' {
  */
 export function DocumentRecord({ documentId, initialPage = null }: { documentId: string; initialPage?: number | null }) {
   const t = useTranslations('arkiv')
-  const tNav = useTranslations('nav')
   const tCommon = useTranslations('common')
   const tBooking = useTranslations('supplier_invoice_booking_lines')
   const locale = useLocale()
@@ -84,9 +84,11 @@ export function DocumentRecord({ documentId, initialPage = null }: { documentId:
         if (data) {
           setText(data)
           setTextOpen(true)
+        } else {
+          toast({ title: tCommon('load_error'), variant: 'destructive' })
         }
       })
-      .catch(() => undefined)
+      .catch(() => toast({ title: tCommon('load_error'), variant: 'destructive' }))
       .finally(() => setReading(false))
   }
 
@@ -129,7 +131,7 @@ export function DocumentRecord({ documentId, initialPage = null }: { documentId:
         cancelLabel: tCommon('cancel'),
       },
       async () => {
-        const res = await fetch(`/api/documents/${documentId}`, { method: 'DELETE' }).catch(() => null)
+        const res = await fetch(`/api/documents/${documentId}`, { method: 'DELETE' }).catch(() => null) // null: the toast below says the delete failed
         if (!res?.ok) {
           const body = res ? await res.json().catch(() => null) : null
           toast({ title: t('record_delete_failed'), description: body ? getErrorMessage(body, { locale: locale as ErrorLocale }) : undefined, variant: 'destructive' })
@@ -197,7 +199,7 @@ export function DocumentRecord({ documentId, initialPage = null }: { documentId:
   return (
     <div className="space-y-8">
       <PageHeader
-        parent={{ label: tNav('v3_archive'), href: '/arkiv' }}
+        parent={{ label: t(`folder_${view.folder}` as never), href: folderHref(view.folder) }}
         title={view.title}
         // The facts line stays in the top bar (a description is hidden there).
         meta={<span data-ph-mask="">{meta}</span>}

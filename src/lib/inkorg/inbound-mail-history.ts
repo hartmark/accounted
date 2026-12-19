@@ -29,10 +29,16 @@ export const INBOUND_MAIL_HISTORY_LIMIT = 200
  */
 export type InboundMailHistoryRow = Record<string, unknown> & {
   event_id: string
+  /**
+   * The mail's key (receivedMailKey): the payload's mail_key, or the
+   * correlation id of an intake address's mail, whose key is a uuid itself.
+   */
   email_id: string
   occurred_at: string
   inbox_local_part: string | null
   inbox_status: string | null
+  /** A saved mail a person uploaded (payload door 'upload'): who, from the event's actor. */
+  uploaded_by?: string
 }
 
 export interface InboundMailHistory {
@@ -58,7 +64,7 @@ export async function readInboundMailHistory(
 
   const { data, error } = await supabase
     .from('processing_history')
-    .select('event_id, correlation_id, occurred_at, payload')
+    .select('event_id, correlation_id, occurred_at, payload, actor')
     .eq('company_id', companyId)
     .eq('event_type', 'InboundMailReceived')
     .gte('occurred_at', since)
@@ -73,6 +79,7 @@ export async function readInboundMailHistory(
     correlation_id: string
     occurred_at: string
     payload: unknown
+    actor?: unknown
   }>
   const hasMore = rows.length > INBOUND_MAIL_HISTORY_LIMIT
   const page = rows.slice(0, INBOUND_MAIL_HISTORY_LIMIT)
@@ -94,15 +101,21 @@ export async function readInboundMailHistory(
     days,
     has_more: hasMore,
     mails: page.map((row) => {
-      const payload = (row.payload ?? {}) as Record<string, unknown>
+      const { mail_key: mailKey, ...payload } = (row.payload ?? {}) as Record<string, unknown>
       const inbox = typeof payload.inbox_id === 'string' ? inboxes.get(payload.inbox_id) : undefined
+      // A saved mail has no inbox address: the person who uploaded it is
+      // the event's actor (a user id, no name).
+      const actor = (row.actor ?? {}) as { type?: unknown; id?: unknown }
+      const uploadedBy =
+        payload.door === 'upload' && actor.type === 'user' && typeof actor.id === 'string' ? actor.id : null
       return {
         event_id: row.event_id,
-        email_id: row.correlation_id,
+        email_id: typeof mailKey === 'string' ? mailKey : row.correlation_id,
         occurred_at: row.occurred_at,
         ...payload,
         inbox_local_part: inbox?.local_part ?? null,
         inbox_status: inbox?.status ?? null,
+        ...(uploadedBy ? { uploaded_by: uploadedBy } : {}),
       }
     }),
   }

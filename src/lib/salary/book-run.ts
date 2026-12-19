@@ -89,7 +89,8 @@ import { eventBus } from '@/lib/events'
 
 export type BookRunResult<T> =
   | { ok: true; data: T }
-  | { ok: false; code: string; details?: Record<string, unknown>; dbError?: unknown }
+  /** readFailed: a read before anything was written failed (an approval stays pending). */
+  | { ok: false; code: string; details?: Record<string, unknown>; dbError?: unknown; readFailed?: true }
 
 export interface BookedRunData {
   run: Record<string, unknown>
@@ -384,7 +385,8 @@ async function bookingPeriodRefusal(
  * the same payout out of the bank a second time. The person reverses that
  * booking, books the run, and links the row to the run's verifikat. A check
  * that cannot read lets the booking go on, as the categorize door's
- * duplicate guard does.
+ * duplicate guard does. The bank account itself must be read: the verifikat is
+ * booked on it, so a failed lookup stops the run here, before anything moves.
  */
 async function netPayBookedFromBankRefusal(
   supabase: SupabaseClient,
@@ -394,8 +396,8 @@ async function netPayBookedFromBankRefusal(
   log: Logger,
 ): Promise<BookRunResult<never> | null> {
   if (isNollkorning(run)) return null
+  const bankAccount = await resolvePrimaryBankAccount(supabase, companyId, log)
   try {
-    const bankAccount = await resolvePrimaryBankAccount(supabase, companyId, log)
     const { salaryLines } = buildSalaryRunEntryLines(
       salaryRunDataFromRows(run as unknown as SalaryRunRow, roster),
       '',
@@ -832,9 +834,10 @@ export async function advanceAndBookSalaryRun(
     .select('*')
     .eq('id', salaryRunId)
     .eq('company_id', companyId)
-    .single()
+    .maybeSingle()
 
-  if (runError || !run) {
+  if (runError && runError.code !== '22P02') return { ok: false, code: 'SALARY_RUN_BOOK_FAILED', dbError: runError, readFailed: true }
+  if (!run) {
     return { ok: false, code: 'SALARY_RUN_NOT_FOUND' }
   }
 
@@ -848,7 +851,8 @@ export async function advanceAndBookSalaryRun(
   }
 
   const rosterResult = await loadRoster(supabase, salaryRunId)
-  if (!rosterResult.ok) return rosterResult
+  // Before any status moves: a failed read wrote nothing.
+  if (!rosterResult.ok) return { ...rosterResult, readFailed: true }
   const roster = rosterResult.data
 
   const warnings: string[] = []

@@ -38,9 +38,11 @@
  * a rate); the booking-time duplicate guard per row unless force=true (then
  * each dismissed candidate is recorded in behandlingshistorik); the lines of
  * a new verifikat (manual or from a template) only on accounts active in the
- * company's chart (chartCheck); a template the caller can see (system, the company's own, or a team the user
- * belongs to: the RLS rule, re-applied here because the v1 door runs as the
- * service role); the dimension policy (account rules and registry
+ * company's chart, or, when the call is staged for a person to approve,
+ * standard BAS accounts the approval adds to it (chartCheck); a template the
+ * caller can see (system, the company's own, or a team the user belongs to:
+ * the RLS rule, re-applied here because the v1 door runs as the service
+ * role); the dimension policy (account rules and registry
  * validation). The RPC re-checks tenant scope, date, direction, balance,
  * bank net, periods and not-already-booked.
  *
@@ -97,8 +99,10 @@ import {
   type BookedDuplicateCandidate,
 } from '@/lib/transactions/booking-duplicate-detection'
 import { bookingTargetOf } from '@/lib/transactions/booking-target'
+import { dbError } from '@/lib/errors/db-error'
 import { bankLegConsumedMessage } from '@/lib/transactions/voucher-bank-leg'
 import { appendProcessingHistory } from '@/lib/processing-history/append'
+import { accountsOutsideChart } from '@/lib/bookkeeping/accounts-on-approval'
 import { getBASReference } from '@/lib/bookkeeping/bas-reference'
 import { finalFromLines, recordDecisions, snapshotSuggestions } from '@/lib/suggestion-log/record'
 import { duplicateCheck, passed, type DecisionCheck, type DuplicateVerdict } from '@/lib/suggestion-log/checks'
@@ -190,7 +194,13 @@ export async function bulkBookTransactions(
     .in('id', body.tx_ids)
     .eq('company_id', companyId)
 
-  if (txError || !txs) return { ok: false, code: 'BULK_BOOK_TXS_NOT_FOUND' }
+  // A failed read is no answer about the rows: nothing is booked and a retry
+  // is the way on (an approval stays pending), never "not found".
+  if (txError) {
+    opLog.error('bulk book: the selected rows could not be read', dbError(txError, 'transactions read'))
+    return { ok: false, code: 'BANK_ROW_READ_FAILED' }
+  }
+  if (!txs) return { ok: false, code: 'BULK_BOOK_TXS_NOT_FOUND' }
   if (txs.length !== body.tx_ids.length) {
     // Which ids, so the caller can drop or correct them instead of guessing
     // ("One or more transactions not found" was all an agent was told).
@@ -292,12 +302,15 @@ export async function bulkBookTransactions(
   const rowLedgers = () => (ledgersRead ??= settlementLedgersByRow(supabase, companyId, txTyped, opLog))
 
   let newEntryPayload: { description: string; lines: ComputedLine[] } | null = null
+  // Standard BAS accounts the chart lacks: named only for a proposal.
+  let addedOnApproval: string[] = []
 
   if (body.manual_lines && body.entry_description) {
     // The schema validated the account format; the RPC checks balance and
     // sides. Here: every account exists and is active in THIS company's chart.
-    const chart = await chartCheck(supabase, companyId, body.manual_lines.map((l) => l.account_number), opLog)
-    if (chart) return chart
+    const chart = await chartCheck(ctx, body.manual_lines.map((l) => l.account_number), opLog)
+    if (!chart.ok) return chart
+    addedOnApproval = chart.addedOnApproval
 
     let isBusinessLine: (account: string) => boolean = () => false
     if (body.default_dimensions) {
@@ -329,9 +342,17 @@ export async function bulkBookTransactions(
       .from('booking_template_library')
       .select('id, name, lines, amount_mode, is_active, is_system, company_id, team_id')
       .eq('id', body.template_id)
-      .single()
+      .maybeSingle()
 
-    if (templateError || !template) return { ok: false, code: 'BULK_BOOK_TEMPLATE_NOT_FOUND' }
+    // Read before anything is booked: the read's own error, never "template
+    // not found". The dry run answers it; at approval the proposal goes back
+    // to pending, as for the verifikat read of a bulk link below.
+    if (templateError && templateError.code !== '22P02') {
+      if (options.dryRun) return { ok: false, code: 'UNKNOWN_ERROR', error: templateError }
+      opLog.error('bulk book: the booking template could not be read', templateError)
+      return { ok: false, code: 'UNKNOWN_ERROR', error: templateError, returnToPending: true }
+    }
+    if (!template) return { ok: false, code: 'BULK_BOOK_TEMPLATE_NOT_FOUND' }
     const tpl = template as {
       lines: BookingTemplateLibraryLine[] | null
       amount_mode?: BookingTemplateAmountMode | null
@@ -342,7 +363,10 @@ export async function bulkBookTransactions(
     }
     // The btl_select RLS rule, re-applied: the v1 door runs as the service
     // role, where RLS does not hide another company's template.
-    if (!(await templateVisible(ctx, tpl))) return { ok: false, code: 'BULK_BOOK_TEMPLATE_NOT_FOUND' }
+    const visible = await templateVisible(ctx, tpl)
+    // An unread team membership is not a hidden template: a retry, not a refusal.
+    if (typeof visible !== 'boolean') return { ok: false, code: 'UNKNOWN_ERROR', error: visible.error }
+    if (!visible) return { ok: false, code: 'BULK_BOOK_TEMPLATE_NOT_FOUND' }
     if (!tpl.is_active) {
       return { ok: false, code: 'BULK_BOOK_TEMPLATE_NOT_FOUND', details: { reason: 'template_inactive' } }
     }
@@ -425,8 +449,9 @@ export async function bulkBookTransactions(
     }
     // A template's accounts meet the manual lines' rule, here and not first
     // at approval, where the RPC refused an inactive one.
-    const chart = await chartCheck(supabase, companyId, lines.map((l) => l.account_number), opLog)
-    if (chart) return chart
+    const chart = await chartCheck(ctx, lines.map((l) => l.account_number), opLog)
+    if (!chart.ok) return chart
+    addedOnApproval = chart.addedOnApproval
     newEntryPayload = { description: body.entry_description, lines }
   }
 
@@ -611,6 +636,7 @@ export async function bulkBookTransactions(
           ? {
               entry_description: newEntryPayload.description,
               lines: await withAccountNames(supabase, companyId, newEntryPayload.lines),
+              ...(addedOnApproval.length > 0 ? { will_activate_accounts: addedOnApproval } : {}),
             }
           : {}),
         ...(body.force ? { duplicate_guard: 'bypassed (force=true)' } : {}),
@@ -716,11 +742,18 @@ export async function bulkBookTransactions(
 
   // One transaction.reconciled event per row for existing subscribers.
   // Best-effort; a failure never rolls back the booking.
-  const { data: linkedTxs } = await supabase
+  const { data: linkedTxs, error: linkedTxsError } = await supabase
     .from('transactions')
     .select('*')
     .in('id', body.tx_ids)
     .eq('company_id', companyId)
+  // Unread, the rows' events are owed and not sent: said, never passed over.
+  if (linkedTxsError) {
+    opLog.warn('bulk_book transaction.reconciled not emitted: the rows could not be re-read', {
+      err: linkedTxsError,
+      journalEntryId: result.journal_entry_id,
+    })
+  }
   if (linkedTxs) {
     for (const tx of linkedTxs as Transaction[]) {
       try {
@@ -1095,15 +1128,17 @@ export function foreignBankNetRefusal(
  * The accounts of a new verifikat's lines (manual or from a template) must
  * be active in the company's chart: the RPC refuses any other with
  * BULK_BOOK_INVALID_ACCOUNT at commit, so staging refuses it first, saying
- * which are deactivated and which are not in the chart at all. One chart
- * read; null when every account is active.
+ * which are deactivated and which are not in the chart at all. A standard
+ * BAS account the chart lacks is let through, and named, only when the call
+ * is staged for a person: the approval adds it before this runs again
+ * (lib/bookkeeping/accounts-on-approval.ts). One chart read.
  */
 async function chartCheck(
-  supabase: SupabaseClient,
-  companyId: string,
+  ctx: OperationContext,
   accounts: string[],
   log: Logger,
-): Promise<Failure | null> {
+): Promise<Failure | { ok: true; addedOnApproval: string[] }> {
+  const { supabase, companyId } = ctx
   const accountNumbers = Array.from(new Set(accounts))
   const { data, error } = await supabase
     .from('chart_of_accounts')
@@ -1120,10 +1155,10 @@ async function chartCheck(
       a.is_active !== false,
     ]),
   )
-  const inactive = accountNumbers.filter((n) => inChart.get(n) === false)
-  const missing = accountNumbers.filter((n) => !inChart.has(n))
+  const { addable, unknown, inactive } = accountsOutsideChart(accountNumbers, inChart)
+  const missing = accountNumbers.filter((n) => unknown.includes(n) || (!ctx.forApproval && addable.includes(n)))
   const invalid = [...inactive, ...missing].sort()
-  if (invalid.length === 0) return null
+  if (invalid.length === 0) return { ok: true, addedOnApproval: addable }
   return {
     ok: false,
     code: 'BULK_BOOK_INVALID_ACCOUNT',
@@ -1145,6 +1180,7 @@ async function withAccountNames(
   lines: ComputedLine[],
 ): Promise<Array<ComputedLine & { account_name: string | null }>> {
   const accountNumbers = Array.from(new Set(lines.map((l) => l.account_number)))
+  // read-error-ignored: only the account names the approver reads; unread, each line shows the BAS reference name
   const { data } = await supabase
     .from('chart_of_accounts')
     .select('account_number, account_name')
@@ -1337,15 +1373,16 @@ export async function runBulkBookDuplicateGuard(
 async function templateVisible(
   ctx: OperationContext,
   tpl: { is_system: boolean | null; company_id: string | null; team_id: string | null },
-): Promise<boolean> {
+): Promise<boolean | { error: unknown }> {
   if (tpl.is_system === true) return true
   if (tpl.company_id && tpl.company_id === ctx.companyId) return true
   if (!tpl.team_id) return false
-  const { data: member } = await ctx.supabase
+  const { data: member, error } = await ctx.supabase
     .from('team_members')
     .select('team_id')
     .eq('team_id', tpl.team_id)
     .eq('user_id', ctx.userId)
     .limit(1)
+  if (error) return { error }
   return (member ?? []).length > 0
 }

@@ -56,6 +56,8 @@ const REFUSED_ON_PURPOSE: Record<string, string> = {
     'links a reset source to its replacement company; unwinding that is an operator decision',
   'company_migration_resets.source_company_id':
     'links a reset source to its replacement company; unwinding that is an operator decision',
+  'supplier_invoice_provider_handoffs.supplier_invoice_id':
+    'Hand-overs to a payment provider are refused for sandbox companies (isSandboxCompany in lib/webshop-orders/payment-feeds/handoffs.ts, and a sandbox company connects no provider), so a row means a provider was handed the invoice',
   'payment_orders.batch_id':
     'Bank payments are refused for sandbox companies (isSandboxCompany in lib/payments/orders/prepare.ts, and create_payment_orders itself); a row means a bank saw the instruction',
   'payment_orders.cash_account_id':
@@ -66,6 +68,10 @@ const REFUSED_ON_PURPOSE: Record<string, string> = {
     'Bank payments are refused for sandbox companies (isSandboxCompany in lib/salary/payment/pay-via-bank.ts, and create_salary_payment_orders itself); a row means a bank saw the instruction',
   'payment_orders.supplier_invoice_id':
     'Bank payments are refused for sandbox companies (isSandboxCompany in lib/payments/orders/prepare.ts, and create_payment_orders itself); a row means a bank saw the instruction',
+  'payment_orders.matched_credit_transaction_id':
+    'Northmill payments are refused for sandbox companies (create_payment_orders, and create_northmill_transfer_order in 20261212110000); a row means a bank saw the instruction',
+  'payment_order_native_bindings.company_id':
+    'binds a Northmill payment order to its bank session; Northmill payments are refused for sandbox companies (20261212110000), so a row means a bank saw the instruction',
   'payment_orders.supplier_invoice_payment_id':
     'Bank payments are refused for sandbox companies (isSandboxCompany in lib/payments/orders/prepare.ts, and create_payment_orders itself); a row means a bank saw the instruction',
   'peppol_deliveries.company_id':
@@ -122,6 +128,8 @@ const CONDITIONAL_DELETE_GUARDS: Record<string, string> = {
   guard_bank_provider_session_claim: 'takes the bank session lock; raises only on a started revocation for INSERT/UPDATE',
   expense_claim_bank_payment_hold:
     'refuses only a claim a live expense_payout payment order holds; a sandbox company holds no payment order (the service refuses it)',
+  unmatch_native_transfer_bank_leg:
+    'never refuses: it clears the match of a Northmill transfer whose bank row goes and returns OLD; a sandbox company holds no Northmill order (create_northmill_transfer_order refuses it)',
   unsettle_payment_order_on_supplier_payment_delete:
     'never refuses: it clears the settlement of the order the deleted row settled and returns OLD; a sandbox company holds no payment order',
   block_document_deletion:

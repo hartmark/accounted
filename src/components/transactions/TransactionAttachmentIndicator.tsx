@@ -29,12 +29,16 @@ interface Props {
   /** Opens the attach dialog from the negative state. Omit for viewers:
    *  the badge then renders non-interactive. */
   onAttach?: () => void
+  /** On the visible word beside an attached underlag's icon: hide it where the
+   *  row is short of room. The aria-label and title still say it. */
+  labelClassName?: string
   className?: string
 }
 
 const badgeClass = 'h-4 gap-1 px-1.5 py-0 text-xs font-normal'
-// Enlarges the hit area beyond the 16px badge without shifting layout.
-const hitAreaClass = 'shrink-0 p-1 -m-1'
+// Enlarges the hit area beyond the 16px badge without shifting layout: as wide
+// as its line at most, plus the padding it reaches out with.
+const hitAreaClass = 'max-w-[calc(100%+0.5rem)] shrink-0 p-1 -m-1'
 
 /**
  * Per-row underlag status for the /transactions lists.
@@ -55,6 +59,7 @@ export function TransactionAttachmentIndicator({
   missing,
   earlierSystem,
   onAttach,
+  labelClassName,
   className,
 }: Props) {
   const t = useTranslations('tx_underlag')
@@ -110,7 +115,7 @@ export function TransactionAttachmentIndicator({
           ) : (
             <PaperClipIcon className="h-3 w-3" />
           )}
-          {t('attached_label')}
+          <span className={labelClassName}>{t('attached_label')}</span>
         </Badge>
       </button>
     )
@@ -127,7 +132,7 @@ export function TransactionAttachmentIndicator({
       >
         <Badge variant="secondary" className={badgeClass}>
           <PaperClipIcon className="h-3 w-3" />
-          {t('attached_label')}
+          <span className={labelClassName}>{t('attached_label')}</span>
         </Badge>
       </Link>
     )
@@ -135,9 +140,9 @@ export function TransactionAttachmentIndicator({
 
   if (earlierSystem) {
     return (
-      <span className={cn('shrink-0', className)} title={t('earlier_system_title')}>
-        <Badge variant="outline" className={cn(badgeClass, 'text-muted-foreground')}>
-          {t('earlier_system_label')}
+      <span className={cn('max-w-full shrink-0', className)} title={t('earlier_system_title')}>
+        <Badge variant="outline" className={cn(badgeClass, 'max-w-full text-muted-foreground')}>
+          <span className="truncate">{t('earlier_system_label')}</span>
         </Badge>
       </span>
     )
@@ -145,12 +150,12 @@ export function TransactionAttachmentIndicator({
 
   if (missing) {
     const badge = (
-      <Badge variant="outline" className={cn(badgeClass, 'text-muted-foreground')}>
-        <PaperClipIcon className="h-3 w-3" />
-        {t('missing_label')}
+      <Badge variant="outline" className={cn(badgeClass, 'max-w-full text-muted-foreground')}>
+        <PaperClipIcon className="h-3 w-3 shrink-0" />
+        <span className="truncate">{t('missing_label')}</span>
       </Badge>
     )
-    if (!onAttach) return <span className={cn('shrink-0', className)}>{badge}</span>
+    if (!onAttach) return <span className={cn('max-w-full shrink-0', className)}>{badge}</span>
     return (
       <button
         type="button"

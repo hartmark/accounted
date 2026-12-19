@@ -116,6 +116,7 @@ import { invoicesCancel } from './invoice-cancel'
 import { invoicesLinkCreditNote } from './invoice-credit-link'
 import { invoicesUnderlagAttach, invoicesUnderlagDetach, invoicesUnderlagList } from './invoice-underlag'
 import { invoicesSendPaymentConfirmation } from './invoice-payment-confirmation'
+import { invoicesSendDigitalMailbox } from './invoice-digital-mailbox'
 import { invoicesAttachmentsAttach, invoicesAttachmentsDetach, invoicesAttachmentsList } from './invoice-attachments'
 import { invoicesLatePaymentInterestGet } from './late-payment-interest'
 import {
@@ -274,6 +275,7 @@ import { vatMomsredovisningMarksMark, vatMomsredovisningMarksWithdraw } from './
 import { agiFilingsMark } from './agi-filings'
 import { deadlinesComplete, deadlinesCreate, deadlinesDelete, deadlinesFyllnadsinbetalningEstimate, deadlinesList } from './deadlines'
 import { byraTasksComplete, byraTasksCreate, byraTasksRemove, byraTasksUpdate } from './byra-tasks'
+import { clientLinksSend } from './client-links'
 import { counterpartyTemplatesRename, counterpartyTemplatesUpdate } from './counterparty-templates'
 import { arsredovisningFiles } from './arsredovisning-files'
 import {
@@ -473,6 +475,8 @@ const CORE_OPERATIONS: readonly AnyOperation[] = [
   invoicesPeppolReadiness,
   invoicesSendPeppol,
   invoicesPeppolDeliveries,
+  // Kivra and Billo (v1 only: gnubok_send_invoice stages the same send with its channel)
+  invoicesSendDigitalMailbox,
   peppolGetRegistration,
   peppolRegister,
   peppolRequestAccess,
@@ -648,6 +652,8 @@ const CORE_OPERATIONS: readonly AnyOperation[] = [
   byraTasksUpdate,
   byraTasksRemove,
   byraTasksComplete,
+  // client-links (v1 only: a firm's own portal sends the client connect link, as Skicka länk on Klienter does)
+  clientLinksSend,
   // counterparty-templates (MCP only: Bokföringsregler and the settings panel
   // change a rule through the same service)
   counterpartyTemplatesRename,

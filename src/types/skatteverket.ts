@@ -10,6 +10,7 @@
  * an empty list: the types remain valid descriptors of the schema.
  */
 import type { RotRutPayoutLeg } from '@/lib/bookkeeping/rot-rut-entries'
+import type { LinkBasis, LinkEvidence } from '@/lib/links/link-basis'
 
 /** Row shape for the `skattekonto_transactions` table (DB → app). */
 export interface StoredSkattekontoTransaction {
@@ -23,7 +24,12 @@ export interface StoredSkattekontoTransaction {
   transaktionstext: string
   belopp_skatteverket: number
   belopp_kronofogden: number | null
-  status: 'booked' | 'upcoming'
+  /**
+   * 'booked' carried out at Skatteverket, 'upcoming' still to come there,
+   * 'kronofogden' an event on Kronofogden's side only, never a Skatteverket
+   * event (lib/skatteverket/skattekonto-open-rows.ts: KRONOFOGDEN_ROW_STATUS).
+   */
+  status: 'booked' | 'upcoming' | 'kronofogden'
   journal_entry_id: string | null
   /** User's explicit "hide from the work list, never going to book it".
    *  Mirrors transactions.is_ignored; an ignored row never has a
@@ -40,6 +46,14 @@ export interface StoredSkattekontoTransaction {
    */
   suggested_journal_entry_id?: string | null
   suggested_at?: string | null
+  /**
+   * Why journal_entry_id is set (lib/links/link-basis.ts): 'rule_amount_date'
+   * when the sync linked an exact match by itself. NULL when not recorded.
+   */
+  link_basis?: LinkBasis | null
+  link_evidence?: LinkEvidence | null
+  /** When a link was last removed from the row; the sync never links it by itself after that. */
+  link_removed_at?: string | null
 }
 
 /**
@@ -94,15 +108,20 @@ export interface SkattekontoBookingSuggestion {
 export interface SkattekontoTransactionWithSuggestion extends StoredSkattekontoTransaction {
   match_suggestion?: SkattekontoMatchSuggestion | null
   booking_suggestion?: SkattekontoBookingSuggestion | null
-  /**
-   * Why booking_suggestion is null despite a rule matching the text.
-   * 'requires_employer': the matched rule is employer-gated and this is an
-   * enskild firma without employer_registered, so "Avdragen skatt" is most
-   * likely the owner's private A-skatt, not the firm's payroll liability.
-   * The UI shows a distinct hint instead of the generic "no rule matched".
-   */
-  booking_gate?: 'requires_employer' | null
+  /** Why booking_suggestion is null when the reason is known (SkattekontoBookingGate). */
+  booking_gate?: SkattekontoBookingGate | null
 }
+
+/**
+ * Why a row gets no booking suggestion, when the reason is known; the UI
+ * shows a distinct hint instead of the generic "no rule matched".
+ * 'requires_employer': the matched rule is employer-gated and this is an
+ * enskild firma without employer_registered, so "Avdragen skatt" is most
+ * likely the owner's private A-skatt, not the firm's payroll liability.
+ * 'deferral_not_booked': an ended anstånd while 2852 holds no anstånd, so it
+ * needs no booking if the anstånd was never booked; the row can be ignored.
+ */
+export type SkattekontoBookingGate = 'requires_employer' | 'deferral_not_booked'
 
 /**
  * A live verifikat that already carries a Skatteverket event on 1630: a
@@ -146,7 +165,9 @@ export interface SkattekontoLedgerTwin {
  * 'planned_link' is the same refusal for a row the ledger plan assigns to one
  * verifikat (PH 171), whatever its date: that verifikat holds exactly this
  * row and the other rows in `event_ids`, and the reconciliation proposes the
- * link. `through_date` is then the latest date of the link.
+ * link. `through_date` is then the latest date of the link. More than one
+ * entry: the rows could belong to any of those verifikat of the same amount,
+ * so nothing is proposed and a person picks among `entries`.
  */
 export interface SkattekontoLedgerCoverInfo {
   /** The skattekonto account the covering verifikat are on: 1630, or 2012 for an enskild firma that runs it there. */
@@ -158,10 +179,31 @@ export interface SkattekontoLedgerCoverInfo {
   event_total: number
   /** 'planned_link' only: every row of the link, this one included. */
   event_ids?: string[]
-  /** The covering verifikat, largest open amount first (at most 5). */
+  /** The covering verifikat, largest open amount first (at most 5); 'planned_link': every one, in date order. */
   entries: Array<SkattekontoLedgerTwin & { open_amount: number }>
   entry_count: number
 }
+
+/** Why one skattekonto row was not booked (SkattekontoBookingError's code). */
+export type SkattekontoBookingErrorCode =
+  | 'NO_COUNTER_ACCOUNT'
+  | 'NO_FISCAL_PERIOD'
+  | 'PERIOD_LOCKED'
+  | 'ALREADY_BOOKED'
+  | 'NOT_SETTLED'
+  | 'ROW_IGNORED'
+  | 'TRANSACTION_NOT_FOUND'
+  | 'LEDGER_TWIN_EXISTS'
+  | 'LEDGER_COVER_EXISTS'
+  | 'LEDGER_DIRECT_EXISTS'
+  /** A balance the counter account depends on could not be read: retry. */
+  | 'SKATTEKONTO_LEDGER_READ_FAILED'
+  /** The row could not be linked to its new verifikat; the draft was cancelled: retry. */
+  | 'CLAIM_FAILED'
+  /** The rot/rut begäran a set-off matched was deleted before it could be settled: book the row another way. */
+  | 'ROT_RUT_REQUEST_NOT_FOUND'
+  /** The rot/rut begäran a set-off matched was cancelled or rejected before it could be settled: book the row another way. */
+  | 'ROT_RUT_REQUEST_CANCELLED_OR_REJECTED'
 
 /**
  * Per-row outcome from POST /skattekonto/transaktioner/bokfor-batch.
@@ -179,19 +221,7 @@ export interface SkattekontoBatchRowResult {
   journal_entry_id?: string
   voucher_number?: number | null
   voucher_series?: string | null
-  error_code?:
-    | 'NO_COUNTER_ACCOUNT'
-    | 'NO_FISCAL_PERIOD'
-    | 'PERIOD_LOCKED'
-    | 'ALREADY_BOOKED'
-    | 'NOT_SETTLED'
-    | 'ROW_IGNORED'
-    | 'TRANSACTION_NOT_FOUND'
-    | 'LEDGER_TWIN_EXISTS'
-    | 'LEDGER_COVER_EXISTS'
-    | 'LEDGER_DIRECT_EXISTS'
-    | 'COMMIT_FAILED'
-    | 'UNKNOWN'
+  error_code?: SkattekontoBookingErrorCode | 'COMMIT_FAILED' | 'UNKNOWN'
   error_message?: string
   ledger_twins?: SkattekontoLedgerTwin[]
   ledger_cover?: SkattekontoLedgerCoverInfo

@@ -117,11 +117,22 @@ describe('findMatchCandidates', () => {
 
   it('throws TRANSACTION_NOT_FOUND when the SKV row does not exist', async () => {
     const { supabase, enqueue } = createQueuedMockSupabase()
-    enqueue({ data: null, error: { message: 'not found' } })
+    enqueue({ data: null })
 
     await expect(findMatchCandidates(supabase as never, COMPANY, TX_ID)).rejects.toMatchObject({
       code: 'TRANSACTION_NOT_FOUND',
     })
+  })
+
+  it('refuses a Kronofogden-only row: it is no Skatteverket event, so there is no candidate to look for', async () => {
+    const { supabase, enqueue } = createQueuedMockSupabase()
+    enqueue({ data: txRow({ status: 'kronofogden', belopp_skatteverket: 0, belopp_kronofogden: 800 }) })
+
+    await expect(findMatchCandidates(supabase as never, COMPANY, TX_ID)).rejects.toMatchObject({
+      code: 'INVALID_CANDIDATE',
+      message: 'Händelsen hör till Kronofogden, inte till Skatteverket, och hanteras inte här.',
+    })
+    expect(supabase.from).toHaveBeenCalledTimes(1)
   })
 
   it('throws ALREADY_BOOKED when the SKV row is already linked', async () => {
@@ -229,7 +240,7 @@ describe('matchSkattekontoToEntry', () => {
 
   it('throws TRANSACTION_NOT_FOUND when the SKV row is missing', async () => {
     const { supabase, enqueue } = createQueuedMockSupabase()
-    enqueue({ data: null, error: { message: 'not found' } })
+    enqueue({ data: null })
 
     await expect(
       matchSkattekontoToEntry(supabase as never, COMPANY, TX_ID, 'je-1'),
@@ -243,6 +254,17 @@ describe('matchSkattekontoToEntry', () => {
     await expect(
       matchSkattekontoToEntry(supabase as never, COMPANY, TX_ID, 'je-1'),
     ).rejects.toMatchObject({ code: 'ALREADY_BOOKED' })
+  })
+
+  it('refuses to link a Kronofogden-only row before touching the candidate entry', async () => {
+    const { supabase, enqueue } = createQueuedMockSupabase()
+    enqueue({ data: txRow({ status: 'kronofogden', belopp_skatteverket: 0, belopp_kronofogden: 800 }) })
+
+    await expect(
+      matchSkattekontoToEntry(supabase as never, COMPANY, TX_ID, 'je-1'),
+    ).rejects.toMatchObject({ code: 'INVALID_CANDIDATE' })
+    expect(supabase.from).toHaveBeenCalledTimes(1)
+    expect(supabase.from).toHaveBeenCalledWith('skattekonto_transactions')
   })
 
   it('throws ROW_IGNORED for an ignored row before touching the candidate entry', async () => {
@@ -264,7 +286,7 @@ describe('matchSkattekontoToEntry', () => {
   it('throws ENTRY_NOT_FOUND when the candidate verifikat does not exist', async () => {
     const { supabase, enqueue } = createQueuedMockSupabase()
     enqueue({ data: txRow() })
-    enqueue({ data: null, error: { message: 'not found' } })
+    enqueue({ data: null })
 
     await expect(
       matchSkattekontoToEntry(supabase as never, COMPANY, TX_ID, 'je-missing'),
@@ -472,5 +494,46 @@ describe('findMatchSuggestionsBulk', () => {
 
     expect(suggestions.size).toBe(0)
     expect(fromSpy).not.toHaveBeenCalled()
+  })
+})
+
+// A read that fails (a statement timeout) is no answer about the row or the
+// verifikat: the candidate list and the match throw the database error and
+// write nothing, never TRANSACTION_NOT_FOUND / ENTRY_NOT_FOUND (a 404 to the
+// page). An id that is no uuid (22P02) still answers not found.
+describe('skattekonto match: a failed read is not "not found"', () => {
+  const timeout = { code: '57014', message: 'canceling statement due to statement timeout' }
+
+  it('findMatchCandidates: a failed row read throws the read error', async () => {
+    const { supabase, enqueue } = createQueuedMockSupabase()
+    enqueue({ data: null, error: timeout })
+    const failed = findMatchCandidates(supabase as never, COMPANY, TX_ID)
+    await expect(failed).rejects.toMatchObject({ code: '57014' })
+    await expect(failed).rejects.not.toBeInstanceOf(SkattekontoMatchError)
+  })
+
+  it('matchSkattekontoToEntry: a failed row read throws the read error and writes nothing', async () => {
+    const { supabase, enqueue, findCalls } = createQueuedMockSupabase()
+    enqueue({ data: null, error: timeout })
+    const failed = matchSkattekontoToEntry(supabase as never, COMPANY, TX_ID, 'je-1')
+    await expect(failed).rejects.toMatchObject({ code: '57014' })
+    await expect(failed).rejects.not.toBeInstanceOf(SkattekontoMatchError)
+    expect(findCalls('skattekonto_transactions', 'update')).toHaveLength(0)
+  })
+
+  it('matchSkattekontoToEntry: a failed verifikat read throws the read error and writes nothing', async () => {
+    const { supabase, enqueue, findCalls } = createQueuedMockSupabase()
+    enqueue({ data: txRow() })
+    enqueue({ data: null, error: timeout })
+    const failed = matchSkattekontoToEntry(supabase as never, COMPANY, TX_ID, 'je-1')
+    await expect(failed).rejects.toMatchObject({ code: '57014' })
+    await expect(failed).rejects.not.toBeInstanceOf(SkattekontoMatchError)
+    expect(findCalls('skattekonto_transactions', 'update')).toHaveLength(0)
+  })
+
+  it('an id that is no uuid still answers not found', async () => {
+    const { supabase, enqueue } = createQueuedMockSupabase()
+    enqueue({ data: null, error: { code: '22P02', message: 'invalid input syntax for type uuid' } })
+    await expect(findMatchCandidates(supabase as never, COMPANY, 'nope')).rejects.toMatchObject({ code: 'TRANSACTION_NOT_FOUND' })
   })
 })

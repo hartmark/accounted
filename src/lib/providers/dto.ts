@@ -267,6 +267,12 @@ export interface SalesInvoiceLineDto {
    */
   unitCode?: string;
   unitPrice?: AmountType;
+  /**
+   * The row discount in percent (20 for 20 %), when the provider states it
+   * as a percentage. A discount stated as an amount is left out: the importer
+   * reads it off the row's own net (fitLineToNet).
+   */
+  discountPercent?: number;
   lineExtensionAmount: AmountType;
   taxPercent?: number;
   taxAmount?: AmountType;
@@ -328,6 +334,14 @@ export interface SalesInvoiceDto {
    */
   totalUnresolved?: boolean;
   paymentStatus: PaymentStatusDto;
+  /**
+   * On a credit note: what the source says is not yet set off or paid back,
+   * as a magnitude in `currencyCode`. Set only by a mapper whose provider
+   * states it (Visma's RemainingAmount). The importer writes it into the
+   * credit note's note and nowhere else: the row still lands settled, because
+   * the books the credit note came with already hold that amount.
+   */
+  creditOpenAmount?: number;
   householdDeduction?: HouseholdDeductionDto;
   paymentTerms?: string;
   note?: string;

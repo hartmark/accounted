@@ -72,6 +72,39 @@ const row = (id: string, label: FactLabel, value: FactValue, strong?: boolean): 
 
 const str = (value: unknown): string => String(value ?? '')
 
+/**
+ * A waiting proposal's preview without the accounts the chart has by now: an
+ * approval before it, or a person, added them since it was staged, so its
+ * own approval adds nothing. `chart` is the account names the page already
+ * holds; a resolved proposal keeps what its approval said.
+ */
+export function withoutAccountsInChart(
+  op: { preview_data: PendingOperation['preview_data']; status?: string },
+  chart: Readonly<Record<string, string>>,
+): PendingOperation['preview_data'] {
+  const data = op.preview_data
+  const named = record(data).will_activate_accounts
+  if (!Array.isArray(named) || (op.status != null && op.status !== 'pending')) return data
+  return { ...data, will_activate_accounts: named.filter((number) => !Object.hasOwn(chart, String(number))) }
+}
+
+/**
+ * The standard BAS accounts the approval adds to the kontoplan
+ * (will_activate_accounts, lib/bookkeeping/accounts-on-approval.ts), in
+ * words, each with the name the staged lines give it. No row when the chart
+ * has every account.
+ */
+function addedAccountsFact(data: Data): FactRow[] {
+  const numbers = (Array.isArray(data.will_activate_accounts) ? data.will_activate_accounts : []).map(text).filter((n) => n !== null)
+  if (numbers.length === 0) return []
+  const lines = Array.isArray(data.lines) ? data.lines.map(record) : []
+  const accounts = numbers
+    .map((number) => [number, text(lines.find((line) => line.account_number === number)?.account_name)].filter(Boolean).join(' '))
+    .join(', ')
+  const values = { count: numbers.length, accounts }
+  return [row('added_accounts', { key: 'preview_added_accounts' }, { kind: 'message', key: 'preview_added_accounts_value', values })]
+}
+
 /** The momsdeklaration impact a staged create_voucher carries (crm#1447); null when there is nothing to say. */
 export function vatDeclarationSummary(value: unknown): string | null {
   const v = record(value)
@@ -128,7 +161,7 @@ export function voucherFacts(data: Data, showSeries = true): FactRow[] {
   if (showSeries) rows.push(row('voucher_series', 'Serie', { kind: 'code', text: str(data.voucher_series ?? 'A') }))
   const vat = vatDeclarationSummary(data.vat_declaration)
   if (vat) rows.push(row('vat_declaration', { key: 'preview_vat_declaration' }, { kind: 'text', text: vat }))
-  return rows
+  return [...rows, ...addedAccountsFact(data)]
 }
 
 function categorizeFacts(data: Data): FactRow[][] {
@@ -143,7 +176,7 @@ function categorizeFacts(data: Data): FactRow[][] {
   if (!isLedgerCurrency(currency) && amount !== null) {
     rows.push(row('amount', 'Banktransaktion', { kind: 'money', amount, currency }))
   }
-  return [rows]
+  return [[...rows, ...addedAccountsFact(data)]]
 }
 
 function bulkBookFacts(data: Data): FactRow[][] {
@@ -173,7 +206,7 @@ function bulkBookFacts(data: Data): FactRow[][] {
   if (data.entry_description) {
     rows.push(row('entry_description', 'Beskrivning', { kind: 'text', text: str(data.entry_description) }))
   }
-  return [rows]
+  return [[...rows, ...addedAccountsFact(data)]]
 }
 
 function invoiceFacts(data: Data): FactRow[][] {
@@ -900,4 +933,34 @@ export function stepAfterLeaving(previousOrder: readonly string[], leftId: strin
     if (waiting.has(previousOrder[i])) return previousOrder[i]
   }
   return null
+}
+
+/**
+ * The lock that stops a waiting proposal's approval, attached to
+ * preview_data by the list route when the date the approval posts on is
+ * locked now (StagedPeriodLock, lib/pending-operations/period-lock.ts). Read
+ * on every list load, never stored: unlocking makes the proposal approvable.
+ */
+export interface PeriodStatusShape {
+  period_id: string | null
+  status: 'open' | 'locked' | 'closed'
+  /** The company lock date ("låst t.o.m."); null when the year's own lock or closing stops it. */
+  lock_date: string | null
+  /** The date the approval would post on. */
+  date: string | null
+}
+
+/** Where the proposal would post: an approval into a locked or closed period is stopped. Null when the staging said nothing. */
+export function periodStatusOf(op: PendingOperation): PeriodStatusShape | null {
+  const raw = (op.preview_data as Record<string, unknown>)?.period_status
+  if (!raw || typeof raw !== 'object') return null
+  const obj = raw as Record<string, unknown>
+  const status = obj.status
+  if (status !== 'open' && status !== 'locked' && status !== 'closed') return null
+  return {
+    period_id: typeof obj.period_id === 'string' ? obj.period_id : null,
+    status,
+    lock_date: typeof obj.lock_date === 'string' ? obj.lock_date : null,
+    date: typeof obj.date === 'string' ? obj.date : null,
+  }
 }

@@ -36,14 +36,16 @@ import { useWorklistBadges } from '@/lib/hooks/use-worklist-badges'
 import { SidebarFiscalYear } from './SidebarFiscalYear'
 import { passesNavGates, type NavGateContext, type ShellNavGate } from '@/lib/navigation/nav-gates'
 import { resolveFavorites } from '@/lib/navigation/favorites'
+import { menuAddress } from '@/lib/navigation/hem-address'
 import { isInvoicerPagePath, isInvoicerRole } from '@/lib/auth/invoicer-role'
 import { signOutAndNavigate } from '@/lib/auth/session-client'
 import { SettingsRail } from '@/components/settings/SettingsRail'
 import NewClientCompanyDialog from './NewClientCompanyDialog'
 import { AREA_SIDEBAR_ID, AreaSidebar, type AreaRow, type AreaRowGroup } from './AreaSidebar'
 import { ShellRail, type RailEntry } from './ShellRail'
-import { useNeedCount } from './need-count'
+import { useInboxCount, useNeedCount } from './need-count'
 import { useInboxUpload } from '@/components/inkorg/UploadButton'
+import { ShellUploadContext, type ShellUpload } from './HemPhoneUpload'
 import { NAV_LINK_BUSY_CLASS, NAV_ROW_ICON_CLASS } from './nav-row-class'
 import type { NavGateFlags } from './nav-v2'
 import { NAV_V3_AREAS, areaCreate, areaCreatePage, areaItems, createOpenForRole, gateAreas, hrefPath, resolveNavPlace, type NavAreaId, type NavV3Area, type NavV3Item } from './nav-v3'
@@ -198,6 +200,8 @@ export default function DashboardNav({ navGate, isSandbox = false, extensionNavI
   // Behöver dig's count: the number Hem's "Visa alla N som lista" shows,
   // published by the page that builds the rows (need-count.ts).
   const needCount = useNeedCount(company?.id)
+  // Inkorg's count: the decisions its list says wait, published by the inbox (need-count.ts).
+  const inboxDecisions = useInboxCount(company?.id)
   const router = useRouter()
   // "Ladda upp underlag": files land in the inbox; the page showing re-reads so its counts follow.
   const inboxUpload = useInboxUpload(async () => router.refresh())
@@ -397,18 +401,18 @@ export default function DashboardNav({ navGate, isSandbox = false, extensionNavI
     item.betaBadge ? tNav('badge_beta') : item.newBadge ? tNav('badge_new') : undefined
 
   // Design convention 18: counts sit only where waiting work is the page's
-  // point: Hem (the things it lists), Rutin (the agent's proposals) and
-  // Inkommande (the inbox). Every other page shows its own.
-  const badgeFor = (href: string): number | null =>
-    cockpitMode
-      ? null
-      : href === '/' && needCount !== null && needCount > 0
-        ? needCount
-        : href === '/pending' && pendingOpsCount > 0
-          ? pendingOpsCount
-          : href === '/inkorg' && inboxCount > 0
-            ? inboxCount
-            : null
+  // point: Hem (the things it lists), Rutin (the agent's proposals),
+  // Inkommande (the inbox) and, where it is switched on, Inkorg (the
+  // decisions its list says wait). Every other page shows its own.
+  const badgeFor = (item: NavGateFlags): number | null => {
+    const href = item.href
+    if (cockpitMode) return null
+    if (href === '/') return needCount !== null && needCount > 0 ? needCount : null
+    if (item.requiresDecisionInbox) return inboxDecisions !== null && inboxDecisions > 0 ? inboxDecisions : null
+    if (href === '/pending') return pendingOpsCount > 0 ? pendingOpsCount : null
+    if (href === '/inkorg') return inboxCount > 0 ? inboxCount : null
+    return null
+  }
 
   /** A menu row can be opened here: its page is not gated off and is not still coming. */
   const rowOpens = (item: NavV3Item) => isItemEnabled(item.href) && !item.comingSoon
@@ -419,7 +423,7 @@ export default function DashboardNav({ navGate, isSandbox = false, extensionNavI
     icon: renderNavIcon(item, cn(NAV_ROW_ICON_CLASS, isActive(item.href) && 'text-strong')),
     active: isActive(item.href),
     enabled: rowOpens(item),
-    count: badgeFor(item.href),
+    count: badgeFor(item),
     tag: rowTag(item),
   })
   const rowGroups: AreaRowGroup[] = (shownArea?.groups ?? []).map((group, index) => ({
@@ -463,6 +467,13 @@ export default function DashboardNav({ navGate, isSandbox = false, extensionNavI
     return isItemEnabled(create.href) ? { ...base, href: create.href } : undefined
   }
   const shownCreate = createFor(shownArea)
+  // The Att göra area's upload, for Hem's top bar on a phone (HemPhoneUpload),
+  // where no sidebar holds it: offered exactly where the sidebar offers it.
+  const todoArea = visibleAreas.find((area) => area.id === 'todo')
+  const todoUpload = todoArea && areaCreate(todoArea)?.action === 'upload-inbox' ? createFor(todoArea) : undefined
+  const shellUpload: ShellUpload | null = todoUpload?.onClick
+    ? { label: todoUpload.label, pick: todoUpload.onClick, busy: inboxUpload.progress !== null }
+    : null
 
   // The area's settings pages, behind its one Inställningar row. Company settings need a
   // company, and the invoicing-only role opens only its own pages.
@@ -567,7 +578,9 @@ export default function DashboardNav({ navGate, isSandbox = false, extensionNavI
           >
             {shownArea?.id === 'settings' ? <SettingsRail display="rail" /> : undefined}
           </AreaSidebar>
-          <NavSideHiddenContext value={sideMenu.hidden}>{children}</NavSideHiddenContext>
+          <ShellUploadContext value={shellUpload}>
+            <NavSideHiddenContext value={sideMenu.hidden}>{children}</NavSideHiddenContext>
+          </ShellUploadContext>
         </div>
       </div>
       {inboxUpload.input}
@@ -598,7 +611,7 @@ export default function DashboardNav({ navGate, isSandbox = false, extensionNavI
                   // top, NavLink refreshes and the tab dims while it runs, as
                   // any tab does while the page it leads to loads.
                   if (window.scrollY < 8) return
-                  if (!isCurrentPageHref(item.href, window.location.pathname, window.location.search)) return
+                  if (!isCurrentPageHref(menuAddress(item.href), window.location.pathname, window.location.search)) return
                   e.preventDefault()
                   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
                   window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' })
@@ -737,7 +750,7 @@ export default function DashboardNav({ navGate, isSandbox = false, extensionNavI
                         >
                           {renderNavIcon(item, cn('h-[18px] w-[18px] flex-shrink-0', active ? 'text-strong' : 'text-muted-foreground'))}
                           <span className="text-sm flex-1">{tNav(item.labelKey as never)}</span>
-                          <SheetRowEnd tag={rowTag(item)} badge={badgeFor(item.href)} />
+                          <SheetRowEnd tag={rowTag(item)} badge={badgeFor(item)} />
                         </PhoneNavRow>
                       )
                     })}
@@ -790,7 +803,7 @@ export default function DashboardNav({ navGate, isSandbox = false, extensionNavI
                                   className={sheetRowClass(enabled, active)}
                                 >
                                   <span className="text-sm flex-1">{tNav(item.labelKey as never)}</span>
-                                  <SheetRowEnd tag={rowTag(item)} badge={badgeFor(item.href)} />
+                                  <SheetRowEnd tag={rowTag(item)} badge={badgeFor(item)} />
                                 </PhoneNavRow>
                               )
                             })}

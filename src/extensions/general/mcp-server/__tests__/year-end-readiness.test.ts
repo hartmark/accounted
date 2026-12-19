@@ -79,6 +79,9 @@ describe('gnubok_year_end_readiness: registration', () => {
     // period_locked for the other lock: the message names the lock date and
     // the way out, and the blocker carries the remediation with its tool.
     'company_lock_date',
+    // period_locked for the year after: the message names that year and the
+    // way out, and the blocker carries the remediation.
+    'next_period_locked',
   ])
 
   it('maps the company lock date codes to the company_lock_date kind', () => {
@@ -96,6 +99,73 @@ describe('gnubok_year_end_readiness: registration', () => {
   it('maps an over-disposed prior result to the prior_result_left kind', () => {
     expect(YEAR_END_BLOCKER_KIND.PRIOR_RESULT_OVER_DISPOSED).toBe('prior_result_left')
     expect(YEAR_END_BLOCKER_KIND.PRIOR_RESULT_NOT_DISPOSED).toBe('prior_result_left')
+  })
+
+  it('maps a result partly gone in the next year to prior_result_left, with the tool that corrects it', async () => {
+    expect(YEAR_END_BLOCKER_KIND.NEXT_PERIOD_RESULT_CHECK_FAILED).toBe('prior_result_left')
+    const message = 'Bokslutet flyttar 1 000 kr från konto 2099 Årets resultat till 2098 i nästa räkenskapsår, men kontot visar då 600 kr.'
+    vi.mocked(validateYearEndReadiness).mockResolvedValue({
+      ready: false,
+      blockers: [{ code: 'NEXT_PERIOD_RESULT_MOVED', message }],
+      errors: [message],
+      warnings: [],
+      draftCount: 0,
+      voucherGaps: [],
+      unexplainedGaps: [],
+      sequenceMismatches: [],
+      trialBalanceBalanced: true,
+    })
+    const tool = tools.find((t) => t.name === 'gnubok_year_end_readiness')!
+    const supabase = makeMockSupabase({
+      id: 'period-1', name: '2026',
+      period_start: '2026-01-01', period_end: '2026-12-31',
+      is_closed: false, locked_at: null, closing_entry_id: null, continuity_verified: true,
+    })
+
+    const result = (await tool.execute({ fiscal_period_id: 'period-1' }, 'company-1', 'user-1', supabase)) as {
+      blockers: Array<{ kind: string; message: string; remediation?: { tool?: string } }>
+    }
+
+    expect(result.blockers).toHaveLength(1)
+    expect(result.blockers[0]).toMatchObject({ kind: 'prior_result_left', message, remediation: { tool: 'gnubok_correct_entry' } })
+  })
+
+  it('hands a closed or locked next year to the agent with the ways to open it', async () => {
+    const message = 'Nästa räkenskapsår (2027-01-01 till 2027-12-31) är låst, så bokslutet kan inte bokföra dess ingående balans.'
+    vi.mocked(validateYearEndReadiness).mockResolvedValue({
+      ready: false,
+      blockers: [{ code: 'NEXT_PERIOD_LOCKED', message }],
+      errors: [message],
+      warnings: [],
+      draftCount: 0,
+      voucherGaps: [],
+      unexplainedGaps: [],
+      sequenceMismatches: [],
+      trialBalanceBalanced: true,
+    })
+    const tool = tools.find((t) => t.name === 'gnubok_year_end_readiness')!
+    const supabase = makeMockSupabase({
+      id: 'period-1', name: '2026',
+      period_start: '2026-01-01', period_end: '2026-12-31',
+      is_closed: false, locked_at: null, closing_entry_id: null, continuity_verified: true,
+    })
+
+    const result = (await tool.execute({ fiscal_period_id: 'period-1' }, 'company-1', 'user-1', supabase)) as {
+      blockers: Array<{ kind: string; message: string; remediation?: { description: string; tool?: string } }>
+    }
+
+    expect(result.blockers).toHaveLength(1)
+    expect(result.blockers[0]).toMatchObject({ kind: 'next_period_locked', message })
+    // Every tool the remediation names exists: the agent can act on each state.
+    const named = result.blockers[0].remediation!.description.match(/gnubok_[a-z_]+/g)!
+    expect(named).toEqual(expect.arrayContaining(['gnubok_unlock_period', 'gnubok_reopen_fiscal_period_external', 'gnubok_close_fiscal_period_external']))
+    for (const name of [...named, result.blockers[0].remediation!.tool]) {
+      expect(tools.some((t) => t.name === name), `${name} is not a tool`).toBe(true)
+    }
+  })
+
+  it('maps an SIE import that holds the next year to the kind of one that holds this year', () => {
+    expect(YEAR_END_BLOCKER_KIND.NEXT_PERIOD_IMPORT_UNFINISHED).toBe(YEAR_END_BLOCKER_KIND.SIE_IMPORT_UNFINISHED)
   })
 
   it('names every actionable blocker kind the tool can emit', () => {
@@ -151,6 +221,7 @@ function makeMockSupabase(period: Record<string, unknown> | null) {
 function makeMockSupabaseWithDrafts(
   period: Record<string, unknown> | null,
   drafts: Array<Record<string, unknown>>,
+  draftsError: { message: string; code: string } | null = null,
 ) {
   const draftFilters: Array<[string, unknown]> = []
   let draftLimit: number | undefined
@@ -164,7 +235,7 @@ function makeMockSupabaseWithDrafts(
     chain.order = vi.fn(() => chain)
     chain.limit = vi.fn((n: number) => {
       draftLimit = n
-      return Promise.resolve({ data: drafts, error: null })
+      return Promise.resolve(draftsError ? { data: null, error: draftsError } : { data: drafts, error: null })
     })
     chain.single = vi.fn().mockResolvedValue({ data: period, error: null })
     return chain
@@ -520,6 +591,32 @@ describe('gnubok_year_end_readiness: execute', () => {
       ]),
     )
     expect(mock.draftLimit()).toBe(20)
+  })
+
+  it('answers a failed draft read as the failure, never as an empty draft list beside draft_count', async () => {
+    vi.mocked(validateYearEndReadiness).mockResolvedValue({
+      ready: false,
+      blockers: [{ code: 'DRAFT_ENTRIES', message: '2 utkast måste bokföras eller raderas innan bokslut' }],
+      errors: ['2 utkast måste bokföras eller raderas innan bokslut'],
+      warnings: [],
+      draftCount: 2,
+      voucherGaps: [],
+      unexplainedGaps: [],
+      sequenceMismatches: [],
+      trialBalanceBalanced: true,
+    })
+    const mock = makeMockSupabaseWithDrafts(
+      {
+        id: 'period-1', name: '2026',
+        period_start: '2026-01-01', period_end: '2026-12-31',
+        is_closed: false, locked_at: null, closing_entry_id: null, continuity_verified: true,
+      },
+      [],
+      { message: 'canceling statement due to statement timeout', code: '57014' },
+    )
+
+    const tool = tools.find((t) => t.name === 'gnubok_year_end_readiness')!
+    await expect(tool.execute({ fiscal_period_id: 'period-1' }, 'company-1', 'user-1', mock.supabase)).rejects.toMatchObject({ code: '57014' })
   })
 
   it('skips the draft read and answers an empty list when there are no drafts', async () => {

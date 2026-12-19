@@ -8,6 +8,7 @@ import {
   detectBrokenBankConnections,
   detectExpiringBankConnections,
   detectKivraActivationWaiting,
+  detectMailConnectionBroken,
   detectNoFiscalYear,
   detectOtherAccountHint,
   detectPosConnectionAction,
@@ -64,8 +65,11 @@ export async function getCompanyNotices(
       detectKivraActivationWaiting(supabase, companyId, now),
       detectVoucherFilesMissing(supabase, companyId, userId),
       detectBackupFailing(supabase, companyId),
+      // Service role: mail_connections has no policies for end-user roles.
+      // userId and companyId are the authenticated caller's.
+      detectMailConnectionBroken(createServiceClient(), userId, companyId),
       detectExpiringBankConnections(supabase, companyId, now),
-      detectSkvUnexplained(supabase, companyId),
+      detectSkvUnexplained(supabase, companyId, now),
       detectOtherAccountHint(supabase, companyId, userId),
     ]),
     fetchDismissedIds(supabase, companyId, userId),

@@ -174,8 +174,8 @@ export const EXTENSION_DEFINITIONS: Record<string, ExtensionDefinition[]> = {
           "category": "import",
           "icon": "ShoppingCart",
           "dataPattern": "manual",
-          "description": "Hämta betalda ordrar och återbetalningar från din WooCommerce-butik till transaktionsinkorgen",
-          "longDescription": "Anslut din WooCommerce-butik så hämtas betalda ordrar och återbetalningar automatiskt varje natt till transaktionsinkorgen, som ett bankflöde för butiken. Inget bokförs automatiskt: du bokför raderna själv precis som vanliga banktransaktioner.",
+          "description": "Hämta betalda ordrar och återbetalningar från din WooCommerce-butik till Ordersidan",
+          "longDescription": "Anslut din WooCommerce-butik så hämtas betalda ordrar och återbetalningar varje natt till Ordersidan. Inget bokförs automatiskt: du bokför varje order själv från Ordersidan.",
           "hasOwnData": true
     },
     {
@@ -187,6 +187,17 @@ export const EXTENSION_DEFINITIONS: Record<string, ExtensionDefinition[]> = {
           "dataPattern": "manual",
           "description": "Hämta betalda ordrar och återbetalningar från din Shopify-butik till Ordersidan",
           "longDescription": "Anslut din Shopify-butik så hämtas betalda ordrar och återbetalningar automatiskt varje natt till Ordersidan, med belopp, betalsätt och moms per sats. Inget bokförs automatiskt: du bokför varje order själv från Ordersidan.",
+          "hasOwnData": true
+    },
+    {
+          "slug": "nyehandel",
+          "name": "Nyehandel",
+          "sector": "general",
+          "category": "import",
+          "icon": "ShoppingCart",
+          "dataPattern": "manual",
+          "description": "Hämta ordrar och återbetalningar från din Nyehandel-butik till Ordersidan",
+          "longDescription": "Anslut din Nyehandel-butik så hämtas ordrar och återbetalningar automatiskt varje natt till Ordersidan, med belopp, betalsätt och moms per sats. Inget bokförs automatiskt: du bokför varje order själv från Ordersidan.",
           "hasOwnData": true
     },
     {
@@ -207,8 +218,8 @@ export const EXTENSION_DEFINITIONS: Record<string, ExtensionDefinition[]> = {
           "category": "operations",
           "icon": "Mail",
           "dataPattern": "manual",
-          "description": "Låt Kvittojakten leta upp kvitton i era brevlådor",
-          "longDescription": "Koppla en eller flera brevlådor, så letar Kvittojakten själv upp kvitton till kortköp som saknar underlag. Åtkomsten är läsbehörighet: agenten kan aldrig skicka, ändra eller radera något i din mejl. Inkorgen kopieras aldrig, utan bara mejl som kan vara ett kvitto till ett visst köp hämtas i stunden och släpps igen. Det som blir underlag arkiveras i ert vanliga sjuåriga arkiv, efter att du godkänt det.",
+          "description": "Kvitton och fakturor från era brevlådor till Inkommande",
+          "longDescription": "Koppla en eller flera brevlådor, så letar Kvittojakten upp kvitton till kortköp som saknar underlag. Med automatisk läsning, som går att stänga av för varje brevlåda, läses dessutom nya kvitton och fakturor in av sig själva. Åtkomsten är läsbehörighet: vi kan aldrig skicka, ändra eller radera något i din mejl. Brevlådan kopieras aldrig: bara mejl som kan vara kvitton eller fakturor hämtas. Det som hämtas hamnar i Inkommande, där du granskar det innan något bokförs.",
           "hasOwnData": true,
           "subscriptionNotice": "Kräver ett Google-konto. Varje brevlåda kopplas av sin egen ägare och kan kopplas från när som helst."
     },

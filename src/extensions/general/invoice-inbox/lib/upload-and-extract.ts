@@ -16,10 +16,12 @@ import { createServiceClientNoCookies } from '@/lib/auth/api-keys'
 import { putInUnderlagByAPerson, routeClassifiedDocument, VOUCHER_TYPES } from './route-from-arkiv'
 import { matchSupplierId } from '@/lib/suppliers/match-supplier'
 import { proposeBankMatchForInboxItem } from '@/lib/operations/inbox-bank-match'
+import { sortInboxItem } from '@/lib/operations/inbox-sort'
 import { proposeSupplierInvoiceForInboxItem } from '@/lib/operations/inbox-supplier-invoice-proposal'
 import { adoptQueuedInboxItem } from '@/lib/documents/queued-inbox-item'
 import { duplicateItemState, isInboxItemTaken, whereInboxItemFree, type DuplicateItemState } from '@/lib/documents/inbox-item-state'
 import { stampNewInboxItemIfDocumentLinked } from '@/lib/transactions/inbox-underlag'
+import { isIntakeSourceId } from '@/lib/intake/sources'
 import type { InboxChannelContext, InvoiceExtractionResult } from '@/types'
 import path from 'node:path'
 
@@ -82,6 +84,7 @@ export async function countPdfPages(buffer: ArrayBuffer): Promise<number | null>
     const pdf = await PDFDocument.load(buffer, { updateMetadata: false })
     return pdf.getPageCount()
   } catch {
+    // Unknown page count, read as "small enough" (the comment above).
     return null
   }
 }
@@ -115,6 +118,7 @@ export async function slicePdfForExtraction(
     new Uint8Array(out).set(bytes)
     return out
   } catch {
+    // Encrypted or malformed: null, and the caller falls back to the old skip (above).
     return null
   }
 }
@@ -143,8 +147,10 @@ export const UPLOAD_ALLOWED_MIME_TYPES = new Set(INBOX_UPLOAD_TYPES)
 // The email pipeline additionally accepts HTML: many suppliers send the
 // invoice as the mail body or an attached .html file, and for those the mail
 // IS the underlag (BFL: the received form must be preserved). Deliberately
-// NOT added to UPLOAD_ALLOWED_MIME_TYPES: HTML only enters through the
-// inbound webhook, where the preview surfaces render it fully sandboxed.
+// NOT added to UPLOAD_ALLOWED_MIME_TYPES: HTML only enters as part of a mail
+// (fileReceivedMail: the intake address, a connected mailbox, or a saved mail
+// uploaded whole), never as a file uploaded on its own, and the preview
+// surfaces render it fully sandboxed.
 export const EMAIL_ALLOWED_MIME_TYPES = new Set([...UPLOAD_ALLOWED_MIME_TYPES, 'text/html'])
 
 /**
@@ -339,12 +345,31 @@ async function insertDeliveryItem(
   return { inbox: inserted.data as InsertedInboxItem, filed: null, replacedItemId }
 }
 
+/**
+ * The door a file that came in again names on its DocumentDuplicateSkipped:
+ * the door the caller stamped on its rows (a digital mailbox, a partner, a
+ * mail door), else the inbox source. A delivery filed under source 'upload'
+ * for a door of its own (Kivra) read as a person's upload in Gjort.
+ */
+function repeatChannel(source: InboxPipelineSource, opts: ArchivedDocumentProcessingOptions): string {
+  const stamped = opts.channelContext?.intake_source
+  return isIntakeSourceId(stamped) ? stamped : source
+}
+
 // Where the item a duplicate upload was folded into stands: one reading,
 // shared with the Inkorg's line about mailed files that were not saved.
 export { duplicateItemState }
 export type { DuplicateItemState }
 
 // ── Shared helper: upload + extract + create inbox item ──────
+
+/**
+ * The inbox source a pipeline caller files under (invoice_inbox_items.source);
+ * the document's upload_source follows from it: a person's upload is
+ * file_upload, every other source is spelled the same in both columns
+ * (email, whatsapp, and mail_hunt for a connected mailbox).
+ */
+export type InboxPipelineSource = 'upload' | 'email' | 'whatsapp' | 'mail_hunt'
 
 export interface ArchivedDocumentProcessingOptions {
   skipExtraction?: boolean
@@ -355,8 +380,9 @@ export interface ArchivedDocumentProcessingOptions {
    * adopted for duplicate content keeps its own.
    */
   channelContext?: InboxChannelContext
-  /** Overrides the system actor id on the DocumentIngested history event.
-   *  Omitted = today's behavior (resend-inbound for email, user otherwise). */
+  /** Overrides the system actor id on the DocumentIngested history event
+   *  (a mail door's own actor). Omitted = resend-inbound for email, the user
+   *  otherwise. */
   actorId?: string
   /**
    * Staged upload (web route only). When true AND extraction would actually
@@ -379,7 +405,7 @@ export async function uploadAndExtract(
   userId: string,
   companyId: string,
   file: { name: string; buffer: ArrayBuffer; type: string },
-  source: 'upload' | 'email' | 'whatsapp',
+  source: InboxPipelineSource,
   emailMeta?: EmailMeta,
   // Pre-match the new inbox item to a bank transaction. Set when the caller
   // already knows which transaction this receipt belongs to (e.g. the
@@ -393,7 +419,7 @@ export async function uploadAndExtract(
     buffer: file.buffer,
     type: file.type,
   }, {
-    upload_source: source === 'email' ? 'email' : source === 'whatsapp' ? 'whatsapp' : 'file_upload',
+    upload_source: source === 'upload' ? 'file_upload' : source,
     // Every inbox channel dedupes on content: the same receipt forwarded to
     // two inboxes, re-hunted by a sweep, or uploaded twice must not become a
     // second archived document.
@@ -436,7 +462,7 @@ async function processArchivedDocumentInner(
   companyId: string,
   doc: { id: string; mime_type: string | null; deduplicated?: boolean; upload_source?: string | null },
   file: { name: string; buffer: ArrayBuffer; type: string },
-  source: 'upload' | 'email' | 'whatsapp',
+  source: InboxPipelineSource,
   emailMeta?: EmailMeta,
   matchedTransactionId?: string | null,
   opts: ArchivedDocumentProcessingOptions = {},
@@ -556,7 +582,7 @@ async function processArchivedDocumentInner(
           aggregateId: doc.id,
           eventType: 'DocumentDuplicateSkipped',
           payload: {
-            channel: source,
+            channel: repeatChannel(source, opts),
             document_id: doc.id,
             inbox_item_id: adopted.id,
             reason: 'duplicate_content',
@@ -882,6 +908,9 @@ async function processArchivedDocumentInner(
   // Match on arrival: a bank row that already paid it becomes a proposal on
   // the item, never a booking. Best effort, logged inside.
   await proposeBankMatchForInboxItem(supabase, companyId, inbox.id)
+  // Where it belongs, from the reading and that proposal: the decision
+  // columns only, for a company the inflow sorter is on for. Never throws.
+  await sortInboxItem(supabase, companyId, inbox.id)
   // A complete supplier invoice becomes a ready proposal in Att godkänna,
   // after the answer: staging loads the staging tool. Never throws.
   proposeAfterResponse(companyId, inbox.id)
@@ -1097,6 +1126,8 @@ function scheduleDeferredExtraction(job: DeferredExtractionJob): void {
 
       // Match on arrival, now that the item has its reading.
       await proposeBankMatchForInboxItem(supabase, job.companyId, job.itemId)
+      // Where it belongs, as on the synchronous path. Never throws.
+      await sortInboxItem(supabase, job.companyId, job.itemId)
       // A complete supplier invoice becomes a ready proposal. Never throws.
       await proposeSupplierInvoiceForInboxItem(job.companyId, job.itemId)
     } catch (err) {

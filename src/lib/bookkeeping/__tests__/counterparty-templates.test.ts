@@ -16,6 +16,7 @@ import {
   upsertCounterpartyTemplate,
   resolveSource,
   insertOrUpdateTemplate,
+  loadCounterpartyTemplateMatch,
   populateTemplatesFromSieVouchers,
   patternDirection,
   patternReplayPlan,
@@ -834,17 +835,24 @@ describe('counterparty-templates', () => {
       expect(next.vat_lines.map((l) => l.account_number)).toEqual(booked.vat_lines.map((l) => l.account_number))
     })
 
-    it('does not learn a reverse-charge purchase from outside the EU, which the pair would replay in ruta 21 (crm#1028)', async () => {
+    it('learns the box of a reverse-charge purchase from outside the EU, and replays it in ruta 22 (round trip)', async () => {
       const tx = makeTransaction({ merchant_name: 'Google Play', amount: -250, date: '2026-09-01' })
       const booked = buildMappingResultFromCategory(
         'expense_software', tx, true, 'aktiebolag', 'reverse_charge', null, null, 'non_eu_services',
       )
       expect(booked.vat_lines.map((l) => l.account_number)).toContain('4531')
       const { supabase, inserted, updated } = recordingClient()
-      // The lookup runs (a template it contradicts gives an occurrence back); no template holds the name, so nothing is written.
       await upsertCounterpartyTemplate(supabase, 'company-1', tx, booked, 'user_approved')
-      expect(inserted).toEqual([])
       expect(updated).toEqual([])
+      expect(inserted).toHaveLength(1)
+      expect(inserted[0]).toMatchObject({ debit_account: '5420', vat_treatment: 'reverse_charge', reverse_charge_kind: 'non_eu_services' })
+
+      const next = buildMappingResultFromCounterpartyTemplate(
+        { template: makeCategorizationTemplate(inserted[0] as Partial<CategorizationTemplate>), matchMethod: 'exact_alias', confidence: 0.8 },
+        tx,
+        'aktiebolag',
+      )
+      expect(next.vat_lines).toEqual(booked.vat_lines)
     })
 
     it('still learns a purchase booked straight on a basis account, which the pair replays as booked', async () => {
@@ -920,7 +928,7 @@ describe('counterparty-templates', () => {
       expect(shape(next.vat_lines)).toEqual(shape(booked.vat_lines))
     })
 
-    it('books a second Supabase row on 4531 (ruta 22) too: the first booking teaches no template that would outrank the catalog (crm#1028)', async () => {
+    it('books a second Supabase row on 4531 (ruta 22) too: the template the first booking teaches, which outranks the catalog, keeps the box (crm#1028)', async () => {
       const row = (date: string) =>
         makeTransaction({ description: 'SUPABASE', original_description: 'SUPABASE', merchant_name: null, amount: -250, date })
       const bookFromCatalog = (tx: ReturnType<typeof row>) =>
@@ -931,11 +939,15 @@ describe('counterparty-templates', () => {
       expect(firstBooking.template_id).toBe('it_saas_non_eu')
       const { supabase, inserted, updated } = recordingClient()
       await upsertCounterpartyTemplate(supabase, 'company-1', first, firstBooking, 'user_approved')
-      expect(inserted).toEqual([])
+      expect(inserted).toHaveLength(1)
       expect(updated).toEqual([])
 
-      const secondBooking = bookFromCatalog(row('2026-10-01'))
-      expect(secondBooking.template_id).toBe('it_saas_non_eu')
+      const secondBooking = buildMappingResultFromCounterpartyTemplate(
+        { template: makeCategorizationTemplate(inserted[0] as Partial<CategorizationTemplate>), matchMethod: 'exact_alias', confidence: 0.45 },
+        row('2026-10-01'),
+        'aktiebolag',
+      )
+      expect(secondBooking.debit_account).toBe('5420')
       expect(secondBooking.vat_lines.map((l) => l.account_number)).toEqual(['2645', '2614', '4531', '4598'])
     })
 
@@ -1122,7 +1134,8 @@ describe('counterparty-templates', () => {
       const { supabase, enqueue } = createQueuedMockSupabase()
       const tx = makeTransaction({ merchant_name: 'New Company AB' })
 
-      enqueue({ data: null }) // No existing
+      enqueue({ data: null }) // No existing template by name
+      enqueue({ data: null }) // nor by alias
       enqueue({ error: { message: 'constraint violation' } })
 
       // Should not throw
@@ -1246,7 +1259,7 @@ describe('counterparty-templates', () => {
       })
 
       /** Answers the learner's reads from `rows`; captures its writes. */
-      function learnerMock(rows: CategorizationTemplate[]) {
+      function learnerMock(rows: CategorizationTemplate[], failsRead?: (filters: Record<string, unknown>) => boolean) {
         const updates: { id: unknown; payload: Record<string, unknown> }[] = []
         const inserts: Record<string, unknown>[] = []
         const reads: Record<string, unknown>[] = []
@@ -1266,6 +1279,9 @@ describe('counterparty-templates', () => {
             limit: () => chain,
             maybeSingle: async () => {
               reads.push({ ...filters })
+              if (failsRead?.(filters)) {
+                return { data: null, error: { message: 'canceling statement due to statement timeout', code: '57014' } }
+              }
               const hit = rows.find((t) =>
                 (filters.id === undefined || t.id === filters.id) &&
                 (filters.company_id === undefined || t.company_id === filters.company_id) &&
@@ -1393,6 +1409,41 @@ describe('counterparty-templates', () => {
         expect(updates).toEqual([])
         expect(inserts).toHaveLength(1)
         expect(inserts[0].counterparty_name).toBe('nh hosting')
+      })
+
+      // A failed read is not "no template": read as one, the row would start a
+      // second template under its own key.
+      it('learns nothing when the template named by the booking cannot be read', async () => {
+        const { supabase, updates, inserts } = learnerMock([hosting], (filters) => filters.id === hosting.id)
+
+        await expect(
+          upsertCounterpartyTemplate(
+            supabase as never, hosting.company_id, abbreviated(), mappingResult, 'user_approved',
+            { bookedOnTemplateId: hosting.id },
+          ),
+        ).rejects.toThrow(/statement timeout/)
+
+        expect(updates).toEqual([])
+        expect(inserts).toEqual([])
+      })
+
+      it('learns nothing when the row\'s own key cannot be read', async () => {
+        const { supabase, updates, inserts } = learnerMock([], (filters) => filters.counterparty_name !== undefined)
+
+        await expect(
+          upsertCounterpartyTemplate(supabase as never, hosting.company_id, abbreviated(), mappingResult, 'user_approved'),
+        ).rejects.toThrow(/statement timeout/)
+
+        expect(updates).toEqual([])
+        expect(inserts).toEqual([])
+      })
+
+      it('a template picked by id that cannot be read is a failure, not a missing template', async () => {
+        const { supabase } = learnerMock([hosting], () => true)
+
+        await expect(loadCounterpartyTemplateMatch(supabase as never, hosting.company_id, hosting.id)).rejects.toThrow(
+          /statement timeout/,
+        )
       })
 
       it('without a template named by the booking, nothing changes: a new template under the row\'s key', async () => {
@@ -2247,6 +2298,32 @@ describe('line-pattern rounding diff on 3740 (issue #1898)', () => {
     expect(rounding?.debit_amount).toBe(0)
     const { debits, credits } = entrySums(tx, result)
     expect(debits).toBe(credits)
+  })
+
+  it('rounds an exact half öre up even where its double sits below the half', () => {
+    const template = makeCategorizationTemplate({
+      debit_account: '6110',
+      credit_account: '1930',
+      line_pattern: [
+        { account: '6110', type: 'business', side: 'debit', ratio: 0.5 },
+        { account: '6212', type: 'business', side: 'debit', ratio: 0.5 },
+      ],
+    })
+    const match = { template, matchMethod: 'exact_alias' as const, confidence: 0.9 }
+    const tx = makeTransaction({ amount: -2.01 })
+
+    const result = buildMappingResultFromCounterpartyTemplate(match, tx, 'enskild_firma')
+
+    // Half of 2.01 is 1.005, stored as 1.00499999…: a naive Math.round(x * 100) / 100
+    // gave 1.00 twice. roundOre gives 1.01 twice, like 50.015 above, and 3740 offsets.
+    expect(result.vat_lines.find((l) => l.account_number === '6110')?.debit_amount).toBe(1.01)
+    expect(result.vat_lines.find((l) => l.account_number === '6212')?.debit_amount).toBe(1.01)
+    const rounding = result.vat_lines.find((l) => l.account_number === '3740')
+    expect(rounding?.credit_amount).toBe(0.01)
+    expect(rounding?.debit_amount).toBe(0)
+    const { debits, credits } = entrySums(tx, result)
+    expect(debits).toBe(2.02)
+    expect(credits).toBe(2.02)
   })
 
   it('keeps an under-allocating diff on the business side', () => {

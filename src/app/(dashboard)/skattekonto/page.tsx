@@ -21,14 +21,6 @@ import {
   RowSelectCheckbox,
 } from '@/components/ui/dry-table'
 import { OpenInNewTab } from '@/components/ui/open-in-new-tab'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
 import { useToast } from '@/components/ui/use-toast'
 import { useViewerLock } from '@/components/ui/viewer-lock'
 import { ToastAction } from '@/components/ui/toast'
@@ -52,10 +44,9 @@ import {
   skvStatusNeedsReconnect,
   type SkvStatusLike,
 } from '@/lib/notices/predicates'
-import { ArrowPathIcon, Square2StackIcon } from '@/components/icons'
-import { useCapability, useCompany } from '@/contexts/CompanyContext'
-import { createClient } from '@/lib/supabase/client'
-import { SKATTEKONTO_PAYMENT_COVER_STATUSES, skattekontoPaymentsCovering, type SkattekontoPaymentOrderCover } from '@/lib/payments/orders/skattekonto-underway'
+import { ArrowPathIcon } from '@/components/icons'
+import { useCapability } from '@/contexts/CompanyContext'
+import type { SkattekontoPaymentDue } from '@/lib/worklist/types'
 import { CAPABILITY } from '@/lib/entitlements/keys'
 import type {
   SkatteverketSaldoResponse,
@@ -68,23 +59,21 @@ import { todayIsoStockholm } from '@/lib/dates/iso'
 import { SKATTEKONTO_ACCOUNT_DEFAULT, isSkattekontoLedgerAccount } from '@/lib/skatteverket/skattekonto-account'
 import { isOpenSkattekontoRow, isSkattekontoRowBeforeHistory } from '@/lib/skatteverket/skattekonto-open-rows'
 import { bookSkattekontoRows, splitSkattekontoBulk } from '@/lib/skatteverket/skattekonto-bulk-book'
+import { nextSkattekontoCharge } from '@/lib/skatteverket/skattekonto-next-charge'
 import { refreshWorklistBadges } from '@/lib/hooks/use-worklist-badges'
 import { useSkattekontoLedgerProposalCount } from '@/components/skattekonto/use-ledger-proposal-count'
 import { useSkattekontoBulkOutcome } from '@/components/skattekonto/use-skattekonto-bulk-outcome'
-import { fetchPaymentsAvailability } from '@/components/payments/payments-client'
-import { BankAppQrDisclosure } from '@/components/payments/BankAppQr'
-import { skattekontoBankAppQr, skattekontoBankAppQrDay } from '@/lib/payments/bank-app-qr'
+import {
+  SkattekontoPaymentAttnLine,
+  SkattekontoPaymentDialogs,
+  useSkattekontoPaymentDialogs,
+} from '@/components/skattekonto/SkattekontoPayment'
 
 const SkattekontoMatchDialog = dynamic(
   () =>
     import('@/components/skattekonto/SkattekontoMatchDialog').then(
       (module) => module.SkattekontoMatchDialog,
     ),
-  { loading: DialogLoadingSkeleton },
-)
-
-const PaySkattekontoViaBankDialog = dynamic(
-  () => import('@/components/payments/PaySkattekontoViaBankDialog'),
   { loading: DialogLoadingSkeleton },
 )
 
@@ -110,6 +99,8 @@ interface SaldoEnvelope {
   data: SkatteverketSaldoResponse | null
   fetchedAt: string | null
   lastSyncedAt: string | null
+  /** What has to be paid in, the answer Hem shows (listSkattekontoPaymentDue); null when nothing has. */
+  payment_due?: SkattekontoPaymentDue | null
 }
 
 interface TransaktionerEnvelope {
@@ -135,42 +126,18 @@ export default function SkattekontoPage() {
   const errorLocale = useLocale() as ErrorLocale
   const tStart = useTranslations('start_cards')
   const hasSkvCapability = useCapability(CAPABILITY.skatteverket)
-  const [showPayment, setShowPayment] = useState(false)
-  // Betala via banken is offered where bank payments are switched on for the
-  // company (GET /api/payments/availability), beside the manual details.
-  const [bankPaymentsAvailable, setBankPaymentsAvailable] = useState(false)
-  const [showBankPayment, setShowBankPayment] = useState(false)
   // /skattekonto?betala=1 (the Hem row Betala in till Skatteverket) opens the
   // payment at once: through the bank where it is switched on, else the
-  // details to pay by hand.
+  // details to pay by hand. Once: a reload of the page shows it without
+  // opening the payment again.
   const [paymentAsked] = useState(
     () => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('betala') === '1',
   )
+  const payment = useSkattekontoPaymentDialogs({
+    asked: paymentAsked,
+    onAsked: () => window.history.replaceState(null, '', window.location.pathname),
+  })
   const [saldo, setSaldo] = useState<SaldoEnvelope | null>(null)
-  // The company's bank payments to the skattekonto that the saldo may not
-  // show yet, each with its signing and the columns that tell one a stopped
-  // signing kept at the bank unsigned (members read payment_orders and
-  // payment_order_batches; a failed read counts nothing).
-  const companyId = useCompany().company?.id ?? null
-  const [skattekontoOrders, setSkattekontoOrders] = useState<SkattekontoPaymentOrderCover[]>([])
-  useEffect(() => {
-    if (!companyId) return
-    let cancelled = false
-    createClient()
-      .from('payment_orders')
-      .select(
-        'amount, status, requested_execution_date, executed_at, provider_payment_id, outcome_unknown_at, batch_id, signing:payment_order_batches!fk_payment_orders_batch(status, signing_started_at, created_at)',
-      )
-      .eq('company_id', companyId)
-      .eq('purpose', 'skattekonto')
-      .in('status', [...SKATTEKONTO_PAYMENT_COVER_STATUSES])
-      .then(({ data, error }) => {
-        if (!cancelled && !error) setSkattekontoOrders((data ?? []) as SkattekontoPaymentOrderCover[])
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [companyId, saldo])
   const [tx, setTx] = useState<TransaktionerEnvelope['data'] | null>(null)
   // The company's skattekonto account (1630, or 2012 for an enskild firma that
   // runs it there), as the rows' list route reports it.
@@ -317,34 +284,6 @@ export default function SkattekontoPage() {
     void reload()
   }, [reload])
 
-  useEffect(() => {
-    let cancelled = false
-    const asked = () => {
-      if (!paymentAsked || cancelled) return
-      // Once: a reload of the page shows it without opening the payment again.
-      window.history.replaceState(null, '', window.location.pathname)
-    }
-    fetchPaymentsAvailability()
-      .then((data) => {
-        if (cancelled) return
-        setBankPaymentsAvailable(data.available)
-        if (paymentAsked) {
-          if (data.available) setShowBankPayment(true)
-          else setShowPayment(true)
-        }
-        asked()
-      })
-      .catch(() => {
-        if (cancelled) return
-        setBankPaymentsAvailable(false)
-        if (paymentAsked) setShowPayment(true)
-        asked()
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [paymentAsked])
-
   // Auto-recover from the "inte anslutet" empty state when the user returns
   // to this tab: the connect flow lives in Inställningar (often completed in
   // another tab or after a mobile BankID app-switch), so no in-window signal
@@ -473,7 +412,7 @@ export default function SkattekontoPage() {
     navigator.clipboard
       .writeText(ocr)
       .then(() => toast({ title: 'OCR kopierat' }))
-      .catch(() => {})
+      .catch(() => {}) // clipboard refused (no permission): no toast, the OCR stays on screen to copy by hand
   }
 
   async function unignoreRow(id: string) {
@@ -686,25 +625,17 @@ export default function SkattekontoPage() {
     await reload()
   }
 
-  // Next charge (concept attn line): the earliest upcoming due date and the
-  // sum of everything Skatteverket draws that day. Ignored rows stay out of
-  // the work-list buckets, but SKV draws an upcoming charge regardless of our
-  // ignore flag, so the saldo-coverage math re-includes them here (same
-  // future-due predicate the server bucket applies to unignored rows).
-  const nextCharge = useMemo(() => {
-    const dueOf = (r: StoredSkattekontoTransaction) =>
-      r.forfallodatum ?? r.transaktionsdatum
-    const today = todayIsoStockholm()
-    const ignoredUpcoming = (tx?.ignored ?? []).filter(
-      (r) => r.status !== 'booked' && dueOf(r) >= today,
-    )
-    const upcoming = [...(tx?.upcoming ?? []), ...ignoredUpcoming]
-    const due = upcoming.map(dueOf).sort()[0]
-    if (!due) return null
-    const rows = upcoming.filter((r) => dueOf(r) === due)
-    const amount = rows.reduce((sum, r) => sum + Number(r.belopp_skatteverket), 0)
-    return { due, count: rows.length, amount: Math.round(Math.abs(amount) * 100) / 100 }
-  }, [tx])
+  // Nästa dragning (nextSkattekontoCharge). Ignored rows stay out of the
+  // work-list buckets, but SKV draws an upcoming charge regardless of our
+  // ignore flag, so it takes them back in.
+  const nextCharge = useMemo(
+    () =>
+      nextSkattekontoCharge(
+        [...(tx?.upcoming ?? []), ...(tx?.ignored ?? []).filter((r) => r.status !== 'booked')],
+        todayIsoStockholm(),
+      ),
+    [tx],
+  )
 
   // Ignorable rows in rendered order (upcoming, overdue, then the unbooked
   // rows of Genomförda): the order shift-range selection follows. Booked
@@ -750,27 +681,6 @@ export default function SkattekontoPage() {
   // "2 saknar bokföringsförslag, 1 är en möjlig dublett"
   const bulkHeldReasons = bulkSplit.held.map(({ reason, count }) => t(`bulk_held_${reason}`, { count })).join(', ')
   const toggleSelect = selection.toggle
-
-  const saldoNow = saldo?.data ? saldo.data.saldoSkatteverket : null
-  // A bank payment to the skattekonto is not in the saldo until Skatteverket
-  // books its deposit: the shortfall counts it, by the rule Hem and the
-  // payment dialog use (lib/payments/orders/skattekonto-underway.ts), so this
-  // line never asks for money already on its way. The booked rows say which
-  // deposits Skatteverket has booked; before they load, only a payment
-  // executed after the fetch counts.
-  const fetchedAtMs = saldo?.fetchedAt ? Date.parse(saldo.fetchedAt) : Number.NaN
-  const paymentsCovering = skattekontoPaymentsCovering(
-    skattekontoOrders,
-    nextCharge?.due ?? null,
-    Number.isFinite(fetchedAtMs) ? fetchedAtMs : null,
-    Date.now(),
-    tx ? tx.booked : null,
-  )
-  const missing =
-    nextCharge && saldoNow !== null && saldoNow < nextCharge.amount
-      ? Math.round((nextCharge.amount - saldoNow - paymentsCovering) * 100) / 100
-      : null
-  const shortfall = missing !== null && missing > 0 ? missing : null
 
   const helpNode = (
     <HelpPopover>
@@ -825,22 +735,15 @@ export default function SkattekontoPage() {
   }
 
   const data = saldo?.data ?? null
-  // Betalningsuppgifter's bank-app code: what the next charge lacks, with the
-  // company's OCR, on the banking day before Skatteverket draws. Nothing
-  // missing, no code.
-  const bankAppQr =
-    data && nextCharge && shortfall !== null
-      ? skattekontoBankAppQr({
-          ocr: data.ocrNummer,
-          amount: shortfall,
-          date: skattekontoBankAppQrDay(nextCharge.due, todayIsoStockholm()),
-        })
-      : null
+  // What is missing on the skattekonto, as Hem says it: a saldo below zero, or
+  // the next charge it does not cover. The server counts the payments already
+  // on their way, so this page never asks for the same money twice.
+  const paymentDue = data ? (saldo?.payment_due ?? null) : null
   // The page's one ochre line (convention 6). The shortfall outranks the
   // ledger proposals: it has a date and costs kostnadsränta if missed, while
   // linking the imported rows can wait. The proposals then stay as a quiet
   // line, since hiding them invites a second booking of the same events.
-  const showShortfall = !notConnected && data !== null && shortfall !== null && nextCharge !== null
+  const showShortfall = !notConnected && paymentDue !== null
 
   return (
     <div className="space-y-8">
@@ -999,17 +902,7 @@ export default function SkattekontoPage() {
                 shown while a reconnect is pending: it is the warning that
                 prevents kostnadsränta, and its action is this page's only
                 route to the bankgiro and OCR. */}
-            {shortfall !== null && nextCharge ? (
-              <AttnLine
-                action={{ label: t('attn_show_payment'), onClick: () => setShowPayment(true) }}
-              >
-                {t('attn_shortfall', {
-                  date: formatDateLong(nextCharge.due),
-                  charge: formatCurrency(nextCharge.amount),
-                  missing: formatCurrency(shortfall),
-                })}
-              </AttnLine>
-            ) : null}
+            <SkattekontoPaymentAttnLine due={paymentDue} onShow={() => payment.setDetailsOpen(true)} />
 
             {/* Optional chain on purpose: `data` is Skatteverket's raw saldo
                 JSON cast to our interface, and informationstext is not a
@@ -1186,76 +1079,13 @@ export default function SkattekontoPage() {
         skattekontoAccount={skattekontoAccount}
       />
 
-      <Dialog open={showPayment} onOpenChange={setShowPayment}>
-        <DialogContent size="confirm">
-          <DialogHeader>
-            <DialogTitle className="text-lg">
-              {t('payment_title')}
-            </DialogTitle>
-            {nextCharge && (
-              <DialogDescription className="text-[13px] leading-relaxed">
-                {t('payment_description', {
-                  date: formatDateLong(nextCharge.due),
-                  charge: formatCurrency(nextCharge.amount),
-                })}
-              </DialogDescription>
-            )}
-          </DialogHeader>
-          <dl className="space-y-3 text-sm">
-            <div className="flex items-baseline justify-between gap-4">
-              <dt className="text-muted-foreground">{t('payment_bankgiro_label')}</dt>
-              <dd className="font-medium tabular-nums">5050-1055</dd>
-            </div>
-            <div className="flex items-baseline justify-between gap-4">
-              <dt className="text-muted-foreground">OCR</dt>
-              <dd className="flex items-center gap-2 font-medium tabular-nums">
-                {data?.ocrNummer}
-                {data && (
-                  <button
-                    type="button"
-                    onClick={() => copyOcr(data.ocrNummer)}
-                    className="text-muted-foreground transition-colors hover:text-foreground"
-                    aria-label="Kopiera OCR"
-                  >
-                    <Square2StackIcon className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </dd>
-            </div>
-            {shortfall !== null && (
-              <div className="flex items-baseline justify-between gap-4">
-                <dt className="text-muted-foreground">{t('payment_shortfall_label')}</dt>
-                <dd className="font-medium tabular-nums">{formatCurrency(shortfall)}</dd>
-              </div>
-            )}
-          </dl>
-          <BankAppQrDisclosure qr={bankAppQr} />
-          {bankPaymentsAvailable && (
-            <DialogFooter>
-              <Button
-                disabled={!canWrite}
-                title={lockedTitle}
-                onClick={() => {
-                  setShowPayment(false)
-                  setShowBankPayment(true)
-                }}
-              >
-                {t('payment_pay_via_bank')}
-              </Button>
-            </DialogFooter>
-          )}
-        </DialogContent>
-      </Dialog>
-
-      {showBankPayment && (
-        <PaySkattekontoViaBankDialog
-          open
-          onOpenChange={(open) => {
-            if (!open) setShowBankPayment(false)
-          }}
-          onDone={() => void reload()}
-        />
-      )}
+      <SkattekontoPaymentDialogs
+        dialogs={payment}
+        due={paymentDue}
+        nextCharge={nextCharge}
+        ocr={data?.ocrNummer ?? null}
+        onDone={() => void reload()}
+      />
     </div>
   )
 }
@@ -1529,6 +1359,10 @@ function SkattekontoRow({
                 {inOpeningBalance ? t('chip_in_opening_balance') : t('chip_not_booked').toLowerCase()}
               </span>
             )
+          )}
+          {/* Nobody clicked this link: the sync made it from an exact match. */}
+          {isBooked && row.link_basis === 'rule_amount_date' && (
+            <span className="text-xs text-muted-foreground">{t('linked_automatically')}</span>
           )}
         </span>
       </td>

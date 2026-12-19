@@ -10,6 +10,8 @@ vi.mock('@/lib/reports/trial-balance', () => ({
   generateTrialBalance: (...args: unknown[]) => trialBalance(...args),
 }))
 
+import { verifikat } from '@/lib/reports/__tests__/closed-year-fixture'
+import { checkResultWarning } from '@/lib/reports/declaration-tie'
 import { generateInk3Underlag, Ink3WrongLegalFormError } from '../ink3-engine'
 import { Ink3PeriodNotSupportedError } from '../field-table'
 import { Ink3UnderlagPDF } from '../pdf-template'
@@ -37,7 +39,7 @@ function setup(opts: { entityType?: string; periodEnd?: string; period?: boolean
   setTable(
     'fiscal_periods',
     opts.period === false
-      ? { data: null, error: { message: 'not found' } }
+      ? { data: null, error: { code: 'PGRST116', message: 'JSON object requested, multiple (or no) rows returned' } }
       : {
           data: {
             id: PERIOD,
@@ -71,7 +73,7 @@ beforeEach(() => {
 
 describe('generateInk3Underlag', () => {
   it('reads the period, the form, the inputs and both trial balances', async () => {
-    const { supabase } = setup({
+    const { supabase, findCall } = setup({
       inputs: { allmannyttig: true, account_treatments: { '3010': 'taxable', '5010': 'exempt' }, field_overrides: { '8822': true } },
     })
     const underlag = await generateInk3Underlag(supabase, COMPANY, PERIOD)
@@ -80,8 +82,51 @@ describe('generateInk3Underlag', () => {
     expect(underlag.companyInfo).toEqual({ companyName: 'Föreningen', orgNumber: '802400-0000' })
     expect(underlag.allmannyttig).toBe(true)
     expect(underlag.filing).toMatchObject({ '8650': 15_000, '8653': 5_000, '8673': 5_000, '8751': 10_000, '8663': 10_000, '8822': 'X' })
-    expect(underlag.complete).toBe(true)
+    expect(underlag).toMatchObject({ complete: true, blockers: [], resultNotInEquity: 0 })
     expect(trialBalance.mock.calls.map((c) => (c[3] as { closingEntry: string }).closingEntry)).toEqual(['include', 'exclude-final'])
+    // 2069 holds the result: no verifikat has to say where it went.
+    expect(findCall('rpc:get_entries_with_account_lines', 'rpc')).toBeUndefined()
+  })
+
+  it('answers what stops the send, and the result the bokslut has not moved to equity', async () => {
+    trialBalance.mockImplementation(async () => ({
+      rows: rows({ '1930': 30_000, '2068': -20_000, '3901': -15_000, '3010': -5_000, '5010': 10_000 }),
+      totalDebit: 0,
+      totalCredit: 0,
+      isBalanced: true,
+    }))
+    const underlag = await generateInk3Underlag(setup().supabase, COMPANY, PERIOD)
+    expect(underlag.complete).toBe(false)
+    expect(underlag.blockers).toEqual([expect.stringContaining('behöver din bedömning'), expect.stringContaining('allmännyttig')])
+    expect(underlag.warnings.slice(0, 2)).toEqual(underlag.blockers)
+    expect(underlag.resultNotInEquity).toBe(10_000)
+  })
+
+  // 7 000 from last year on 2069 and in the bank, beside this year's 10 000.
+  it.each([
+    ["files a 2069 that still holds last year's result", 10_000, []],
+    ['stops a 2069 the resultatavslut put something else on', 12_000, [expect.stringContaining('stämmer inte med det bokförda resultatet på konto 2069')]],
+  ])('%s: reads what the year moved to 5.12 Eget kapital', async (_case, moved, blockers) => {
+    trialBalance.mockImplementation(async (_s: unknown, _c: unknown, _p: unknown, options: { closingEntry: string }) => ({
+      rows:
+        options.closingEntry === 'include'
+          ? rows({ '1930': 37_000, '2069': -17_000, '2068': -20_000 })
+          : rows({ '1930': 37_000, '2069': -7_000, '2068': -20_000, '3901': -15_000, '3010': -5_000, '5010': 10_000 }),
+      totalDebit: 0,
+      totalCredit: 0,
+      isBalanced: true,
+    }))
+    const { supabase, setTable, findCall } = setup({
+      inputs: { allmannyttig: false, account_treatments: { '3010': 'taxable', '5010': 'exempt' }, field_overrides: {} },
+    })
+    setTable('rpc:get_entries_with_account_lines', { data: [verifikat({ '8999': moved, '2069': -moved })] })
+    const underlag = await generateInk3Underlag(supabase, COMPANY, PERIOD)
+    expect(underlag.blockers).toEqual(blockers)
+    // Without it the ingående balans would count as booked this year.
+    expect(findCall('fiscal_periods', 'select')).toEqual([expect.stringContaining('opening_balance_entry_id')])
+    expect(findCall('rpc:get_entries_with_account_lines', 'rpc')).toEqual([
+      expect.objectContaining({ p_company_id: COMPANY, p_start: '2026-01-01', p_end: '2026-12-31' }),
+    ])
   })
 
   it('takes 7.5a from the fonder the closed books\' trial balance opens the year with', async () => {
@@ -180,6 +225,16 @@ describe('Ink3UnderlagPDF', () => {
     expect(text).toContain('15 000')
     expect(text).toContain('INK3SUF')
     expect(text).toContain('rutor markerade med *')
+  })
+
+  it('prints the sign of a loss named in a warning', async () => {
+    const { supabase } = setup({})
+    const underlag = await generateInk3Underlag(supabase, COMPANY, PERIOD)
+    const warnings = [checkResultWarning(-17_996.4, -20_000, '2069') ?? '']
+    const pdf = await renderToBuffer(Ink3UnderlagPDF({ underlag: { ...underlag, warnings }, generatedAt: '2026-10-15T10:00:00Z' }))
+    const text = pdfTextStrings(Buffer.from(pdf)).join(' ').replace(/[\s\u00a0]+/g, ' ')
+    expect(text).toContain('(-17 996,40 kr)')
+    expect(text).toContain('(-20 000,00 kr)')
   })
 
   it('prints the 2025P4 share of the fastighet let out as a percentage', async () => {

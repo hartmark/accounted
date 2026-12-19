@@ -78,6 +78,7 @@ import { coerceDimensionsBag } from '@/lib/bookkeeping/dimension-resolver'
 import { isAccruedIncomeAccount } from '@/lib/bookkeeping/accruals/account-suggestions'
 import { roundOre, sumOre } from '@/lib/money'
 import { createLogger } from '@/lib/logger'
+import { dbError } from '@/lib/errors/db-error'
 import { todayIsoStockholm } from '@/lib/dates/iso'
 import { linkBasisColumns } from '@/lib/links/stamp'
 import { postingPort } from '@/lib/posting/port'
@@ -165,11 +166,13 @@ async function fetchLockDateFloor(
   supabase: SupabaseClient,
   companyId: string,
 ): Promise<string | null> {
-  const { data } = await supabase
+  const { data, error } = await supabase
     .from('company_settings')
     .select('bookkeeping_locked_through')
     .eq('company_id', companyId)
     .maybeSingle()
+  // Unread, the lock date would read as none and months dated behind it.
+  if (error) throw dbError(error, 'Failed to load the lock date')
   return lockDateFloorOf((data as { bookkeeping_locked_through?: string | null } | null)?.bookkeeping_locked_through)
 }
 
@@ -183,7 +186,7 @@ async function findNextOpenPeriodStart(
   companyId: string,
   date: string,
 ): Promise<{ fiscalPeriodId: string; periodStart: string } | null> {
-  const { data } = await supabase
+  const { data, error } = await supabase
     .from('fiscal_periods')
     .select('id, period_start')
     .eq('company_id', companyId)
@@ -192,6 +195,8 @@ async function findNextOpenPeriodStart(
     .order('period_start', { ascending: true })
     .limit(1)
     .maybeSingle()
+  // Unread is not "no open period": the month's last_error says what failed.
+  if (error) throw dbError(error, 'Failed to load the next open fiscal period')
   const row = data as { id: string; period_start: string } | null
   return row ? { fiscalPeriodId: row.id, periodStart: row.period_start } : null
 }
@@ -445,16 +450,27 @@ export async function createAccrualSchedule(
   }
 
   if (options.postCatchUp !== false) {
-    const result = await postDueInstallments(supabase, companyId, {
-      userId,
-      scheduleId: scheduleRow.id,
-      today: options.today,
-    })
-    if (result.failed > 0) {
-      log.warn('accrual catch-up posting failed for some installments', {
+    // The schedule stands from here: a catch-up that throws (a read it needs
+    // failed) must not answer the create as failed, or a retry would make a
+    // second schedule. The months stay pending for the cron and Bokför
+    // förfallna, as when one month fails.
+    try {
+      const result = await postDueInstallments(supabase, companyId, {
+        userId,
+        scheduleId: scheduleRow.id,
+        today: options.today,
+      })
+      if (result.failed > 0) {
+        log.warn('accrual catch-up posting failed for some installments', {
+          companyId,
+          scheduleId: scheduleRow.id,
+          failed: result.failed,
+        })
+      }
+    } catch (error) {
+      log.error('accrual catch-up posting failed after the schedule was created', error as Error, {
         companyId,
         scheduleId: scheduleRow.id,
-        failed: result.failed,
       })
     }
   }
@@ -858,9 +874,11 @@ export async function dissolveScheduleNow(
     .select('*')
     .eq('company_id', companyId)
     .eq('id', scheduleId)
-    .single()
+    .maybeSingle()
 
-  if (scheduleError || !scheduleData) {
+  // A failed read is not "no such schedule": the database error, retried.
+  if (scheduleError && scheduleError.code !== '22P02') throw dbError(scheduleError, 'Failed to load the accrual schedule')
+  if (!scheduleData) {
     throw new AccrualScheduleNotFoundError()
   }
   const schedule = scheduleData as ScheduleRow
@@ -1248,19 +1266,30 @@ export async function replanRemainingInstallments(
   })
   if (error) return replanRpcFailure(ctx, scheduleId, error)
 
-  const catchUp = await postDueInstallments(ctx.supabase, ctx.companyId, {
-    userId: ctx.userId,
-    scheduleId,
-    today: options.today,
-  })
-  if (catchUp.failed > 0) {
-    log.warn('accrual catch-up posting after re-plan failed for some installments', {
+  // The re-plan is written: a catch-up that throws must not answer it as
+  // failed. The months stay pending for the cron and Bokför förfallna.
+  let postedNow = 0
+  try {
+    const catchUp = await postDueInstallments(ctx.supabase, ctx.companyId, {
+      userId: ctx.userId,
+      scheduleId,
+      today: options.today,
+    })
+    postedNow = catchUp.posted
+    if (catchUp.failed > 0) {
+      log.warn('accrual catch-up posting after re-plan failed for some installments', {
+        companyId: ctx.companyId,
+        scheduleId,
+        failed: catchUp.failed,
+      })
+    }
+  } catch (error) {
+    log.error('accrual catch-up posting failed after the re-plan was written', error as Error, {
       companyId: ctx.companyId,
       scheduleId,
-      failed: catchUp.failed,
     })
   }
-  return { ok: true, data: { ...planned.result, posted_now: catchUp.posted } }
+  return { ok: true, data: { ...planned.result, posted_now: postedNow } }
 }
 
 /**
@@ -1350,7 +1379,7 @@ export async function cancelSchedules(
 
     // The dissolution's own fiscal year rides along: its storno may take the
     // credit date only inside that year.
-    const { data: postedData } = await supabase
+    const { data: postedData, error: postedError } = await supabase
       .from('accrual_schedule_installments')
       .select(
         'id, journal_entry_id, journal_entry:journal_entries!journal_entry_id(fiscal_period:fiscal_periods!journal_entries_fiscal_period_id_fkey(period_start, period_end))',
@@ -1358,6 +1387,38 @@ export async function cancelSchedules(
       .eq('company_id', companyId)
       .eq('schedule_id', schedule.id)
       .eq('status', 'posted')
+    // Unread is not "nothing posted": marked cancelled here, the schedule
+    // would leave its posted months in the books with nothing to show it. It
+    // stays active, counted as one storno that did not go through.
+    if (postedError) {
+      failedReversals++
+      log.error('could not read the posted months of an accrual schedule; it stays active', postedError, {
+        companyId,
+        scheduleId: schedule.id,
+      })
+      // The months name the reason, as a storno that failed does below.
+      await supabase
+        .from('accrual_schedule_installments')
+        .update({ last_error: `${options.failurePrefix}: ${getErrorMessage(postedError)}` })
+        .eq('company_id', companyId)
+        .eq('schedule_id', schedule.id)
+        .eq('status', 'posted')
+      // The schedule stays active, so the cron still reads it: the months not
+      // posted yet are cancelled once more, in case the write above failed too.
+      const { error: pendingError } = await supabase
+        .from('accrual_schedule_installments')
+        .update({ status: 'cancelled' })
+        .eq('company_id', companyId)
+        .eq('schedule_id', schedule.id)
+        .eq('status', 'pending')
+      if (pendingError) {
+        log.error('could not cancel the remaining months of an accrual schedule that stays active', pendingError, {
+          companyId,
+          scheduleId: schedule.id,
+        })
+      }
+      continue
+    }
 
     let scheduleFailures = 0
     for (const installment of (postedData ?? []) as unknown as PostedInstallmentRow[]) {

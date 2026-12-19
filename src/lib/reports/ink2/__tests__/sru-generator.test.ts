@@ -81,6 +81,8 @@ function makeDeclaration(overrides?: Partial<INK2Declaration>): INK2Declaration 
       operatingResult: 305000,
       aretsResultat: 302000,
     },
+    resultWithOre: 302000,
+    resultNotInEquity: 0,
     arsredovisningUpplysningar: { uppdragstagare: null, revision: null },
     confirmedFigures: [],
     shareSales: { sales: [], figures: [], lossNotDeducted: 0 },

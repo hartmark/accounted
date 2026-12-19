@@ -104,6 +104,28 @@ import { z } from 'zod'
  * installation reads as "not told". A service holds at most one waiting
  * export of an expense per connection, so an installation reads `unknown`
  * and `stale` by `externalId`.
+ *
+ * The mail family (received mail from a mailbox a company connected, read
+ * with an access token the installation sends per call) came without a new
+ * version too (2026-12-16): a new family only, nothing existing changed
+ * shape.
+ *
+ * The mail family split listing from copying without a new version as well
+ * (2026-12-17), and this one is a breaking change: `messages` answers each
+ * message's envelope only (its `size`, `sha256`, `downloadUrl` and
+ * `downloadExpiresAt` are gone), and the new `fetch` copies the whole
+ * message only for the ids an installation names. It changes an operation
+ * in place, against the rule above, because no installation or service has
+ * used the family yet: the service answers it only behind its own switch,
+ * and no key holds its scope. A new version would only make every call of
+ * every family from a newer installation look ahead of a service not yet
+ * re-pinned.
+ *
+ * The mail family took push without a new version too (2026-12-17): the
+ * `watch` and `stop` operations, new paths and schemas only, nothing that
+ * existed changed shape. An installation that never calls them reads exactly
+ * as before, and a service without them answers their paths
+ * CONNECTOR_PATH_NOT_ALLOWED, which an installation reads as no push.
  */
 
 export const CONTRACT_VERSION = '2026-11-30'
@@ -137,6 +159,10 @@ export const DEFAULT_CONNECT_BASE_URL = 'https://connect.accounted.se'
  * returned at onboarding (collections and delivery). Only the installation
  * keeps it in clear; the service keeps a hash and refuses a handle that is
  * not bound to the calling key and company (CONNECTOR_CONNECTION_NOT_OWNED).
+ *
+ * `upstreamAuthorization` carries a token the installation holds for the
+ * upstream (`Bearer <token>`: a Skatteverket token, a mailbox's access
+ * token), for that call only.
  */
 export const CONNECTOR_HEADERS = {
   company: 'X-Connector-Company',
@@ -3388,7 +3414,11 @@ export type SpendErrorCode = (typeof SPEND_ERROR_CODES)[number]
  *   `connect` returned, in PAYMENT_FEEDS_CONNECTION_HEADER; the service keeps
  *   only its hash and refuses a handle bound to another key or company
  *   (CONNECTOR_CONNECTION_NOT_OWNED).
- * - Reads only: nothing in this family writes at the provider.
+ * - Reads, unless the provider's profile says it `accepts` something: then the
+ *   installation may hand it supplier invoices to be paid there
+ *   (`supplierInvoices`, `endSupplierInvoices`) and tell it which of its
+ *   transactions are booked (`booked`). Handing over an invoice moves no
+ *   money: a person pays it at the provider.
  * - Amounts are numbers in the row's `currency`, rounded to two decimals by
  *   the service. A transaction is signed from the company's side: positive
  *   is money into the balance. A payout line is signed toward the payout:
@@ -3407,6 +3437,10 @@ export type SpendErrorCode = (typeof SPEND_ERROR_CODES)[number]
  *   installation archives (BFL 7 kap).
  * - One call covers at most PAYMENT_FEEDS_MAX_WINDOW_DAYS days. `more` says
  *   whether rows wait after the answer's last one; `nextCursor` continues.
+ * - A supplier invoice is handed over under a `ref` the installation makes
+ *   for that one hand-over: the same `ref` sent again is the same request and
+ *   changes nothing, and a `ref` that has ended is never used again. A
+ *   transaction that pays it names the `ref` in `settles`.
  */
 export const PAYMENT_FEEDS_BASE_PATH = '/api/connect/payment-feeds'
 
@@ -3439,6 +3473,17 @@ export const PAYMENT_FEED_KINDS = ['transactions', 'payouts'] as const
 export const paymentFeedKindSchema = z.enum(PAYMENT_FEED_KINDS)
 export type PaymentFeedKind = z.infer<typeof paymentFeedKindSchema>
 
+/**
+ * What a provider takes from the installation beside what it delivers.
+ * `supplier_invoices`: invoices to be paid there (the `supplierInvoices` and
+ * `endSupplierInvoices` operations). `booked_marks`: which of its transactions
+ * the installation has booked (`booked`). A list of words on the wire, so a
+ * word added later never refuses a provider on an older installation, which
+ * leaves out the ones it does not know.
+ */
+export const PAYMENT_FEED_ACCEPTS = ['supplier_invoices', 'booked_marks'] as const
+export type PaymentFeedAccepts = (typeof PAYMENT_FEED_ACCEPTS)[number]
+
 /** One value the company enters to connect, as the installation's form shows it. */
 export const paymentFeedCredentialFieldSchema = z.object({
   /** The key the value is sent under in `connect`. */
@@ -3462,6 +3507,8 @@ export const paymentFeedProviderSchema = z.object({
   portalUrl: httpsUrlSchema.nullable(),
   supportUrl: httpsUrlSchema.nullable(),
   feeds: z.array(paymentFeedKindSchema).min(1),
+  /** What the provider takes (PAYMENT_FEED_ACCEPTS); absent for one that only delivers. */
+  accepts: z.array(z.string().trim().min(1).max(64)).max(16).optional(),
   credentials: z.array(paymentFeedCredentialFieldSchema).min(1).max(8),
   /** Where in the provider's portal the company creates the credentials, in Swedish. */
   setupNoteSv: z.string().max(4000).nullable(),
@@ -3536,6 +3583,16 @@ export const PAYMENT_FEED_TRANSACTION_KINDS = [
 export const paymentFeedTransactionKindSchema = z.enum(PAYMENT_FEED_TRANSACTION_KINDS)
 export type PaymentFeedTransactionKind = z.infer<typeof paymentFeedTransactionKindSchema>
 
+/** What one row pays on one supplier invoice the installation handed over. */
+export const paymentFeedSettlementSchema = z.object({
+  /** The `ref` the invoice was handed over under. */
+  ref: paymentFeedRefSchema,
+  /** What the row settles on the invoice, in the invoice's currency; positive. */
+  amount: paymentFeedAmountSchema,
+  currency: paymentFeedCurrencySchema,
+})
+export type PaymentFeedSettlement = z.infer<typeof paymentFeedSettlementSchema>
+
 export const paymentFeedTransactionSchema = z.object({
   /** The provider's own id of the row, unique within the account and the same on every read. */
   id: z.string().trim().min(1).max(200),
@@ -3562,6 +3619,12 @@ export const paymentFeedTransactionSchema = z.object({
   balanceAfter: paymentFeedAmountSchema.nullable(),
   /** Index into `rawPages` of the page this row arrived in. */
   rawPageIndex: z.number().int().min(0),
+  /**
+   * The supplier invoices handed over by the installation that this row pays,
+   * as the provider states it. Absent when it states none. A row can be
+   * delivered before the provider knows what it pays: a later read carries it.
+   */
+  settles: z.array(paymentFeedSettlementSchema).min(1).max(200).optional(),
 })
 export type PaymentFeedTransaction = z.infer<typeof paymentFeedTransactionSchema>
 
@@ -3664,6 +3727,127 @@ export const paymentFeedPayoutsResponseSchema = z.object({
 })
 export type PaymentFeedPayoutsResponse = z.infer<typeof paymentFeedPayoutsResponseSchema>
 
+/** The most supplier invoices one `supplierInvoices` call hands over: the provider is asked several times for each. */
+export const PAYMENT_FEEDS_INVOICES_MAX = 10
+
+/** The most invoices one `endSupplierInvoices` call ends. */
+export const PAYMENT_FEEDS_INVOICE_ENDS_MAX = 25
+
+/** The most transactions one `booked` call names. */
+export const PAYMENT_FEEDS_BOOKED_MAX = 200
+
+/** Where the supplier is paid. Numbers without separators; an IBAN in upper case without spaces. */
+export const paymentFeedInvoicePayeeSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('bankgiro'), bankgiro: z.string().regex(/^\d{7,8}$/) }),
+  z.object({ type: z.literal('plusgiro'), plusgiro: z.string().regex(/^\d{2,8}$/) }),
+  z.object({ type: z.literal('bank_account'), clearing: z.string().regex(/^\d{4,5}$/), account: z.string().regex(/^\d{1,12}$/) }),
+  z.object({
+    type: z.literal('iban'),
+    iban: z.string().regex(/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/),
+    bic: z.string().regex(/^[A-Z0-9]{8}([A-Z0-9]{3})?$/),
+  }),
+])
+export type PaymentFeedInvoicePayee = z.infer<typeof paymentFeedInvoicePayeeSchema>
+
+/** A supplier invoice the company wants to pay at the provider. Never a credit note. */
+export const paymentFeedSupplierInvoiceSchema = z.object({
+  /** The installation's own id of this hand-over (see the conventions above). */
+  ref: paymentFeedRefSchema,
+  supplier: z.object({
+    /** The installation's own id of the supplier, the same on every invoice from it. */
+    ref: paymentFeedRefSchema,
+    name: z.string().trim().min(1).max(200),
+    /** Null when the installation holds none, or when the number is a person's. */
+    orgNumber: z.string().trim().min(1).max(32).nullable(),
+    street: z.string().trim().min(1).max(200).nullable(),
+    postalCode: z.string().trim().min(1).max(32).nullable(),
+    city: z.string().trim().min(1).max(100).nullable(),
+    country: z.string().regex(/^[A-Z]{2}$/, 'country: ISO 3166 alpha-2'),
+  }),
+  payee: paymentFeedInvoicePayeeSchema,
+  invoiceNumber: z.string().trim().min(1).max(200).nullable(),
+  invoiceDate: z.iso.date(),
+  dueDate: z.iso.date(),
+  /** What is to be paid, in `currency`. */
+  amount: z.number().positive(),
+  currency: paymentFeedCurrencySchema,
+  /** What the payment carries to the supplier: an OCR number, or a message. */
+  reference: z.object({ type: z.enum(['ocr', 'message']), value: z.string().trim().min(1).max(140) }),
+})
+export type PaymentFeedSupplierInvoice = z.infer<typeof paymentFeedSupplierInvoiceSchema>
+
+export const paymentFeedSupplierInvoicesRequestSchema = z.object({
+  invoices: z.array(paymentFeedSupplierInvoiceSchema).min(1).max(PAYMENT_FEEDS_INVOICES_MAX),
+})
+export type PaymentFeedSupplierInvoicesRequest = z.infer<typeof paymentFeedSupplierInvoicesRequestSchema>
+
+/**
+ * Why the provider did not take, or did not end, one invoice. Words on the
+ * wire, like an issue's `code`; one an installation does not know reads as
+ * refused. `payee_differs`: the provider holds another account for the
+ * supplier in the invoice's currency, so which one it would pay cannot be
+ * told. `payment_under_way`: a payment of the invoice has begun there, so it
+ * can no longer be withdrawn.
+ */
+export const PAYMENT_FEED_INVOICE_REFUSALS = [
+  'supplier_refused',
+  'payee_refused',
+  'payee_differs',
+  'invoice_refused',
+  'payment_under_way',
+] as const
+export type PaymentFeedInvoiceRefusal = (typeof PAYMENT_FEED_INVOICE_REFUSALS)[number]
+
+/** One result per invoice asked about, by its `ref`. */
+export const paymentFeedInvoiceResultSchema = z.object({
+  ref: paymentFeedRefSchema,
+  /** True when the provider now holds the invoice as asked: handed over, or ended. */
+  done: z.boolean(),
+  /** Set when `done` is false. */
+  refusal: z.string().trim().min(1).max(64).nullable(),
+})
+export type PaymentFeedInvoiceResult = z.infer<typeof paymentFeedInvoiceResultSchema>
+
+export const paymentFeedSupplierInvoicesResponseSchema = z.object({
+  results: z.array(paymentFeedInvoiceResultSchema).max(PAYMENT_FEEDS_INVOICES_MAX),
+})
+export type PaymentFeedSupplierInvoicesResponse = z.infer<typeof paymentFeedSupplierInvoicesResponseSchema>
+
+/**
+ * Invoices that are no longer to be paid at the provider. `settled`: the
+ * installation holds the invoice as paid or credited. `withdrawn`: the
+ * company takes it back to pay it another way; refused once a payment of it
+ * has begun. An invoice the provider does not hold is already ended.
+ */
+export const paymentFeedEndInvoicesRequestSchema = z.object({
+  invoices: z
+    .array(z.object({ ref: paymentFeedRefSchema, reason: z.enum(['settled', 'withdrawn']) }))
+    .min(1)
+    .max(PAYMENT_FEEDS_INVOICE_ENDS_MAX),
+})
+export type PaymentFeedEndInvoicesRequest = z.infer<typeof paymentFeedEndInvoicesRequestSchema>
+
+export const paymentFeedEndInvoicesResponseSchema = z.object({
+  results: z.array(paymentFeedInvoiceResultSchema).max(PAYMENT_FEEDS_INVOICE_ENDS_MAX),
+})
+export type PaymentFeedEndInvoicesResponse = z.infer<typeof paymentFeedEndInvoicesResponseSchema>
+
+/**
+ * Transactions the installation has booked, by their `id`. Naming one again
+ * changes nothing. The ids are named without their account, so a provider that
+ * accepts `booked_marks` keeps them unique across its accounts.
+ */
+export const paymentFeedBookedRequestSchema = z.object({
+  ids: z.array(z.string().trim().min(1).max(200)).min(1).max(PAYMENT_FEEDS_BOOKED_MAX),
+})
+export type PaymentFeedBookedRequest = z.infer<typeof paymentFeedBookedRequestSchema>
+
+export const paymentFeedBookedResponseSchema = z.object({
+  /** The ids the provider cannot mark yet: name them again later. Every other one is marked, or never can be. */
+  waiting: z.array(z.string().trim().min(1).max(200)).max(PAYMENT_FEEDS_BOOKED_MAX),
+})
+export type PaymentFeedBookedResponse = z.infer<typeof paymentFeedBookedResponseSchema>
+
 export const paymentFeedDisconnectResponseSchema = z.object({ disconnected: z.literal(true) })
 
 /**
@@ -3676,6 +3860,9 @@ export const PAYMENT_FEEDS_OPERATIONS = {
   status: { method: 'POST', path: '/status', company: true, connection: true, request: z.object({}), response: paymentFeedStatusResponseSchema },
   transactions: { method: 'POST', path: '/transactions', company: true, connection: true, request: paymentFeedTransactionsRequestSchema, response: paymentFeedTransactionsResponseSchema },
   payouts: { method: 'POST', path: '/payouts', company: true, connection: true, request: paymentFeedPayoutsRequestSchema, response: paymentFeedPayoutsResponseSchema },
+  supplierInvoices: { method: 'POST', path: '/supplier-invoices', company: true, connection: true, request: paymentFeedSupplierInvoicesRequestSchema, response: paymentFeedSupplierInvoicesResponseSchema },
+  endSupplierInvoices: { method: 'POST', path: '/supplier-invoices/end', company: true, connection: true, request: paymentFeedEndInvoicesRequestSchema, response: paymentFeedEndInvoicesResponseSchema },
+  booked: { method: 'POST', path: '/booked', company: true, connection: true, request: paymentFeedBookedRequestSchema, response: paymentFeedBookedResponseSchema },
   disconnect: { method: 'POST', path: '/disconnect', company: true, connection: true, request: z.object({}), response: paymentFeedDisconnectResponseSchema },
 } as const
 export type PaymentFeedsOperation = keyof typeof PAYMENT_FEEDS_OPERATIONS
@@ -3691,6 +3878,8 @@ export type PaymentFeedsOperation = keyof typeof PAYMENT_FEEDS_OPERATIONS
  * CONNECTOR_PAYMENT_FEEDS_MERCHANT_UNNAMED: the credentials work, but the
  * provider names the merchant only on a payout and has made none yet; the
  * company connects again after its first payout.
+ * CONNECTOR_PAYMENT_FEEDS_FEED_UNSUPPORTED: the provider does not deliver the
+ * feed asked for, or does not accept what is handed to it.
  * CONNECTOR_PAYMENT_FEEDS_RECONNECT_REQUIRED: the provider refuses the stored
  * credentials on a read and a person connects again.
  * CONNECTOR_PAYMENT_FEEDS_PROVIDER_ACCESS_DENIED: the credentials are valid
@@ -3714,3 +3903,326 @@ export const PAYMENT_FEEDS_ERROR_CODES = [
   'CONNECTOR_PAYMENT_FEEDS_PROVIDER_ERROR',
 ] as const
 export type PaymentFeedsErrorCode = (typeof PAYMENT_FEEDS_ERROR_CODES)[number]
+
+// ---------------------------------------------------------------------------
+// Mail (installation -> service, /api/connect/mail/*)
+// ---------------------------------------------------------------------------
+
+/**
+ * Received mail from a mailbox a company connected, delivered for the
+ * installation to file: the receipts and invoices in it become underlag in
+ * its inbox. Gmail is the one provider in this version. Reading is in two
+ * steps, so that a message is only ever opened when the installation chose
+ * it: `messages` lists envelopes, and `fetch` copies the whole message for
+ * the ids the installation names. Conventions:
+ *
+ * - The installation holds the company's grant at the provider (the OAuth
+ *   refresh token) and never hands it over. Every `messages` and `fetch`
+ *   call carries a short-lived access token for the mailbox in
+ *   MAIL_UPSTREAM_AUTHORIZATION_HEADER (`Bearer <token>`); the service uses
+ *   it for that call only and never stores it. A call without it is refused
+ *   (BAD_REQUEST). `acknowledge` reads nothing at the provider and carries
+ *   no token.
+ * - `mailbox` is the installation's own opaque reference for the connected
+ *   mailbox (its connection row), the same on every call. The service never
+ *   resolves it: it scopes the service's copies and cursors. The service
+ *   binds it to the calling key and company the first time `messages` names
+ *   it and refuses it under another (CONNECTOR_CONNECTION_NOT_OWNED). A
+ *   mailbox connected again to another account is a new reference.
+ * - The installation pulls, on its own schedule. The first `messages` call
+ *   has no `cursor` and names `since`, the first day to read. Every answer
+ *   carries `nextCursor`, which the installation stores and sends on its
+ *   next call: at once when `more`, on its next run otherwise. A cursor sent
+ *   again answers from the same place, so an answer that was lost is read
+ *   again. No order is promised within or across answers, and a message may
+ *   be listed twice: the installation dedupes by `id`, the provider's own id
+ *   of the message, the same on every read.
+ * - When the provider's history no longer reaches back to a cursor, or the
+ *   cursor was issued for another mailbox, the service refuses it
+ *   (CONNECTOR_MAIL_CURSOR_INVALID). The installation then starts again
+ *   without a cursor, `since` the day of the newest message it holds.
+ * - `messages` answers each message's envelope only (sender, recipients,
+ *   subject, the attachments' names): enough to decide whether it is
+ *   business mail without opening it. The service reads no body for it and
+ *   keeps nothing of it. The envelope is a summary for that decision: the
+ *   service cuts long values and long lists, and the .eml is the record.
+ * - `fetch` takes the ids of the messages the installation decided to read,
+ *   at most MAIL_FETCH_MAX a call, and answers each id once: in `copies`,
+ *   the whole message as received (.eml) behind `downloadUrl`, a
+ *   short-lived https link to the service's copy, with the `size` and
+ *   `sha256` of the .eml bytes, which the installation checks after the
+ *   download; or in `failures`, with a code from MAIL_FETCH_FAILURE_CODES
+ *   (another code from a newer service reads as any other failure). A
+ *   failure that is `retryable` was not about the message (the call ended
+ *   before it): ask for it again. An id in neither list is a retryable
+ *   failure too. A message the installation never names in `fetch` is never
+ *   copied, and its body is never read.
+ * - The installation acknowledges every message of an answer once it is
+ *   done with it, fetched or not, and the service deletes its copies. A copy
+ *   is kept at most MAIL_COPY_RETENTION_HOURS, acknowledged or not; a
+ *   message whose copy is gone is fetched again.
+ * - Push, optional: `watch` asks the provider to announce changes to the
+ *   mailbox's inbox as they happen, and answers when the watch ends
+ *   (`expiration`, at most seven days ahead at Gmail); `watch` again before
+ *   then renews it. The provider publishes each announcement to the push
+ *   topic the service names, in the provider project of the OAuth client
+ *   that issued the token, and a push subscription the operator set up
+ *   delivers it to the installation. An announcement names the account and a
+ *   history position, never a message: the installation reads with
+ *   `messages` as usual. A watch belongs to the provider account, not to the
+ *   reference: the provider keeps one per account for the service, so `stop`
+ *   ends it for every reference that reads the account, and an installation
+ *   stops only when none of its mailboxes of that account still wants
+ *   announcements. `watch` binds the reference as `messages` does; `stop`
+ *   never binds, and answers `stopped: false` without asking the provider
+ *   for a reference the service never watched or read. Both carry the
+ *   access token. A service with no push topic answers `watch` with
+ *   CONNECTOR_UPSTREAM_UNCONFIGURED, as it does when the provider refuses
+ *   the topic: the installation reads on its own schedule.
+ * - Reads only: nothing in this family writes to the mailbox. A message
+ *   stays as it was there (an unread one stays unread), and `acknowledge`
+ *   deletes the service's copies only. `watch` and `stop` change only
+ *   whether the provider announces new mail.
+ */
+export const MAIL_BASE_PATH = '/api/connect/mail'
+
+/** The connector key scope that opens this family. */
+export const MAIL_SCOPE = 'mail'
+
+/** Carries the mailbox's access token on `messages` and `fetch`; the same header the other pass-through calls use. */
+export const MAIL_UPSTREAM_AUTHORIZATION_HEADER = CONNECTOR_HEADERS.upstreamAuthorization
+
+/** The most messages one `messages` call answers with, and its default `limit`. */
+export const MAIL_MESSAGES_PAGE_MAX = 100
+
+/** The most message ids one `fetch` call takes. */
+export const MAIL_FETCH_MAX = 20
+
+/** The most message ids one `acknowledge` call takes. */
+export const MAIL_ACK_MAX = 100
+
+/** The longest the service keeps its copy of a message. */
+export const MAIL_COPY_RETENTION_HOURS = 24
+
+/** The most addresses the envelope lists in `to` and in `cc`, and the most names in `attachmentNames`: the first ones. */
+export const MAIL_ENVELOPE_LIST_MAX = 100
+
+/** The providers a mailbox can be at. */
+export const MAIL_PROVIDERS = ['gmail'] as const
+export const mailProviderSchema = z.enum(MAIL_PROVIDERS)
+export type MailProvider = z.infer<typeof mailProviderSchema>
+
+/** The installation's own reference for the mailbox: opaque and secret-free. */
+const mailMailboxRefSchema = z.string().min(16).max(256)
+/** The provider's own id of a message: printable ASCII, no spaces. */
+const mailMessageIdSchema = z.string().regex(/^[\x21-\x7E]{1,256}$/, 'printable ASCII, no spaces')
+/** An opaque position in the mailbox, as the service issued it. */
+const mailCursorSchema = z.string().regex(/^[A-Za-z0-9._~-]{1,512}$/, 'an opaque cursor the service issued')
+const mailSha256Schema = z.string().regex(/^[0-9a-f]{64}$/, 'lower-case hex sha256')
+/** One address as the header gives it, decoded: `Exempel AB <faktura@exempel.se>` or the bare address. */
+const mailAddressSchema = z.string().min(1).max(1_000)
+
+/** Refuses a list of message ids that names one twice. */
+function requireDistinctIds(ids: readonly string[], ctx: z.RefinementCtx, path: string): void {
+  const seen = new Set<string>()
+  ids.forEach((id, i) => {
+    if (seen.has(id)) ctx.addIssue({ code: 'custom', message: 'each message id once', path: [path, i] })
+    seen.add(id)
+  })
+}
+
+export const mailMessagesRequestSchema = z
+  .object({
+    mailbox: mailMailboxRefSchema,
+    provider: mailProviderSchema,
+    /** The `nextCursor` of the previous answer; null or absent on the first call. */
+    cursor: mailCursorSchema.nullable().optional(),
+    /** The first day to read, on the first call only; refused beside a cursor. */
+    since: isoDateSchema.nullable().optional(),
+    /** At most this many messages; the service may answer with fewer while `more`. */
+    limit: z.number().int().min(1).max(MAIL_MESSAGES_PAGE_MAX).optional(),
+  })
+  .superRefine((req, ctx) => {
+    if (req.cursor && req.since) {
+      ctx.addIssue({ code: 'custom', message: 'since is for the first call only: send a cursor or since, not both', path: ['since'] })
+    }
+    if (!req.cursor && !req.since) {
+      ctx.addIssue({ code: 'custom', message: 'the first call names since, the first day to read', path: ['since'] })
+    }
+  })
+export type MailMessagesRequest = z.infer<typeof mailMessagesRequestSchema>
+
+/** What the installation decides on before it opens a message. */
+export const mailEnvelopeSchema = z.object({
+  /** The From header, decoded; null when the message has none. */
+  from: mailAddressSchema.nullable(),
+  to: z.array(mailAddressSchema).max(MAIL_ENVELOPE_LIST_MAX),
+  cc: z.array(mailAddressSchema).max(MAIL_ENVELOPE_LIST_MAX),
+  /** The Subject header, decoded; null when the message has none. */
+  subject: z.string().max(1_000).nullable(),
+  /** True when a part carries a file name or is a forwarded message. */
+  hasAttachments: z.boolean(),
+  /** The file names of the message's parts as the provider gives them, in order; [] when none carries one. */
+  attachmentNames: z.array(z.string().min(1).max(255)).max(MAIL_ENVELOPE_LIST_MAX),
+})
+export type MailEnvelope = z.infer<typeof mailEnvelopeSchema>
+
+/** One listed message: its envelope, never its content. */
+export const mailMessageSchema = z.object({
+  /** The provider's own id of the message, the same on every read: the installation's dedupe key, and what `fetch` and `acknowledge` take. */
+  id: mailMessageIdSchema,
+  /** When the provider received the message. */
+  receivedAt: isoTimestampSchema,
+  envelope: mailEnvelopeSchema,
+})
+export type MailMessage = z.infer<typeof mailMessageSchema>
+
+export const mailMessagesResponseSchema = z.object({
+  messages: z.array(mailMessageSchema).max(MAIL_MESSAGES_PAGE_MAX),
+  /** Always set, an empty answer included: send it as `cursor` on the next call. */
+  nextCursor: mailCursorSchema,
+  /** True when more messages wait after this answer: call again at once with `nextCursor`. */
+  more: z.boolean(),
+})
+export type MailMessagesResponse = z.infer<typeof mailMessagesResponseSchema>
+
+export const mailFetchRequestSchema = z
+  .object({
+    mailbox: mailMailboxRefSchema,
+    provider: mailProviderSchema,
+    /** The `id`s of listed messages the installation decided to read, each once. */
+    ids: z.array(mailMessageIdSchema).min(1).max(MAIL_FETCH_MAX),
+  })
+  .superRefine((req, ctx) => requireDistinctIds(req.ids, ctx, 'ids'))
+export type MailFetchRequest = z.infer<typeof mailFetchRequestSchema>
+
+/** The service's copy of one whole message, as received. */
+export const mailCopySchema = z.object({
+  id: mailMessageIdSchema,
+  /** Of the .eml, in bytes. */
+  size: z.number().int().min(1),
+  /** Lower-case hex sha256 of the .eml bytes. */
+  sha256: mailSha256Schema,
+  /** A short-lived link to the service's copy of the whole message (.eml). */
+  downloadUrl: httpsUrlSchema,
+  downloadExpiresAt: isoTimestampSchema,
+})
+export type MailCopy = z.infer<typeof mailCopySchema>
+
+/**
+ * Why `fetch` made no copy of one message. CONNECTOR_MAIL_NOT_FETCHED is the
+ * one retryable code: the call ended before the message was read (its time
+ * or byte budget ran out, the provider asked to wait or failed, storing
+ * failed), so ask for it again. The others are about the message, and
+ * asking again does not help: CONNECTOR_MAIL_MESSAGE_NOT_FOUND, the mailbox
+ * holds no received message by that id (deleted, moved to spam or trash
+ * since it was listed, or never received mail);
+ * CONNECTOR_MAIL_MESSAGE_TOO_LARGE, larger than the service copies;
+ * CONNECTOR_MAIL_MESSAGE_UNREADABLE, the provider answers or refuses this
+ * message in a way the service cannot read.
+ */
+export const MAIL_FETCH_FAILURE_CODES = [
+  'CONNECTOR_MAIL_NOT_FETCHED',
+  'CONNECTOR_MAIL_MESSAGE_NOT_FOUND',
+  'CONNECTOR_MAIL_MESSAGE_TOO_LARGE',
+  'CONNECTOR_MAIL_MESSAGE_UNREADABLE',
+] as const
+export type MailFetchFailureCode = (typeof MAIL_FETCH_FAILURE_CODES)[number]
+
+export const mailFetchFailureSchema = z.object({
+  id: mailMessageIdSchema,
+  /** One of MAIL_FETCH_FAILURE_CODES; a free string, so a newer code reads as any other failure. */
+  code: z.string().min(1).max(100),
+  /** True when asking for the message again may copy it. */
+  retryable: z.boolean(),
+})
+export type MailFetchFailure = z.infer<typeof mailFetchFailureSchema>
+
+export const mailFetchResponseSchema = z
+  .object({
+    copies: z.array(mailCopySchema).max(MAIL_FETCH_MAX),
+    failures: z.array(mailFetchFailureSchema).max(MAIL_FETCH_MAX),
+  })
+  .superRefine((res, ctx) => requireDistinctIds([...res.copies, ...res.failures].map((item) => item.id), ctx, 'copies'))
+export type MailFetchResponse = z.infer<typeof mailFetchResponseSchema>
+
+export const mailAcknowledgeRequestSchema = z.object({
+  mailbox: mailMailboxRefSchema,
+  /** The `id`s of messages the installation is done with, fetched or not. */
+  ids: z.array(mailMessageIdSchema).min(1).max(MAIL_ACK_MAX),
+})
+export type MailAcknowledgeRequest = z.infer<typeof mailAcknowledgeRequestSchema>
+
+export const mailAcknowledgeResponseSchema = z.object({
+  /** Copies this call deleted. An id the service holds no copy of (never fetched, already acknowledged, past retention) is skipped, never refused. */
+  deleted: z.number().int().min(0),
+})
+export type MailAcknowledgeResponse = z.infer<typeof mailAcknowledgeResponseSchema>
+
+/** The mailbox whose inbox the provider should announce changes to. */
+export const mailWatchRequestSchema = z.object({
+  mailbox: mailMailboxRefSchema,
+  provider: mailProviderSchema,
+})
+export type MailWatchRequest = z.infer<typeof mailWatchRequestSchema>
+
+export const mailWatchResponseSchema = z.object({
+  /** The provider's position in the mailbox's history when the watch was made; an announcement names a later one. */
+  historyId: z.string().regex(/^[0-9]{1,30}$/, 'a history position: digits only'),
+  /** When the provider stops announcing, unless `watch` is called again before. */
+  expiration: isoTimestampSchema,
+})
+export type MailWatchResponse = z.infer<typeof mailWatchResponseSchema>
+
+/** The mailbox whose account's announcements should end. */
+export const mailStopRequestSchema = z.object({
+  mailbox: mailMailboxRefSchema,
+  provider: mailProviderSchema,
+})
+export type MailStopRequest = z.infer<typeof mailStopRequestSchema>
+
+export const mailStopResponseSchema = z.object({
+  /** False when the service never watched or read this mailbox, so the provider was not asked. */
+  stopped: z.boolean(),
+})
+export type MailStopResponse = z.infer<typeof mailStopResponseSchema>
+
+/**
+ * The operation table, paths under MAIL_BASE_PATH. No operation carries a
+ * connection handle (`mailbox` is in the body); `upstreamAuthorization` marks
+ * the operations that carry MAIL_UPSTREAM_AUTHORIZATION_HEADER.
+ */
+export const MAIL_OPERATIONS = {
+  messages: { method: 'POST', path: '/messages', company: true, connection: false, upstreamAuthorization: true, request: mailMessagesRequestSchema, response: mailMessagesResponseSchema },
+  fetch: { method: 'POST', path: '/fetch', company: true, connection: false, upstreamAuthorization: true, request: mailFetchRequestSchema, response: mailFetchResponseSchema },
+  acknowledge: { method: 'POST', path: '/acknowledge', company: true, connection: false, upstreamAuthorization: false, request: mailAcknowledgeRequestSchema, response: mailAcknowledgeResponseSchema },
+  watch: { method: 'POST', path: '/watch', company: true, connection: false, upstreamAuthorization: true, request: mailWatchRequestSchema, response: mailWatchResponseSchema },
+  stop: { method: 'POST', path: '/stop', company: true, connection: false, upstreamAuthorization: true, request: mailStopRequestSchema, response: mailStopResponseSchema },
+} as const
+export type MailOperation = keyof typeof MAIL_OPERATIONS
+
+/**
+ * Error codes of this family, in addition to the shared ones.
+ * CONNECTOR_MAIL_RECONNECT_REQUIRED: the provider refused the access token
+ * (expired, revoked, or without the right to read mail). The installation
+ * sends a fresh token on every call, so it refreshes once and tries again;
+ * when it cannot refresh, a person connects the mailbox again.
+ * CONNECTOR_MAIL_MAILBOX_NOT_FOUND: the account behind the token has no
+ * mailbox the service can read (mail is not enabled for it, or the account
+ * is gone); retrying does not help. CONNECTOR_MAIL_CURSOR_INVALID: the
+ * cursor can no longer be read, or `fetch` names a mailbox `messages` never
+ * read; the installation starts again with `since`.
+ * CONNECTOR_MAIL_PROVIDER_RATE_LIMITED is the PROVIDER's 429 (its
+ * quota for the mailbox or for the service), answered with its Retry-After
+ * in seconds and `retryable`. CONNECTOR_MAIL_PROVIDER_ERROR: the provider
+ * failed or could not be reached; trying again later may help.
+ */
+export const MAIL_ERROR_CODES = [
+  'CONNECTOR_CONNECTION_NOT_OWNED',
+  'CONNECTOR_MAIL_RECONNECT_REQUIRED',
+  'CONNECTOR_MAIL_MAILBOX_NOT_FOUND',
+  'CONNECTOR_MAIL_CURSOR_INVALID',
+  'CONNECTOR_MAIL_PROVIDER_RATE_LIMITED',
+  'CONNECTOR_MAIL_PROVIDER_ERROR',
+] as const
+export type MailErrorCode = (typeof MAIL_ERROR_CODES)[number]

@@ -29,6 +29,7 @@ import {
   type StructuredErrorEntry,
   type StructuredErrorRemediation,
 } from './structured-errors'
+import { matchSiAfterStornoMessages } from './match-si-after-storno'
 import { bankRowAlreadyBookedMessages } from './match-si-tx-already-booked'
 import { agiIncompleteDataMessages } from '@/lib/salary/agi/missing-company-data'
 import { peppolRefusalMessages } from '@/lib/invoices/peppol-refusal-code'
@@ -165,7 +166,7 @@ const TIMEOUT_MESSAGE_SV = 'En tjänst som behövs för det här svarade inte i 
 const TIMEOUT_MESSAGE_EN =
   'A service this request depends on did not answer in time. Retry after a short wait; if the request changes something, first check whether it already went through.'
 
-function isTransientFailure(error: unknown, message: string): boolean {
+export function isTransientFailure(error: unknown, message: string): boolean {
   if (typeof error === 'object' && error !== null) {
     const obj = error as Record<string, unknown>
     // A deadline that ran out, by the name the platform gives it (a
@@ -971,7 +972,9 @@ function buildResponse(
   }
   // A match on a booked bank row names the verifikat that books it
   // (accounted#58), on every door that answers with the code.
-  const alreadyBooked = !authoredMessage ? bankRowAlreadyBookedMessages(code, details) : null
+  const alreadyBooked = !authoredMessage
+    ? (bankRowAlreadyBookedMessages(code, details) ?? matchSiAfterStornoMessages(code, details))
+    : null
   if (alreadyBooked) {
     body.error.message = alreadyBooked.message_sv
     body.error.message_en = alreadyBooked.message_en

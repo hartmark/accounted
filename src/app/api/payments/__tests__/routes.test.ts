@@ -8,6 +8,26 @@ import { hasCapability } from '@/lib/entitlements/has-capability'
 
 const { supabase: mockSupabase, enqueue, reset, findCall, findCalls } = createQueuedMockSupabase()
 
+// Read in lib/payments/provider-handoffs.ts; no invoice here is with a payment provider unless a test says so.
+const handoffs = vi.hoisted(() => ({
+  loadOpenProviderHandoffs: vi.fn(async () => new Map<string, unknown>()),
+  loadInvoiceTakingProviders: vi.fn(async () => [] as Array<{ connection_id: string; name: string }>),
+  wasHandedToProvider: vi.fn(async () => false),
+}))
+vi.mock('@/lib/payments/provider-handoffs', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/payments/provider-handoffs')>()),
+  ...handoffs,
+}))
+
+// The paid suppliers' open credits (lib/supplier-invoices/open-credits.ts); none unless a test says so.
+const openCredits = vi.hoisted(() => ({ openSupplierCreditsOrNone: vi.fn(async () => [] as unknown[]) }))
+vi.mock('@/lib/supplier-invoices/open-credits', () => openCredits)
+// The real preparation runs unless a test answers for it once.
+vi.mock('@/lib/payments/orders/prepare', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/payments/orders/prepare')>()
+  return { ...actual, preparePaymentOrders: vi.fn(actual.preparePaymentOrders) }
+})
+
 vi.mock('@/lib/supabase/server', () => ({
   createClient: () => Promise.resolve(mockSupabase),
   createServiceClient: () => mockSupabase,
@@ -27,6 +47,7 @@ import {
   resetPaymentInitiationProviders,
   type PaymentInitiationProvider,
 } from '@/lib/payments/initiation/provider'
+import { preparePaymentOrders } from '@/lib/payments/orders/prepare'
 import { GET as availability } from '../availability/route'
 import { GET as usage } from '../usage/route'
 import { GET as listOrders, POST as prepareOrders } from '../orders/route'
@@ -51,7 +72,7 @@ const post = (url: string, body: unknown) => createMockRequest(url, { method: 'P
 type ErrorBody = { error: { code: string } }
 
 function draftOrder(overrides: Record<string, unknown> = {}) {
-  return { id: ORDER, company_id: 'company-1', status: 'draft', payee_check: 'known', provider_payment_id: null, ...overrides }
+  return { id: ORDER, company_id: 'company-1', provider: 'open_payments', status: 'draft', payee_check: 'known', provider_payment_id: null, ...overrides }
 }
 
 beforeEach(() => {
@@ -120,7 +141,17 @@ describe('payments routes with no provider registered (dark installation)', () =
       await availability(createMockRequest('/api/payments/availability'), { params: Promise.resolve({}) }),
     )
     expect(status).toBe(200)
-    expect(body.data).toEqual({ available: false, reason: 'no_provider', provider: null, accounts: [], signer_known: false, cross_border: false, verification: null, readiness: 'unavailable' })
+    expect(body.data).toEqual({ available: false, reason: 'no_provider', provider: null, accounts: [], signer_known: false, cross_border: false, verification: null, readiness: 'unavailable', payment_providers: [] })
+  })
+
+  it('availability names the connected payment providers that take supplier invoices, and shows none when they can not be read', async () => {
+    const ask = async () =>
+      (await parseJsonResponse<{ data: { payment_providers: unknown } }>(await availability(createMockRequest('/api/payments/availability'), { params: Promise.resolve({}) }))).body.data
+        .payment_providers
+    handoffs.loadInvoiceTakingProviders.mockResolvedValueOnce([{ connection_id: 'conn-1', name: 'Examplepay' }])
+    expect(await ask()).toEqual([{ connection_id: 'conn-1', name: 'Examplepay' }])
+    handoffs.loadInvoiceTakingProviders.mockRejectedValueOnce(new Error('down'))
+    expect(await ask()).toEqual([])
   })
 
   it.each([
@@ -858,7 +889,7 @@ describe('payments routes with a provider registered', () => {
       await availability(createMockRequest('/api/payments/availability'), { params: Promise.resolve({}) }),
     )
     expect(status).toBe(200)
-    expect(body.data).toEqual({ available: false, reason: 'subscription', provider: null, accounts: [], signer_known: false, cross_border: false, verification: null, readiness: 'unavailable' })
+    expect(body.data).toEqual({ available: false, reason: 'subscription', provider: null, accounts: [], signer_known: false, cross_border: false, verification: null, readiness: 'unavailable', payment_providers: [] })
 
     vi.mocked(hasCapability).mockResolvedValueOnce(false)
     const prepared = await parseJsonResponse<{ error: { code: string; details?: { reason?: string } } }>(
@@ -906,12 +937,31 @@ describe('payments routes with a provider registered', () => {
     })
 
     it('answers where a finished signing stands', async () => {
-      enqueue({ data: { id: BATCH, company_id: 'company-1', status: 'signed', provider_authorisation_id: 'auth-1', signer_user_id: 'user-1', order_count: 0 } })
+      enqueue({ data: { id: BATCH, company_id: 'company-1', provider: 'open_payments', status: 'signed', provider_authorisation_id: 'auth-1', signer_user_id: 'user-1', order_count: 0 } })
       enqueue({ data: [] })
       const { status, body } = await pollOnce()
       expect(status).toBe(200)
       expect(body.data?.status).toBe('signed')
     })
+  })
+
+  it('names the paid suppliers open credits beside the dry run, for the invoices it would pay only', async () => {
+    const credit = { supplier_invoice_id: 'credit-1', supplier_id: 'sup-1', supplier_name: 'Example AB', number: 'K-7', arrival_number: 12, currency: 'SEK', remaining_amount: 375 }
+    vi.mocked(preparePaymentOrders).mockResolvedValueOnce({
+      ok: true,
+      dryRun: true,
+      preview: { lines: [{ supplier_invoice_id: INVOICE, amount: 1250 }], total_amount: 1250 },
+    } as unknown as Awaited<ReturnType<typeof preparePaymentOrders>>)
+    openCredits.openSupplierCreditsOrNone.mockResolvedValueOnce([credit])
+
+    const { status, body } = await parseJsonResponse<{ data: { total_amount: number; open_credits: unknown[] } }>(
+      await prepareOrders(post('/api/payments/orders', { supplier_invoice_ids: [INVOICE], cash_account_id: ACCOUNT, dry_run: true }), { params: Promise.resolve({}) }),
+    )
+
+    expect(status).toBe(200)
+    expect(body.data.total_amount).toBe(1250)
+    expect(body.data.open_credits).toEqual([credit])
+    expect(openCredits.openSupplierCreditsOrNone).toHaveBeenCalledWith(expect.anything(), 'company-1', [INVOICE], expect.anything())
   })
 
   it('refuses to prepare bank payments in a sandbox company', async () => {

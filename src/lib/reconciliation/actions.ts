@@ -45,6 +45,7 @@ import {
   undoSkattekontoSettlement,
 } from './skattekonto-split'
 import { settleLedgerEntries, undoLedgerSettlement, type LedgerSettlement } from './ledger-settlement'
+import { BULK_PROPOSAL_CONFIDENCE_FLOOR } from './match-strength'
 import { parseAccountKey } from './schemas'
 import { readProposedBankRows } from './items'
 import { DEFAULT_SETTLEMENT_ACCOUNT } from './cash-account-scope'
@@ -151,7 +152,11 @@ export interface MatchPairsInput {
   pairs?: ReconciliationPair[]
   /** Use the persisted proposals (skattekonto) or potential matches (bank) as pairs. */
   use_proposals?: boolean
-  /** Only with use_proposals: skip proposals below this confidence. */
+  /**
+   * Only with use_proposals: skip proposals below this confidence. Without it
+   * a bank account's are skipped below BULK_PROPOSAL_CONFIDENCE_FLOOR, and the
+   * skattekonto's are all taken.
+   */
   confidence_threshold?: number
   /**
    * Only with use_proposals on a bank account: also skip sum-matched sets
@@ -595,7 +600,10 @@ export async function matchPairs(
         supabase,
         companyId,
         accountKey,
-        { proposal: input.confidence_threshold ?? 0, set: input.set_confidence_threshold ?? 0 },
+        {
+          proposal: input.confidence_threshold ?? (parsed.kind === 'bank' ? BULK_PROPOSAL_CONFIDENCE_FLOOR : 0),
+          set: input.set_confidence_threshold ?? 0,
+        },
         skattekontoAccount,
         bankProposals,
       )),
@@ -630,12 +638,14 @@ export async function matchPairs(
   const resolveLedgerAccount = async (): Promise<string> => {
     if (ledgerAccount) return ledgerAccount
     if (parsed.kind !== 'bank') return DEFAULT_SETTLEMENT_ACCOUNT
-    const { data: account } = await supabase
+    const { data: account, error: accountError } = await supabase
       .from('cash_accounts')
       .select('ledger_account, currency')
       .eq('company_id', companyId)
       .eq('id', parsed.cashAccountId)
       .maybeSingle<{ ledger_account: string; currency?: string | null }>()
+    // An unread account is not a missing one: 1930 would stand in for it.
+    if (accountError) throw dbError(accountError, 'Kunde inte läsa kassakontot')
     ledgerAccount = account?.ledger_account ?? DEFAULT_SETTLEMENT_ACCOUNT
     ledgerCurrency = account?.currency || 'SEK'
     return ledgerAccount
@@ -1031,12 +1041,14 @@ export async function unmatchLink(
       log.info('skattekonto split undone with its row link', { companyId, rowId: linkId, settlementId: released })
     }
   } else {
-    const { data: tx } = await supabase
+    const { data: tx, error: txError } = await supabase
       .from('transactions')
       .select('journal_entry_id')
       .eq('company_id', companyId)
       .eq('id', linkId)
       .maybeSingle<{ journal_entry_id: string | null }>()
+    // An unread row is not a missing one: the id would be undone as a settlement.
+    if (txError) throw dbError(txError, 'Kunde inte läsa banktransaktionen')
     if (!tx) {
       const undone = await undoLedgerSettlement(supabase, companyId, userId, accountKey, linkId)
       if (undone) {

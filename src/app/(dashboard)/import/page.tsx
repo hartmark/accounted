@@ -2,6 +2,10 @@
 
 import { useState, useCallback, useEffect, useMemo, useRef } from 'react'
 import SIEJobProgress from '@/components/import/SIEJobProgress'
+import SIEBatchFiles, { type SIEBatchProgress } from '@/components/import/SIEBatchFiles'
+import { mergeSIEBatchMappings, planSIEBatch, sieBatchIssues, sieBatchNextFileRefusal, sieBatchPreview, sieBatchYearOpenedOff, type SIEBatchFile, type SIEBatchRefusal } from '@/lib/import/sie-batch'
+import { resultTransferAccounts } from '@/lib/import/sie-result-transfer-shape'
+import { useUnsavedChanges } from '@/lib/hooks/use-unsaved-changes'
 import { ImportWizardRail } from '@/components/import/ImportWizardRail'
 import { useInitialFile } from '@/components/import/use-initial-file'
 import { useOpenPaymentsAvailability } from '@/components/bank-feed/use-open-payments-availability'
@@ -52,7 +56,7 @@ import type { BankFileExecuteOptions } from '@/components/import/BankFileConfirm
 import type { FileAccountMatch } from '@/lib/cash-accounts/file-account'
 import { isCardCashAccount } from '@/lib/cash-accounts/card-ledger'
 import { cardStatementPrintsPurchasesAsPlus, flipCardStatementSigns } from '@/lib/import/bank-file/card-statement'
-import { useCashAccounts } from '@/lib/reference-data/hooks'
+import { useCashAccounts, useCompanySettings } from '@/lib/reference-data/hooks'
 import { Label } from '@/components/ui/label'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import type { SkattekontoFileParseResult } from '@/lib/import/skattekonto-file/types'
@@ -71,6 +75,7 @@ import {
   applyVatTreatmentReviewAll,
   enrichChangedAccountMappingWithVat,
   enrichAccountMappingsWithVat,
+  vatReviewForRegistration,
 } from '@/lib/import/account-vat-treatment'
 import {
   applySourceChartCsv,
@@ -220,6 +225,8 @@ function BankFileImportWizard({ onBack, initialFile, onInitialFileTaken }: {
   // a failed check leaves this null and the wizard proceeds without warning
   // (execute-side dedup still skips, and the result step reports the count).
   const [duplicateInfo, setDuplicateInfo] = useState<BankFileDuplicateInfo | null>(null)
+  // A neutral note on the upload step (e.g. a bank fetch with nothing new), not an error.
+  const [bankInfo, setBankInfo] = useState<string | null>(null)
 
   // The cash account the file's own bank account already is (crm#1204), from
   // the parse route. The confirm step pre-selects it and offers no other;
@@ -232,7 +239,7 @@ function BankFileImportWizard({ onBack, initialFile, onInitialFileTaken }: {
     settlementAccount?: string,
   ) => {
     setDuplicateInfo(null)
-    if (transactions.length === 0) return
+    if (transactions.length === 0) return null
     try {
       const res = await fetch('/api/import/bank-file/check-duplicates', {
         method: 'POST',
@@ -241,20 +248,23 @@ function BankFileImportWizard({ onBack, initialFile, onInitialFileTaken }: {
         // execute does, so rows of another bank account are not flagged.
         body: JSON.stringify({ transactions, format, settlement_account: settlementAccount }),
       })
-      if (!res.ok) return
+      if (!res.ok) return null
       const data = await res.json()
       const preview = data?.data
       if (preview && Array.isArray(preview.duplicate_row_indexes)) {
+        const duplicateCount: number = typeof preview.duplicate_count === 'number'
+          ? preview.duplicate_count
+          : preview.duplicate_row_indexes.length
         setDuplicateInfo({
           duplicate_row_indexes: preview.duplicate_row_indexes,
-          duplicate_count: typeof preview.duplicate_count === 'number'
-            ? preview.duplicate_count
-            : preview.duplicate_row_indexes.length,
+          duplicate_count: duplicateCount,
         })
+        return duplicateCount
       }
     } catch {
       // Advisory only: never block the wizard on a failed preview.
     }
+    return null
   }, [])
 
   // Active PSD2 connections: drives an overlap warning so users don't
@@ -300,9 +310,10 @@ function BankFileImportWizard({ onBack, initialFile, onInitialFileTaken }: {
     void checkDuplicates(stored.transactions, stored.format, cardTarget.ledger_account)
   }, [parsedResult, cardTarget, checkDuplicates])
 
-  const handleFileSelect = useCallback(async (file: File, formatOverride?: BankFileFormatId) => {
+  const handleFileSelect = useCallback(async (file: File, formatOverride?: BankFileFormatId, origin?: { fetched?: boolean }) => {
     setBankError(null)
     setBankErrorTitle(null)
+    setBankInfo(null)
     setSkattekontoDetected(false)
     setBankIsLoading(true)
 
@@ -324,7 +335,10 @@ function BankFileImportWizard({ onBack, initialFile, onInitialFileTaken }: {
         // Structured error envelope: { error: { code, message, message_en, details } }
         const err = data?.error
         if (err && typeof err === 'object') {
-          if (err.code === 'BANK_FILE_DUPLICATE') {
+          if (err.code === 'BANK_FILE_DUPLICATE' && origin?.fetched) {
+            // A fetch from the bank that brought back exactly what was imported before: nothing new.
+            setBankInfo(NO_NEW_FETCHED_ROWS)
+          } else if (err.code === 'BANK_FILE_DUPLICATE') {
             const importedAt = err.details?.importedAt ? formatDate(err.details.importedAt) : null
             const count = typeof err.details?.importedCount === 'number' ? err.details.importedCount : null
             const when = importedAt
@@ -377,6 +391,17 @@ function BankFileImportWizard({ onBack, initialFile, onInitialFileTaken }: {
         // lands; the wizard never waits for it.
         if (cardTarget) {
           checkCardStatement(data.data.parse_result)
+        } else if (origin?.fetched) {
+          // A bank fetch is reviewed only when it holds something new: wait for the duplicate check.
+          const duplicates = await checkDuplicates(
+            data.data.parse_result.transactions,
+            data.data.parse_result.format,
+            match?.ledger_account,
+          )
+          if (duplicates !== null && duplicates >= txCount) {
+            setBankInfo(NO_NEW_FETCHED_ROWS)
+            return
+          }
         } else {
           void checkDuplicates(
             data.data.parse_result.transactions,
@@ -572,6 +597,7 @@ function BankFileImportWizard({ onBack, initialFile, onInitialFileTaken }: {
           isLoading={bankIsLoading}
           error={bankError}
           errorTitle={bankErrorTitle}
+          info={bankInfo}
           detectedFormat={detectedFormat}
           detectedFormatName={detectedFormatName}
           skattekontoDetected={skattekontoDetected}
@@ -813,6 +839,24 @@ function SkattekontoImportWizard({ onBack, initialFile, onInitialFileTaken }: {
 // SIE Import Wizard (unchanged, extracted into component)
 // ============================================================
 
+/** The parse route's refusal body, as far as the wizard reads it. */
+type ParseRefusalBody = { error?: { code?: string; details?: { importId?: string; errors?: string[]; warnings?: string[] } } }
+
+/** Why the picked files cannot be imported together, naming the file. */
+function batchRefusalText(batchT: ReturnType<typeof useTranslations<'import.sie_batch'>>, refusal: SIEBatchRefusal): string {
+  switch (refusal.reason) {
+    case 'no_fiscal_year': return batchT('refused_no_fiscal_year', { filename: refusal.filename })
+    case 'fiscal_year_refused': return batchT('refused_fiscal_year', { filename: refusal.filename, message: refusal.message })
+    case 'existing_import': return batchT('refused_existing_import', { filename: refusal.filename })
+    case 'overlapping_years': return batchT('refused_overlapping_years', { first: refusal.filenames[0], second: refusal.filenames[1] })
+    case 'missing_year': return batchT('refused_missing_year', { first: refusal.filenames[0], second: refusal.filenames[1],
+      from: formatDate(refusal.from), to: formatDate(refusal.to) })
+    case 'different_organisations': return batchT('refused_different_organisations', { first: refusal.filenames[0], second: refusal.filenames[1] })
+    case 'opening_balance_differs': return batchT('refused_opening_balance', { filename: refusal.filename })
+    case 'not_carried_forward': return batchT('refused_not_carried_forward', { filename: refusal.filename })
+  }
+}
+
 function SIEImportWizard({
   onBack,
   onOpenManualOpeningBalances,
@@ -836,7 +880,7 @@ function SIEImportWizard({
   const [step, setStep] = useState<ImportWizardStep>('upload')
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [errorType, setErrorType] = useState<'duplicate' | 'duplicate_period' | 'validation' | 'parse' | 'network' | undefined>()
+  const [errorType, setErrorType] = useState<'duplicate' | 'duplicate_period' | 'validation' | 'parse' | 'network' | 'batch' | undefined>()
   const [validationErrors, setValidationErrors] = useState<string[]>([])
   const [validationWarnings, setValidationWarnings] = useState<string[]>([])
   const [duplicateImportId, setDuplicateImportId] = useState<string | null>(null)
@@ -869,6 +913,31 @@ function SIEImportWizard({
   const [seriesMap,setSeriesMap] = useState<Record<string,string>>({})
   const [appendPlan,setAppendPlan] = useState<SIEAppendPlan | null>(null)
   const [storagePath,setStoragePath] = useState<string|null>(null)
+  // Several files picked at once (sie-batch.ts): the files oldest first, and
+  // how far their import has come. The first file is the lead: the state
+  // above (file, storagePath, preview) is its, and drives the one review.
+  const [batch,setBatch] = useState<SIEBatchFile[]|null>(null)
+  const [batchProgress,setBatchProgress] = useState<SIEBatchProgress|null>(null)
+  const [batchResults,setBatchResults] = useState<ImportResult[]>([])
+  // What the review decided, sent again with every later file.
+  const batchSubmission = useRef<{ mappings: string; options: string }|null>(null)
+  // A run belongs to the wizard that started it: leaving the wizard or
+  // starting over ends it, and a later file still being read is not sent.
+  const batchRun = useRef(0)
+  useEffect(() => { const run = batchRun; return () => { run.current++ } }, [])
+  // The jobs whose completion moved the run on: a job reported completed
+  // again (its poll started over) never starts the next file twice.
+  const batchHandledJobs = useRef(new Set<string>())
+  // A file of the batch is on its way to the server: closing the tab now
+  // leaves it and the files after it unsent.
+  const [batchSending,setBatchSending] = useState(false)
+  // The legal form's omföring accounts: the one difference a later year may
+  // open on without its own review (sieBatchNextFileRefusal).
+  const { company: activeCompany } = useCompany()
+  const { settings: companySettings } = useCompanySettings()
+  const vatRegistered = companySettings?.vat_registered
+  const resultAccounts = useMemo(() => activeCompany ? resultTransferAccounts(activeCompany.entity_type) : null, [activeCompany])
+  const batchT = useTranslations('import.sie_batch')
   const flowT = useTranslations('import.sie_flow')
   const locale = useLocale() === 'en' ? 'en' : 'sv'
   const stepLabel = (s: ImportWizardStep) => flowT(`step_${s}`)
@@ -887,8 +956,11 @@ function SIEImportWizard({
   )
   const leavesOutUnused = onlyUsedAccounts && unusedSourceAccounts.size > 0
   const effectiveMappings = useMemo(
-    () => (leavesOutUnused ? mappings.filter((m) => !unusedSourceAccounts.has(m.sourceAccount)) : mappings),
-    [leavesOutUnused, mappings, unusedSourceAccounts],
+    () => vatReviewForRegistration(
+      leavesOutUnused ? mappings.filter((m) => !unusedSourceAccounts.has(m.sourceAccount)) : mappings,
+      vatRegistered,
+    ),
+    [leavesOutUnused, mappings, unusedSourceAccounts, vatRegistered],
   )
   const effectivePreview = useMemo(() => {
     if (!preview || !leavesOutUnused) return preview
@@ -913,8 +985,78 @@ function SIEImportWizard({
     : ['upload', 'preview', 'review', 'result']
 
 
-  const handleFileSelect = useCallback(async (selectedFile: File) => {
+  // One file to the archive and through the parse route.
+  const readSIEUpload = useCallback(async (selectedFile: File) => {
+    const uploadedPath = await uploadSIEFile(selectedFile)
+    const formData = new FormData()
+    formData.append('storagePath',uploadedPath)
+    formData.append('filename',selectedFile.name)
+    const res = await fetch('/api/import/sie/parse', {
+      method: 'POST',
+      body: formData,
+    })
+    return { ok: res.ok, data: await res.json(), storagePath: uploadedPath }
+  }, [])
+
+  // The parse route's refusal, on the upload step. A file of several is
+  // named; an earlier import of it is named only, since replacing it is that
+  // file's own import.
+  const showParseRefusal = useCallback((data: ParseRefusalBody, filename: string | null) => {
+    const code = data?.error?.code
+    const reason = getErrorMessage(data, { locale })
+    const message = filename ? `${filename}: ${reason}` : reason
+    const details = data?.error?.details ?? {}
+    if (code === 'SIE_DUPLICATE_FILE' || code === 'SIE_DUPLICATE_PERIOD') {
+      const isPeriod = code === 'SIE_DUPLICATE_PERIOD'
+      setErrorType(isPeriod ? 'duplicate_period' : 'duplicate')
+      setError(message)
+      if (details.importId && !filename) {
+        setDuplicateImportId(details.importId)
+      }
+      toast({
+        title: isPeriod ? flowT('duplicate_period_title') : flowT('duplicate_file_title'),
+        description: message,
+        variant: 'destructive',
+      })
+    } else if (code === 'SIE_PARSE_VALIDATION_FAILED') {
+      setErrorType('validation')
+      setError(message)
+      setValidationErrors(details.errors || [])
+      setValidationWarnings(details.warnings || [])
+      toast({
+        title: flowT('validation_title'),
+        description: flowT('validation_description', { count: (details.errors || []).length }),
+        variant: 'destructive',
+      })
+    } else {
+      setErrorType('parse')
+      setError(message)
+      toast({ title: flowT('parse_failed_title'), description: message, variant: 'destructive' })
+    }
+  }, [toast, flowT, locale])
+
+  const showReadFailure = useCallback((err: unknown) => {
+    const isNetworkError = err instanceof TypeError && (err.message === 'Failed to fetch' || err.message.includes('NetworkError'))
+    const message = isNetworkError
+      ? flowT('network_error')
+      : getErrorMessage(err, { locale })
+    setErrorType(isNetworkError ? 'network' : 'parse')
+    setError(message)
+    toast({ title: isNetworkError ? flowT('network_error_title') : flowT('error_title'), description: message, variant: 'destructive' })
+  }, [toast, flowT, locale])
+
+  // What the year already holds, and what to do with it, belong to the file
+  // just read. Kept for the next file, they went with another year: a file
+  // without an import was sent as a replacement of the one picked before it.
+  const resetExistingYear = useCallback((mode: ExistingYearMode = 'append') => {
+    setDuplicateImportId(null); setExistingYearMode(mode); setAppendOnly(false)
+    setIncludePossibleDuplicates(false); setSeriesMap({}); setAppendPlan(null)
+  }, [])
+
+  const handleFileSelect = useCallback(async (selectedFile: File, existingYear?: ExistingYearMode) => {
     setFile(selectedFile)
+    resetExistingYear(existingYear)
+    setBatch(null)
     setError(null)
     setErrorType(undefined)
     setValidationErrors([])
@@ -922,54 +1064,11 @@ function SIEImportWizard({
     setIsLoading(true)
 
     try {
-      const formData = new FormData()
-      const uploadedPath = await uploadSIEFile(selectedFile)
+      const { ok, data, storagePath: uploadedPath } = await readSIEUpload(selectedFile)
       setStoragePath(uploadedPath)
-      formData.append('storagePath',uploadedPath)
-      formData.append('filename',selectedFile.name)
 
-      const res = await fetch('/api/import/sie/parse', {
-        method: 'POST',
-        body: formData,
-      })
-
-      const data = await res.json()
-
-      if (!res.ok) {
-        const code = data?.error?.code as string | undefined
-        const message = getErrorMessage(data, { locale })
-        const details = (data?.error?.details ?? {}) as {
-          importId?: string
-          errors?: string[]
-          warnings?: string[]
-        }
-        if (code === 'SIE_DUPLICATE_FILE' || code === 'SIE_DUPLICATE_PERIOD') {
-          const isPeriod = code === 'SIE_DUPLICATE_PERIOD'
-          setErrorType(isPeriod ? 'duplicate_period' : 'duplicate')
-          setError(message)
-          if (details.importId) {
-            setDuplicateImportId(details.importId)
-          }
-          toast({
-            title: isPeriod ? flowT('duplicate_period_title') : flowT('duplicate_file_title'),
-            description: message,
-            variant: 'destructive',
-          })
-        } else if (code === 'SIE_PARSE_VALIDATION_FAILED') {
-          setErrorType('validation')
-          setError(message)
-          setValidationErrors(details.errors || [])
-          setValidationWarnings(details.warnings || [])
-          toast({
-            title: flowT('validation_title'),
-            description: flowT('validation_description', { count: (details.errors || []).length }),
-            variant: 'destructive',
-          })
-        } else {
-          setErrorType('parse')
-          setError(message)
-          toast({ title: flowT('parse_failed_title'), description: message, variant: 'destructive' })
-        }
+      if (!ok) {
+        showParseRefusal(data, null)
         return
       }
 
@@ -991,7 +1090,7 @@ function SIEImportWizard({
       setIssues(data.parsed.issues)
       setSieAccounts(data.parsed.accounts)
 
-      const accounts = await fetchAccounts(false).catch(() => null)
+      const accounts = await fetchAccounts(false).catch(() => null) // null: the chart could not be read; the error below says so
       if (!accounts) {
         const message = flowT('chart_load_failed')
         setErrorType('parse')
@@ -1018,17 +1117,86 @@ function SIEImportWizard({
         }),
       })
     } catch (err) {
-      const isNetworkError = err instanceof TypeError && (err.message === 'Failed to fetch' || err.message.includes('NetworkError'))
-      const message = isNetworkError
-        ? flowT('network_error')
-        : getErrorMessage(err, { locale })
-      setErrorType(isNetworkError ? 'network' : 'parse')
-      setError(message)
-      toast({ title: isNetworkError ? flowT('network_error_title') : flowT('error_title'), description: message, variant: 'destructive' })
+      showReadFailure(err)
     } finally {
       setIsLoading(false)
     }
-  }, [toast, flowT, locale])
+  }, [toast, flowT, readSIEUpload, resetExistingYear, showParseRefusal, showReadFailure])
+
+  // Several files at once: a company's fiscal years, read one after another,
+  // then reviewed once and imported oldest first (sie-batch.ts).
+  const handleFilesSelect = useCallback(async (selected: File[]) => {
+    if (selected.length === 1) {
+      await handleFileSelect(selected[0])
+      return
+    }
+    setFile(null)
+    resetExistingYear()
+    setBatch(null)
+    setError(null)
+    setErrorType(undefined)
+    setValidationErrors([])
+    setValidationWarnings([])
+    setIsLoading(true)
+
+    try {
+      const read: { file: File; batchFile: SIEBatchFile }[] = []
+      for (const selectedFile of selected) {
+        const { ok, data, storagePath: uploadedPath } = await readSIEUpload(selectedFile)
+        if (!ok) {
+          showParseRefusal(data, selectedFile.name)
+          return
+        }
+        read.push({ file: selectedFile, batchFile: {
+          filename: selectedFile.name,
+          storagePath: uploadedPath,
+          preview: data.preview,
+          mappings: data.mappings,
+          issues: data.parsed.issues,
+          existingImportId: data.existingImport?.id ?? null,
+        } })
+      }
+      const plan = planSIEBatch(read.map((r) => r.batchFile))
+      if (plan.refusal) {
+        const message = batchRefusalText(batchT, plan.refusal)
+        setErrorType('batch')
+        setError(message)
+        toast({ title: batchT('refused_title'), description: message, variant: 'destructive' })
+        return
+      }
+
+      const accounts = await fetchAccounts(false).catch(() => null) // null is answered below: chart_load_failed
+      if (!accounts) {
+        const message = flowT('chart_load_failed')
+        setErrorType('parse')
+        setError(message)
+        toast({ title: flowT('error_title'), description: message, variant: 'destructive' })
+        return
+      }
+      const lead = plan.ordered[0]
+      const merged = enrichAccountMappingsWithVat(mergeSIEBatchMappings(plan.ordered), accounts)
+      setBatch(plan.ordered)
+      setFile(read.find((r) => r.batchFile === lead)!.file)
+      setStoragePath(lead.storagePath)
+      setPreview(sieBatchPreview(plan.ordered, merged, new Set(accounts.map((a) => a.account_number))))
+      setIssues(sieBatchIssues(plan.ordered))
+      setBasAccounts(accounts)
+      setMappings(merged)
+      sourceChartPick.current++
+      setSourceChart(null)
+
+      setStep('preview')
+
+      toast({
+        title: batchT('parsed_title', { count: plan.ordered.length }),
+        description: batchT('parsed_description'),
+      })
+    } catch (err) {
+      showReadFailure(err)
+    } finally {
+      setIsLoading(false)
+    }
+  }, [toast, flowT, batchT, handleFileSelect, readSIEUpload, resetExistingYear, showParseRefusal, showReadFailure])
 
   // Back from the manual opening balances (crm#1374): without this the file
   // was dropped and the year kept only its IB. Read again, the vouchers now
@@ -1051,10 +1219,7 @@ function SIEImportWizard({
   },[showJob, locale])
 
   const handleReplace = useCallback(async (_importId:string) => {
-    setExistingYearMode('replace')
-    setDuplicateImportId(null)
-    setError(null)
-    if (file) await handleFileSelect(file)
+    if (file) await handleFileSelect(file, 'replace')
   },[file,handleFileSelect])
 
   const handleMappingChange = useCallback((sourceAccount: string, targetAccount: string, targetName: string) => {
@@ -1096,8 +1261,8 @@ function SIEImportWizard({
   }, [])
 
   const handleConfirmAllVatTreatments = useCallback(() => {
-    setMappings((prev) => applyVatTreatmentReviewAll(prev))
-  }, [])
+    setMappings((prev) => applyVatTreatmentReviewAll(prev, vatRegistered))
+  }, [vatRegistered])
 
   // The source system's chart export, when the user has one. SIE4 carries no
   // momskoder, so without it the mapping step can only guess from the account
@@ -1220,7 +1385,7 @@ function SIEImportWizard({
       // New accounts exist now: refresh every cached chart (pickers app-wide)
       // and re-read the full chart for the VAT review below.
       await invalidateReferenceData('ref:accounts')
-      const accounts = await fetchAccounts(false).catch(() => null)
+      const accounts = await fetchAccounts(false).catch(() => null) // null: the chart could not be read; the toast below says so
       if (!accounts) {
         toast({ title: flowT('create_accounts_failed'), description: flowT('chart_load_failed'), variant: 'destructive' })
         return
@@ -1270,6 +1435,10 @@ function SIEImportWizard({
 
   const handleExecuteImport = useCallback(async (options: ImportExecuteOptions) => {
     if (!file) { setError(flowT('no_file')); return }
+    // A later year of a batch with no fiscal year in Accounted would be
+    // refused only after the years before it are booked.
+    const yearToCreate = !options.createFiscalPeriod ? batch?.slice(1).find((f) => f.preview.fiscalYear?.verdict === 'create') : undefined
+    if (yearToCreate) { setError(batchT('needs_fiscal_year', { filename: yearToCreate.filename })); return }
     if (!storagePath) {
       const message = flowT('reupload_required')
       setError(message)
@@ -1284,15 +1453,18 @@ function SIEImportWizard({
       const formData = new FormData()
       formData.append('storagePath',storagePath)
       formData.append('filename',file.name)
-      formData.append('mappings', JSON.stringify(effectiveMappings))
+      const submittedMappings = JSON.stringify(effectiveMappings)
+      formData.append('mappings', submittedMappings)
       const mode: ExistingYearMode = duplicateImportId ? existingYearMode : 'block'
-      formData.append('options', JSON.stringify({...options,onExistingPeriod:mode,
+      if (batch) setBatchSending(true)
+      const submittedOptions = JSON.stringify({...options,onExistingPeriod:mode,
         supersedesImportId:mode === 'replace' ? duplicateImportId : undefined,
         // An append books what its plan showed: series-less vouchers under B,
         // moved by the plan's series map, so the review step's series stays out (crm#1751).
         ...(mode === 'append' ? { voucherSeries: undefined, includePossibleDuplicates,
           ...(Object.keys(seriesMap).length ? { seriesMap } : {}) } : {}),
-        ...(leavesOutUnused ? { onlyUsedAccounts: true } : {})}))
+        ...(leavesOutUnused ? { onlyUsedAccounts: true } : {})})
+      formData.append('options', submittedOptions)
 
       const res = await fetch('/api/import/sie/execute', { method: 'POST', body: formData })
       const data = await res.json()
@@ -1308,6 +1480,17 @@ function SIEImportWizard({
         toast({ title: flowT('import_aborted'), description: failure.message, variant: 'destructive' })
         return
       }
+      // A batch's later files go with the same answers (sie-batch.ts): a
+      // batch never holds a year with an import, so every one is a 'block'.
+      // Its jobs stay out of the URL: the page remounts this wizard on a new
+      // ?job=, which would drop the files still to come.
+      if (batch) {
+        batchSubmission.current = { mappings: submittedMappings, options: submittedOptions }
+        setBatchProgress({ imported: [], stopped: false, reason: null })
+        setBatchResults([])
+        setJobId(data.data.importId)
+        return
+      }
       showJob(data.data.importId)
     } catch (err) {
       const isNetworkError = err instanceof TypeError && (err.message === 'Failed to fetch' || err.message.includes('NetworkError'))
@@ -1318,31 +1501,118 @@ function SIEImportWizard({
       toast({ title: flowT('import_aborted'), description: msg, variant: 'destructive' })
     } finally {
       setIsLoading(false)
+      setBatchSending(false)
     }
-  }, [file, effectiveMappings, leavesOutUnused, storagePath, existingYearMode, includePossibleDuplicates, seriesMap, duplicateImportId, showJob, toast, flowT, locale])
+  }, [file, batch, batchT, effectiveMappings, leavesOutUnused, storagePath, existingYearMode, includePossibleDuplicates, seriesMap, duplicateImportId, showJob, toast, flowT, locale])
+
+  // The next file of a batch, with the answers the review gave the first.
+  // Read again first, now that the year before it is in the books, its
+  // opening balance measured through the review's mappings: what a one-file
+  // import would show and ask about before booking stops the run
+  // (sieBatchNextFileRefusal). Answers the job's id, why it did not start
+  // (`unsure` when the request may have reached the server), or that the run
+  // ended meanwhile (`run` is no longer the wizard's): then nothing is sent.
+  const submitBatchFile = useCallback(async (next: SIEBatchFile, run: number):
+    Promise<{ importId: string } | { reason: string; unsure?: boolean } | { cancelled: true }> => {
+    const submission = batchSubmission.current
+    if (!submission) return { reason: flowT('reupload_required') }
+    let sent = false
+    try {
+      const parseForm = new FormData()
+      parseForm.append('storagePath', next.storagePath)
+      parseForm.append('filename', next.filename)
+      parseForm.append('mappings', submission.mappings)
+      const parsedRes = await fetch('/api/import/sie/parse', { method: 'POST', body: parseForm })
+      const parsedBody = await parsedRes.json()
+      if (run !== batchRun.current) return { cancelled: true }
+      if (!parsedRes.ok) return { reason: `${next.filename}: ${getErrorMessage(parsedBody, { locale })}` }
+      const refusal = sieBatchNextFileRefusal({ filename: next.filename, preview: parsedBody.preview,
+        existingImportId: parsedBody.existingImport?.id ?? null }, resultAccounts)
+      if (refusal) return { reason: batchRefusalText(batchT, refusal) }
+
+      const formData = new FormData()
+      formData.append('storagePath', next.storagePath)
+      formData.append('filename', next.filename)
+      formData.append('mappings', submission.mappings)
+      formData.append('options', submission.options)
+      sent = true
+      const res = await fetch('/api/import/sie/execute', { method: 'POST', body: formData })
+      const data = await res.json()
+      if (!res.ok) {
+        noteActiveCompanyChanged(data?.error?.code)
+        return { reason: formatImportFailure(describeImportResponseFailure({ status: res.status, body: data })) }
+      }
+      return { importId: data.data.importId }
+    } catch (err) {
+      const isNetworkError = err instanceof TypeError && (err.message === 'Failed to fetch' || err.message.includes('NetworkError'))
+      return { reason: isNetworkError ? flowT('connection_lost') : getErrorMessage(err, { locale }), unsure: sent }
+    }
+  }, [flowT, batchT, locale, resultAccounts])
 
   const goToStep = (targetStep: ImportWizardStep) => { setStep(targetStep); setError(null); setValidationErrors([]); setValidationWarnings([]) }
   const goBack = () => { const i = sieSteps.indexOf(step); if (i > 0) setStep(sieSteps[i - 1]) }
 
   const handleNewImport = () => {
-    showJob(null); setExistingYearMode('append'); setAppendOnly(false); setIncludePossibleDuplicates(false)
-    setSeriesMap({}); setAppendPlan(null); setStoragePath(null)
+    setBatch(null); setBatchProgress(null); setBatchResults([]); batchSubmission.current = null
+    batchRun.current++; batchHandledJobs.current = new Set(); setBatchSending(false)
+    showJob(null); resetExistingYear(); setStoragePath(null)
     setStep('upload'); setFile(null); setParsed(null); setMappings([])
     setPreview(null); setIssues([]); setImportResult(null); setError(null); setErrorType(undefined)
-    setValidationErrors([]); setValidationWarnings([]); setDuplicateImportId(null)
+    setValidationErrors([]); setValidationWarnings([])
     setSieAccounts([]); setIsCreatingAccounts(false); setTheaterModel(null); setOnlyUsedAccounts(false)
     sourceChartPick.current++; setSourceChart(null)
   }
 
-  const handleJobCompleted = useCallback((result:ImportResult) => {
-    setImportResult(result);setStep('result');setJobId(null)
+  const handleJobCompleted = useCallback(async (result:ImportResult) => {
     void invalidateReferenceData(['ref:accounts','ref:fiscal-periods'])
+    if (batch && batchProgress && !batchProgress.stopped) {
+      if (jobId && batchHandledJobs.current.has(jobId)) return
+      if (jobId) batchHandledJobs.current.add(jobId)
+      const run = batchRun.current
+      // The year is in the books, so the next one is admitted on top of it
+      // and carries it forward (the job's prior_activity).
+      const imported = [...batchProgress.imported, result.journalEntriesCreated ?? 0]
+      setBatchResults((prev) => [...prev, result])
+      const next = batch[imported.length]
+      if (next && sieBatchYearOpenedOff(result)) {
+        setBatchProgress({ imported, stopped: true,
+          reason: batchT('stopped_opening_balance', { filename: batch[imported.length - 1].filename }) })
+      } else if (next) {
+        setBatchProgress({ imported, stopped: false, reason: null })
+        setBatchSending(true)
+        const started = await submitBatchFile(next, run)
+        setBatchSending(false)
+        if ('cancelled' in started) return
+        if ('importId' in started) { setJobId(started.importId); return }
+        setBatchProgress({ imported, stopped: true, reason: started.reason, unsure: started.unsure })
+      } else {
+        setBatchProgress({ imported, stopped: false, reason: null })
+      }
+    }
+    setImportResult(result);setStep('result');setJobId(null)
+  },[batch, batchProgress, batchT, jobId, submitBatchFile])
+  // A failed job of a batch: the files after it are not started.
+  const handleJobFailed = useCallback(() => {
+    setBatchProgress((prev) => prev && !prev.stopped ? { ...prev, stopped: true } : prev)
   },[])
+  // A job whose state can no longer be read: the run stops, and that year's
+  // own outcome is unknown here (the job's screen says to reload).
+  const handleJobLost = useCallback(() => {
+    setBatchProgress((prev) => prev && !prev.stopped ? { ...prev, stopped: true, unsure: true } : prev)
+  },[])
+  // Closing the tab ends the run: the job running finishes on the server,
+  // the files after it are never sent. So it warns while a file is on its
+  // way or files wait behind the one running.
+  useUnsavedChanges(Boolean(batch && batchProgress?.stopped !== true && (batchSending
+    || (jobId && batchProgress && batchProgress.imported.length < batch.length - 1))))
   // A running job has no steps to show; the back crumb stays.
   if (jobId) return (
     <div className="space-y-6">
       <ImportWizardRail steps={[]} current={null} label={stepLabel} onBack={onBack} />
-      <SIEJobProgress key={jobId} importId={jobId} onCompleted={handleJobCompleted} onUndone={handleNewImport}/>
+      {batch && batchProgress && <SIEBatchFiles files={batch} progress={batchProgress} />}
+      <SIEJobProgress key={jobId} importId={jobId} onCompleted={handleJobCompleted} onUndone={handleNewImport}
+        onFailed={batch ? handleJobFailed : undefined} onLost={batch ? handleJobLost : undefined}
+        onNewImport={batch ? handleNewImport : undefined}/>
     </div>
   )
 
@@ -1350,21 +1620,23 @@ function SIEImportWizard({
     <div className="space-y-6">
       <ImportWizardRail steps={sieSteps} current={step} label={stepLabel} onBack={onBack} />
 
-      {step === 'upload' && <SIEUploadStep onFileSelect={handleFileSelect} isLoading={isLoading} error={error} errorType={errorType} validationErrors={validationErrors} validationWarnings={validationWarnings} duplicateImportId={duplicateImportId} onReplace={handleReplace} isReplacing={isReplacing} />}
+      {/* A batch's files over its one review; the manual IB detour below hands back one file, so a batch does not offer it. */}
+      {batch && step !== 'upload' && <SIEBatchFiles files={batch} progress={step === 'result' ? batchProgress : null} />}
+      {step === 'upload' && <SIEUploadStep onFileSelect={handleFileSelect} onFilesSelect={handleFilesSelect} isLoading={isLoading} error={error} errorType={errorType} validationErrors={validationErrors} validationWarnings={validationWarnings} duplicateImportId={duplicateImportId} onReplace={handleReplace} isReplacing={isReplacing} />}
       {step === 'preview' && effectivePreview && (
         <SIEPreviewStep preview={effectivePreview} issues={issues} missingAccounts={missingAccounts}
           onlyUsedAccounts={unusedSourceAccounts.size > 0 ? { on: onlyUsedAccounts, onChange: setOnlyUsedAccounts,
             unused: unusedSourceAccounts.size, own: preview?.unusedOwnAccounts?.length ?? 0, total: mappings.length } : undefined}
           onCreateAccounts={handleCreateAccounts} isCreatingAccounts={isCreatingAccounts}
           onContinue={() => goToStep(showMappingStep ? 'mapping' : 'review')} onBack={goBack}
-          onOpenManualOpeningBalances={onOpenManualOpeningBalances ? () => onOpenManualOpeningBalances(file) : undefined} />
+          onOpenManualOpeningBalances={onOpenManualOpeningBalances && !batch ? () => onOpenManualOpeningBalances(file) : undefined} />
       )}
       {step === 'mapping' && (
         <AccountMappingStep mappings={effectiveMappings} basAccounts={basAccounts}
           onMappingChange={handleMappingChange} onVatTreatmentChange={handleVatTreatmentChange}
           onConfirmAllVatTreatments={handleConfirmAllVatTreatments}
           onSourceChartSelected={handleSourceChartSelected} sourceChart={sourceChart}
-          onContinue={confirmVatReview} onBack={goBack} />
+          vatRegistered={vatRegistered} onContinue={confirmVatReview} onBack={goBack} />
       )}
       {duplicateImportId && (step === 'mapping' || step === 'review') && (
         <SIEExistingYearChoice mode={existingYearMode} onModeChange={setExistingYearMode} appendOnly={appendOnly}
@@ -1379,9 +1651,26 @@ function SIEImportWizard({
           blocked={Boolean(duplicateImportId) && existingYearMode === 'append' && (!appendPlan || appendPlan.refusal !== null)}
           replacingImportId={duplicateImportId && existingYearMode === 'replace' ? duplicateImportId : null} />
       )}
+      {step === 'result' && importResult && batch && batchResults.length > 1 && (
+        // Each year's outcome, oldest first: what one import noticed is not
+        // lost behind the last one's. The actions stand once, under the last.
+        batchResults.slice(0, -1).map((result, index) => (
+          <section key={result.importId ?? index} className="space-y-3" aria-label={batch[index].filename}>
+            <h2 className="text-base font-medium">
+              {batchT('result_heading', { filename: batch[index].filename, start: formatDate(batch[index].preview.fiscalYearStart!), end: formatDate(batch[index].preview.fiscalYearEnd!) })}
+            </h2>
+            <ImportResultStep result={result} onNewImport={handleNewImport} actions={false} />
+          </section>
+        ))
+      )}
+      {step === 'result' && importResult && batch && batchResults.length > 1 && (
+        <h2 className="text-base font-medium">
+          {batchT('result_heading', { filename: batch[batchResults.length - 1].filename, start: formatDate(batch[batchResults.length - 1].preview.fiscalYearStart!), end: formatDate(batch[batchResults.length - 1].preview.fiscalYearEnd!) })}
+        </h2>
+      )}
       {step === 'result' && importResult && (
         <ImportResultStep result={importResult} onNewImport={handleNewImport} onUndo={handleUndo}
-          preview={preview} theaterModel={theaterModel} />
+          preview={batch ? null : preview} theaterModel={theaterModel} />
       )}
     </div>
   )
@@ -1766,6 +2055,9 @@ const WooCommercePanel = getSettingsPanel('woocommerce')
 // And for the Shopify order feed: same category as the WooCommerce feed above.
 const ShopifyPanel = getSettingsPanel('shopify')
 
+// And for the Nyehandel order feed: same category as the Shopify feed above.
+const NyehandelPanel = getSettingsPanel('nyehandel')
+
 // And for the Zettle purchase feed: same category as the Shopify feed above.
 const ZettlePanel = getSettingsPanel('zettle')
 
@@ -1773,7 +2065,7 @@ const ZettlePanel = getSettingsPanel('zettle')
 // Import Page: one drop zone, the move, the history
 // ============================================================
 
-type ImportMode = null | 'psd2' | 'stripe' | 'woocommerce' | 'shopify' | 'zettle' | 'kustom' | 'api' | 'bank' | 'skattekonto' | 'sie' | 'underlag' | 'csv_data' | 'migration'
+type ImportMode = null | 'psd2' | 'stripe' | 'woocommerce' | 'shopify' | 'nyehandel' | 'zettle' | 'kustom' | 'api' | 'bank' | 'skattekonto' | 'sie' | 'underlag' | 'csv_data' | 'migration'
 
 // Query params the URL sync effect turns into an open mode (and its
 // preselects). "Tillbaka till val" removes them.
@@ -1811,6 +2103,8 @@ const MOVE_SHORTCUTS = MIGRATION_PROVIDERS.filter((provider) => provider.id in M
 
 // The export rows had these fragments while they lived on this page.
 const EXPORT_FRAGMENTS = ['#sie-export', '#full-archive', '#cloud-backup']
+
+const NO_NEW_FETCHED_ROWS = 'Inga nya transaktioner sedan förra hämtningen. Allt som hämtades finns redan under Transaktioner.'
 
 export default function ImportPage() {
   const { isSandbox, company } = useCompany()
@@ -1866,7 +2160,7 @@ export default function ImportPage() {
     // Manual file-import modes (bank file, CSV/Excel, SIE) stay reachable.
     const allowedModes = isSandbox
       ? ['kustom', 'api', 'bank', 'skattekonto', 'sie', 'underlag', 'csv_data']
-      : ['psd2', 'stripe', 'woocommerce', 'shopify', 'zettle', 'kustom', 'api', 'bank', 'skattekonto', 'sie', 'underlag', 'csv_data', 'migration']
+      : ['psd2', 'stripe', 'woocommerce', 'shopify', 'nyehandel', 'zettle', 'kustom', 'api', 'bank', 'skattekonto', 'sie', 'underlag', 'csv_data', 'migration']
     // A read-only member gets no import wizard from a deep link.
     if (!canWrite) {
       // stays on the choices
@@ -1970,6 +2264,7 @@ export default function ImportPage() {
   const hasStripeExtension = ENABLED_EXTENSION_IDS.has('stripe')
   const hasWooCommerceExtension = ENABLED_EXTENSION_IDS.has('woocommerce')
   const hasShopifyExtension = ENABLED_EXTENSION_IDS.has('shopify')
+  const hasNyehandelExtension = ENABLED_EXTENSION_IDS.has('nyehandel')
   const hasZettleExtension = ENABLED_EXTENSION_IDS.has('zettle')
   // The move needs the old system's live credentials, which never enter the sandbox.
   const moveDisabled = !canWrite || isSandbox
@@ -2162,6 +2457,17 @@ export default function ImportPage() {
             icon={ShoppingBagIcon}
             title={t('shopify_not_enabled_title')}
             description={t('shopify_not_enabled_description')}
+          />
+        )
+      )}
+      {mode === 'nyehandel' && (
+        hasNyehandelExtension && NyehandelPanel ? (
+          <NyehandelPanel />
+        ) : (
+          <EmptyState
+            icon={ShoppingCartIcon}
+            title={t('nyehandel_not_enabled_title')}
+            description={t('nyehandel_not_enabled_description')}
           />
         )
       )}

@@ -8,7 +8,8 @@ import { UnreadableWorkbookError } from '@/lib/import/shared/workbook-reader'
 import { unrecognizedColumnsMessages } from '@/lib/import/bank-file/columns'
 import { withRouteContext } from '@/lib/api/with-route-context'
 import { readFormOr400 } from '@/lib/api/read-form'
-import { errorResponseFromCode } from '@/lib/errors/get-structured-error'
+import { errorResponse, errorResponseFromCode } from '@/lib/errors/get-structured-error'
+import { dbError } from '@/lib/errors/db-error'
 import type { BankFileFormatId } from '@/lib/import/bank-file/types'
 import { getErrorMessage as getUserErrorMessage } from '@/lib/errors/get-error-message'
 import { loadFileAccountMatch, type FileAccountMatch } from '@/lib/cash-accounts/file-account'
@@ -61,7 +62,10 @@ export const POST = withRouteContext(
     let stage: ParseStage = 'decode'
     try {
       const arrayBuffer = await file.arrayBuffer()
-      const { content, workbook } = await decodeBankFile(arrayBuffer, file.name)
+      const { content, converted, unsupportedPdf } = await decodeBankFile(arrayBuffer, file.name)
+      if (unsupportedPdf) {
+        return errorResponseFromCode('BANK_FILE_PDF_UNSUPPORTED', opLog, { requestId })
+      }
       stage = 'detect'
 
       // A deposit specification (Bankgirot's BG Max, or the bank's camt.054
@@ -77,12 +81,14 @@ export const POST = withRouteContext(
 
       const fileHash = generateFileHash(content)
 
-      const { data: existingImport } = await supabase
+      const { data: existingImport, error: existingError } = await supabase
         .from('bank_file_imports')
         .select('id, status, imported_count, created_at')
         .eq('company_id', companyId)
         .eq('file_hash', fileHash)
-        .single()
+        .maybeSingle()
+      // An unread earlier import is not "never imported": the duplicate refusal would not be given.
+      if (existingError) return errorResponse(dbError(existingError, 'bank_file_imports read failed'), opLog, { requestId })
 
       if (existingImport && existingImport.status === 'completed') {
         return errorResponseFromCode('BANK_FILE_DUPLICATE', opLog, {
@@ -165,9 +171,10 @@ export const POST = withRouteContext(
           detected_format_name: detectedFormat?.name || parseResult.format_name,
           file_hash: fileHash,
           filename: file.name,
-          // The text a workbook was read as, for the client-side column
-          // mapping; null for a text file, which the client decodes itself.
-          file_content: workbook ? content : null,
+          // The text a workbook or a PDF statement was read as, for the
+          // client-side column mapping; null for a text file, which the
+          // client decodes itself.
+          file_content: converted ? content : null,
           account_match: accountMatch,
           headers: parseResult.format === 'generic_csv'
             ? content.split('\n')[0]?.split(',').map((h) => h.trim()) || []

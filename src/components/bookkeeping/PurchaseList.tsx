@@ -6,12 +6,16 @@ import { PageHeader } from '@/components/ui/page-header'
 import { HelpPopover } from '@/components/ui/help-popover'
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { ToolbarSearch, TOOLBAR_SEARCH_END_CLASS } from '@/components/ui/toolbar-search'
+import { pressRowLink } from '@/components/ui/row-press'
 import { Button } from '@/components/ui/button'
 import { AccountChip } from '@/components/ui/account-chip'
 import { EmptyState, LoadError } from '@/components/ui/empty-state'
 import { TableSkeleton } from '@/components/ui/table-skeleton'
 import { LIST_BLEED_CLASS, TD_CLASS, TH_CLASS } from '@/components/ui/dry-table-classes'
 import { useFiscalScope } from '@/components/providers/FiscalScopeProvider'
+import { PaymentStateChips } from '@/components/supplier-invoices/PaymentStateLabel'
+import { useSupplierInvoicePaymentFacts } from '@/components/supplier-invoices/use-payment-facts'
+import { supplierInvoicePaymentState } from '@/lib/supplier-invoices/payment-state'
 import { VoucherPeekLink } from '@/components/bookkeeping/VoucherPeekLink'
 import { formatVoucher } from '@/lib/bookkeeping/voucher-series-resolver'
 import type { PurchaseKind, PurchasePage, PurchaseRow } from '@/lib/bookkeeping/purchase-list'
@@ -60,6 +64,13 @@ export function PurchaseList() {
   const [moreFailed, setMoreFailed] = useState(false)
   // The answer that belongs to what is on screen now: an older one is dropped.
   const generation = useRef(0)
+
+  // Whether each leverantörsfaktura on screen is paid, asked once the rows are
+  // there: the list itself reads the ledger and waits for nothing more.
+  const paymentFacts = useSupplierInvoicePaymentFacts(
+    rows.filter((row) => row.kind === 'supplier_invoice').map((row) => ({ id: row.id })),
+    { by: 'verifikat' },
+  )
 
   useEffect(() => {
     const timer = setTimeout(() => setNeedle(query.trim()), SEARCH_PAUSE_MS)
@@ -200,14 +211,14 @@ export function PurchaseList() {
                 </tr>
               ) : (
                 rows.map((row) => (
-                  <tr key={row.id} className="group relative hover:bg-secondary/35">
+                  <tr key={row.id} className="group cursor-pointer hover:bg-secondary/35" onClick={pressRowLink}>
                     <td className={cn(TD_CLASS, 'date-figures whitespace-nowrap text-muted-foreground')}>{formatDate(row.date)}</td>
                     <td className={cn(TD_CLASS, 'hidden whitespace-nowrap font-mono text-sm tabular-nums text-muted-foreground sm:table-cell')}>
                       {formatVoucher({ voucher_series: row.voucherSeries, voucher_number: row.voucherNumber })}
                     </td>
                     <td className={cn(TD_CLASS, 'max-w-0')}>
-                      {/* The whole row opens the verifikat: the description carries the link, stretched over the row. */}
-                      <VoucherPeekLink entryId={row.id} className="block min-w-0 truncate text-strong after:absolute after:inset-0" data-ph-mask="">
+                      {/* The whole row opens the verifikat: a press anywhere on it presses the description's link (pressRowLink). */}
+                      <VoucherPeekLink entryId={row.id} className="block min-w-0 truncate text-strong" data-row-link="" data-ph-mask="">
                         {row.description || t('unnamed')}
                       </VoucherPeekLink>
                     </td>
@@ -219,7 +230,17 @@ export function PurchaseList() {
                         )}
                       </span>
                     </td>
-                    <td className={cn(TD_CLASS, 'hidden whitespace-nowrap text-foreground/80 sm:table-cell')}>{kindLabel[row.kind]}</td>
+                    {/* A leverantörsfaktura says whether it is paid, beside its kind. */}
+                    <td className={cn(TD_CLASS, 'hidden whitespace-nowrap text-foreground/80 sm:table-cell')}>
+                      {kindLabel[row.kind]}
+                      {paymentFacts[row.id] && (
+                        <PaymentStateChips
+                          invoice={paymentFacts[row.id]}
+                          state={supplierInvoicePaymentState(paymentFacts[row.id], { proof: paymentFacts[row.id].proof })}
+                          className="ml-2"
+                        />
+                      )}
+                    </td>
                     <td className={cn(TD_CLASS, 'hidden whitespace-nowrap sm:table-cell')}>
                       {/* Most rows have their underlag, so only the exception is said, as muted text. */}
                       {row.missingUnderlag ? <span className="text-muted-foreground">{t('underlag_missing')}</span> : null}

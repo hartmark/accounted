@@ -133,6 +133,22 @@ describe('findLinkableOrderForDebit', () => {
     expect(findLinkableOrderForDebit(named, twins)).toMatchObject({ order: { id: 's2' }, basis: 'payee' })
   })
 
+  it('links a Northmill payment the bank reported executed when it is the only order the debit fits, whatever its text', () => {
+    const bare = debitOfTransaction(salaryDebit('tx-1', { description: 'kvartal', original_description: 'kvartal' }))
+    const executed = salaryOrder('s1', { provider: 'northmill', status: 'executed', provider_payment_id: 'nm-1' })
+    expect(findLinkableOrderForDebit(bare, [executed])).toMatchObject({ order: { id: 's1' }, basis: 'bank_status' })
+
+    // Not without the bank's word, from another bank, or as a guess between two.
+    expect(findLinkableOrderForDebit(bare, [salaryOrder('s1', { provider: 'northmill', provider_payment_id: 'nm-1' })])).toBeNull()
+    expect(findLinkableOrderForDebit(bare, [salaryOrder('s1', { status: 'executed' })])).toBeNull()
+    expect(findLinkableOrderForDebit(bare, [{ ...executed, provider_payment_id: null }])).toBeNull()
+    expect(findLinkableOrderForDebit(bare, [executed, salaryOrder('s2', { provider: 'northmill', status: 'executed', provider_payment_id: 'nm-2' })])).toBeNull()
+    // Nor a debit of another amount, account or day.
+    expect(findLinkableOrderForDebit({ ...bare, amount: -1 }, [executed])).toBeNull()
+    expect(findLinkableOrderForDebit({ ...bare, cash_account_id: null }, [executed])).toBeNull()
+    expect(findLinkableOrderForDebit({ ...bare, date: '2026-12-31', value_date: '2026-12-31' }, [executed])).toBeNull()
+  })
+
   it('leaves supplier invoice orders to findOrderForDebit, which still never takes an order without an invoice', () => {
     const supplierDebit = debitOfTransaction(arcimDebit())
     expect(findLinkableOrderForDebit(supplierDebit, [arcimOrder()])).toBeNull()
@@ -151,6 +167,20 @@ describe('linkOrderToDebit', () => {
       log,
       writer: db.supabase as unknown as SupabaseClient,
     })
+
+  it('links nothing when the order cannot be read again: link_failed, never "not linkable"', async () => {
+    db.setTable('payment_orders', { data: null, error: { message: 'canceling statement due to statement timeout', code: '57014' } })
+
+    expect(await link()).toEqual({ ok: false, reason: 'link_failed' })
+    expect(writes()).toEqual([])
+  })
+
+  it('links nothing when the debit cannot be read again: link_failed, never "not open"', async () => {
+    db.setTable('transactions', { data: null, error: { message: 'canceling statement due to statement timeout', code: '57014' } })
+
+    expect(await link()).toEqual({ ok: false, reason: 'link_failed' })
+    expect(writes()).toEqual([])
+  })
 
   it('moves the RCVD order of a finished signing to executed on its debit, linked, with a matched event, and books nothing', async () => {
     expect(await link()).toEqual({ ok: true, fromStatus: 'awaiting_signature' })

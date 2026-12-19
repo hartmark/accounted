@@ -55,6 +55,9 @@ export const SE_PACK_TERRITORY = [
   // The resultaträkning's BAS ranges, split out of bas-data/ so client code
   // (the report pickers) can import them (client-server-only).
   'lib/bookkeeping/result-account-ranges.ts',
+  // The BAS accounts of accumulated av- och nedskrivningar, split out of
+  // bas-data/ so the client account classifier can import them.
+  'lib/bookkeeping/accumulated-contra-accounts.ts',
   // The SE pack's BAS account per account role. Only se-bas.ts: the registry
   // and resolver beside it (account-roles/index.ts, roles.ts) are the
   // jurisdiction-agnostic seam and stay BAS-free.
@@ -85,6 +88,9 @@ export const SE_PACK_TERRITORY = [
   'lib/reports/ne-bilaga/',
   'lib/reports/sru/',
   'lib/reports/sru-encoding.ts',
+  // What a bokslut moved into eget kapital, for INK2R and INK3R: BAS 2000-2099,
+  // 8990-8999 and 2898, with every line of the verifikat on them.
+  'lib/reports/result-in-equity.ts',
   // The tax adjustments INK2S and the NE-bilaga both read: which BAS accounts
   // the chart names as not deductible or not taxable (IL), moved out of
   // lib/bokslut into the kernel so the NE engine can read them.

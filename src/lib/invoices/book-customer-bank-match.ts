@@ -41,6 +41,7 @@
  * momsdeklaration already filed, the sale's or the payment's, is left for a
  * person (MATCH_INVOICE_UNATTENDED_FILED_VAT_PERIOD).
  */
+import { dbError } from '@/lib/errors/db-error'
 import { bankBookingContext } from '@/lib/bookkeeping/bank-booking-context'
 import { findUnresolvableAccounts } from '@/lib/bookkeeping/account-validation'
 import { cashPartialBlockReason } from '@/lib/bookkeeping/booking-mode'
@@ -204,13 +205,15 @@ export async function refuseCustomerBankMatch(
   // double-credit 1510 and double-debit 1930. Partially paid invoices pass:
   // further payments are legitimate.
   if (invoice.status === 'sent' || invoice.status === 'overdue') {
-    const { data: existingPayments } = await supabase
+    const { data: existingPayments, error: existingPaymentsError } = await supabase
       .from('invoice_payments')
       .select('journal_entry_id')
       .eq('company_id', companyId)
       .eq('invoice_id', invoice.id)
       .not('journal_entry_id', 'is', null)
       .limit(1)
+    // Unread is not "no payment voucher": the same payment would be booked twice.
+    if (existingPaymentsError) return { ok: false, code: 'BANK_ROW_READ_FAILED', details: { read: 'invoice_payments' } }
     if (existingPayments && existingPayments.length > 0) {
       return {
         ok: false,
@@ -236,8 +239,10 @@ export async function bookCustomerBankMatch(
     .select('*')
     .eq('id', transactionId)
     .eq('company_id', companyId)
-    .single()
-  if (fetchTxError || !transactionRow) return { ok: false, code: 'TX_CATEGORIZE_TX_NOT_FOUND' }
+    .maybeSingle()
+  // Unread is not "no such transaction": nothing is known about the row.
+  if (fetchTxError && fetchTxError.code !== '22P02') return { ok: false, code: 'BANK_ROW_READ_FAILED', details: { read: 'transactions' } }
+  if (!transactionRow) return { ok: false, code: 'TX_CATEGORIZE_TX_NOT_FOUND' }
   const transaction = transactionRow as Transaction
   const row = rowRefusal(transaction)
   if (row) return row
@@ -247,8 +252,9 @@ export async function bookCustomerBankMatch(
     .select('*, customer:customers(*), items:invoice_items(*), credit_notes:invoices!credited_invoice_id(id, status, creation_complete, total)')
     .eq('id', invoiceId)
     .eq('company_id', companyId)
-    .single()
-  if (fetchInvError || !invoiceRow) return { ok: false, code: 'MATCH_INVOICE_NOT_FOUND' }
+    .maybeSingle()
+  if (fetchInvError && fetchInvError.code !== '22P02') return { ok: false, code: 'BANK_ROW_READ_FAILED', details: { read: 'invoices' } }
+  if (!invoiceRow) return { ok: false, code: 'MATCH_INVOICE_NOT_FOUND' }
   const invoice = invoiceRow as Invoice & CustomerMatchInvoice & { customer?: { name?: string | null } | null }
 
   const refused = await refuseCustomerBankMatch(ctx, transaction, invoice)
@@ -352,7 +358,19 @@ export async function bookCustomerBankMatch(
   // 1930: a receipt into a secondary SEK account or a foreign-currency
   // account must book there, or the ledger silently diverges from the bank
   // statement it represents (BFL 5 kap 1-2 §).
-  const paymentAccount = await resolveSettlementAccount(supabase, companyId, transaction.cash_account_id, log)
+  // Looked up in the row's own currency, as the commit looks it up: a foreign
+  // row with no linked account would otherwise resolve to the SEK account.
+  let paymentAccount: string
+  try {
+    paymentAccount = await resolveSettlementAccount(supabase, companyId, transaction.cash_account_id, log, transaction.currency)
+  } catch (err) {
+    log.warn('customer bank match: settlement account not resolved', err as Error)
+    const code = (err as { code?: unknown } | null)?.code
+    // Without the error: the approval of a staged match rethrows one, and
+    // would answer a server error for a refusal that has its own message.
+    if (code === 'BANK_BOOKING_CURRENCY_MISMATCH') return { ok: false, code, details: { currency: transaction.currency } }
+    return { ok: false, code: typeof code === 'string' ? code : 'INVOICE_PAID_BOOK_FAILED', error: err }
+  }
 
   // The verifikat's shape follows the INVOICE'S booking state, not the
   // company's current setting: an invoice booked at send (Dr 1510 / Cr 30xx +
@@ -760,7 +778,7 @@ export async function bookCustomerBankMatch(
   const invoiceJournalEntryId = invoice.journal_entry_id ?? sale.journalEntryId
   if (invoiceJournalEntryId) {
     try {
-      const { data: invoiceDoc } = await supabase
+      const { data: invoiceDoc, error: invoiceDocError } = await supabase
         .from('document_attachments')
         .select('storage_path, file_name, file_size_bytes, mime_type, sha256_hash')
         .eq('journal_entry_id', invoiceJournalEntryId)
@@ -768,6 +786,7 @@ export async function bookCustomerBankMatch(
         .eq('is_current_version', true)
         .limit(1)
         .maybeSingle()
+      if (invoiceDocError) throw dbError(invoiceDocError, "the invoice's document")
       if (invoiceDoc) {
         const { error: attachError } = await supabase.from('document_attachments').insert({
           user_id: userId,

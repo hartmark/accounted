@@ -36,13 +36,13 @@ import { booksInvoicesOnIssue } from '@/lib/bookkeeping/booking-mode'
 import { toEntryPreview, type EntryPreview } from '@/lib/bookkeeping/entry-preview'
 import { isBookkeepingError } from '@/lib/bookkeeping/errors'
 import { ACCRUAL_RELEASE_FAILED_WARNING } from '@/lib/bookkeeping/accruals/from-invoices'
-import { fiscalPeriodForPreview, withOpenedFiscalYear } from '@/lib/bookkeeping/booking-period'
+import { fiscalPeriodForInvoicePreview, withOpenedFiscalYear } from '@/lib/bookkeeping/booking-period'
 import { buildInvoiceJournalEntryInput } from '@/lib/bookkeeping/invoice-entries'
 import { resolveCompanyEntityType } from '@/lib/company/entity-type'
 import { getErrorMessage } from '@/lib/errors/get-error-message'
 import { failedForCompanyContext } from '@/lib/company/company-context-refusal'
 import { getErrorEntry } from '@/lib/errors/structured-errors'
-import { bookInvoiceDeferred, INVOICE_BOOKABLE_STATUSES } from '@/lib/invoices/book-invoice-deferred'
+import { bookInvoiceDeferred, invoiceEntryText, INVOICE_BOOKABLE_STATUSES, standingSaleOf } from '@/lib/invoices/book-invoice-deferred'
 import { isCreditNoteDocument } from '@/lib/bookkeeping/credit-note-state'
 import { issuable, issueAndBookInvoice, type IssuableInvoice } from '@/lib/invoices/issue-and-book-invoice'
 import type { OperationContext, OperationOutcome, OperationWarning } from '@/lib/operations/types'
@@ -105,12 +105,12 @@ async function previewInvoiceEntry(
       invoice as Invoice,
       entityType,
       invoice.customer?.name,
-      { findPeriod: fiscalPeriodForPreview },
+      { ...invoiceEntryText(invoice as Invoice), findPeriod: fiscalPeriodForInvoicePreview },
     )
     if (!input) {
       return { ok: false, code: 'INVOICE_BOOK_NO_FISCAL_PERIOD', details: { invoiceDate: invoice.invoice_date } }
     }
-    return { ok: true, entry: await withOpenedFiscalYear(ctx.supabase, ctx.companyId, toEntryPreview(input)) }
+    return { ok: true, entry: await withOpenedFiscalYear(ctx.supabase, ctx.companyId, toEntryPreview(input), 'customer_invoice') }
   } catch (err) {
     return generatorFailure(err, 'INVOICE_BOOK_FAILED', ctx, invoice.id)
   }
@@ -137,19 +137,30 @@ export async function bookInvoice(
 ): Promise<OperationOutcome<BookInvoiceResult>> {
   const { supabase, companyId, userId, log } = ctx
 
-  const { data: invoice } = await supabase
+  const { data: invoice, error: invoiceError } = await supabase
     .from('invoices')
     .select('*, customer:customers(name), items:invoice_items(*)')
     .eq('id', invoiceId)
     .eq('company_id', companyId)
-    .single()
+    .maybeSingle()
 
+  // A failed read is no answer on whether the invoice is booked: fail closed.
+  if (invoiceError) {
+    log.error('failed to load the invoice to book', invoiceError, { invoiceId })
+    return { ok: false, code: 'INVOICE_BOOK_FAILED' }
+  }
   if (!invoice) return { ok: false, code: 'INVOICE_NOT_FOUND' }
   if (invoice.journal_entry_id) return { ok: false, code: 'INVOICE_BOOK_ALREADY_BOOKED' }
   if (!isRealInvoice(invoice) || isCreditNoteDocument(invoice)) {
     return { ok: false, code: 'INVOICE_BOOK_NOT_BOOKABLE' }
   }
-  if (!INVOICE_BOOKABLE_STATUSES.includes(invoice.status)) {
+  // A verifikat that stands already is only linked: neither the invoice's
+  // status nor a locked month stands in its way, and a preview has nothing to
+  // post (a settlement then clears what it put on 1510, sale-first.ts).
+  const standing = await standingSaleOf(supabase, companyId, invoice, log)
+  if (!standing.ok) return { ok: false, code: 'INVOICE_BOOK_FAILED' }
+  if (standing.entry && options.dryRun) return { ok: false, code: 'INVOICE_BOOK_ALREADY_BOOKED' }
+  if (!standing.entry && !INVOICE_BOOKABLE_STATUSES.includes(invoice.status)) {
     return { ok: false, code: 'INVOICE_BOOK_INVALID_STATUS', details: { currentStatus: invoice.status } }
   }
 
@@ -175,7 +186,7 @@ export async function bookInvoice(
     (settings as Partial<CompanySettings>).entity_type,
   )
 
-  const locked = await lockFailure(ctx, invoice.invoice_date)
+  const locked = standing.entry ? null : await lockFailure(ctx, invoice.invoice_date)
   if (locked) return locked
 
   if (options.dryRun) {
@@ -193,7 +204,7 @@ export async function bookInvoice(
     }
   }
 
-  const result = await bookInvoiceDeferred({ supabase, companyId, userId, invoice, entityType, log })
+  const result = await bookInvoiceDeferred({ supabase, companyId, userId, invoice, entityType, log, standing: standing.entry })
   if (!result.ok) {
     if (result.kind === 'domain') return { ok: false, code: 'INVOICE_BOOK_FAILED', error: result.error }
     return { ok: false, code: result.errorCode, ...(result.details ? { details: result.details } : {}) }
@@ -311,8 +322,12 @@ export async function bulkBookInvoices(
     .from('company_settings')
     .select('*')
     .eq('company_id', companyId)
-    .single()
-  if (settingsError || !settings) return { ok: false, code: 'INVOICE_SEND_COMPANY_SETTINGS_MISSING' }
+    .maybeSingle()
+  if (settingsError) {
+    log.error('failed to read company settings for bulk book', settingsError)
+    return { ok: false, code: 'INTERNAL_ERROR' }
+  }
+  if (!settings) return { ok: false, code: 'INVOICE_SEND_COMPANY_SETTINGS_MISSING' }
   // Under kontantmetoden nothing books before payment, so the whole request
   // is a no-op: reject it instead of issuing drafts nobody asked to send.
   if ((settings.accounting_method || 'accrual') !== 'accrual') {

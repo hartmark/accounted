@@ -20,7 +20,7 @@ import {
   reverseChargeKindRuta,
   type ReverseChargeKind,
 } from './vat-entries'
-import { grossVat } from './gross-split'
+import { grossVat, vatWithinGrossCeiling } from './gross-split'
 import { isNotVatRegistered, type VatRegistration } from './vat-registration'
 import type {
   CategorizationTemplate,
@@ -61,7 +61,7 @@ import type {
  *
  * Client-safe: pure data and pure functions over the static catalog.
  */
-export type ProposalSource = 'rule' | 'recent' | 'catalog' | 'counterparty' | 'assistant' | 'manual' | 'clearing' | 'precedent' | 'memory' | 'transfer'
+export type ProposalSource = 'rule' | 'recent' | 'catalog' | 'counterparty' | 'assistant' | 'manual' | 'clearing' | 'precedent' | 'memory' | 'transfer' | 'own_account'
 
 /** What a 'transfer' proposal rests on: the bank row on the other account. */
 export interface OwnTransferPair {
@@ -148,6 +148,16 @@ export type ProposalBooking =
       category: TransactionCategory
       reverse_charge_kind?: ReverseChargeKind
       /**
+       * The share of the rate's moms the booking takes back: a refund of a
+       * personbil hire takes back the share the hire deducted (refundAtShare
+       * in category-suggestions.ts). `vat_amount` states it for the row
+       * (statedAtShare); the person's own pick of account or moms
+       * (personsBooking) drops both.
+       */
+      vat_share?: number
+      /** The moms the booking books in place of the rate's, in the row's currency (the categorize body's vat_amount). */
+      vat_amount?: number
+      /**
        * A clearing proposal whose record states the whole verifikat (a
        * payout: the bank net, the provider's fees, `account` gross): the
        * booking sends it back and the proposer books those lines.
@@ -233,10 +243,19 @@ export interface BookingProposal {
    * replays by default (ruta 21, an EU service), which neither its cost
    * account nor the company's posted bookings of the counterparty confirm
    * (lib/transactions/reverse-charge-box-evidence.ts). Ruta 22 is a seller
-   * outside the EU, and the pair never learned where the seller is, so it is
+   * outside the EU, and the pair does not know where the seller is, so it is
    * never booked without a review.
    */
   reverse_charge_box_unconfirmed?: boolean
+  /**
+   * The box a learned counterpart of one pair was last booked in, when it is
+   * another than the default one (rememberedReverseChargeKind in
+   * learned-reverse-charge-box.ts): the proposal books that box. It repeats
+   * the person's own choice, and the box still follows the company that
+   * invoices, so it is never booked without a review, however many times it
+   * was booked.
+   */
+  remembered_reverse_charge_kind?: ReverseChargeKind
   /**
    * A learned counterpart whose bookings carried moms that is no one Swedish
    * rate of the net, such as a mixed invoice's (hasUnknownVat in
@@ -407,6 +426,63 @@ export function withUnknownVat(p: BookingProposal): BookingProposal {
   }
 }
 
+/**
+ * The moms an account proposal books in place of its rate's (booking.vat_amount:
+ * a refund of a personbil hire, refundAtShare in category-suggestions.ts).
+ */
+export function statedVatOf(p: BookingProposal): number | undefined {
+  return accountBookingOf(p)?.vat_amount
+}
+
+/** Whether an account proposal takes back a share of its moms (booking.vat_share): a refund of a personbil hire. */
+export function takesBackShare(p: BookingProposal): boolean {
+  return accountBookingOf(p)?.vat_share !== undefined
+}
+
+function accountBookingOf(p: BookingProposal): Extract<ProposalBooking, { kind: 'account' }> | undefined {
+  // Read where only part of a proposal may be at hand (the why of a stored suggestion).
+  const booking = p.booking as ProposalBooking | undefined
+  return booking?.kind === 'account' ? booking : undefined
+}
+
+/**
+ * An account booking that takes back a share of its moms (booking.vat_share),
+ * stated for the row as vat_amount: the share of the rate's moms in the row's
+ * SEK gross, as a catalog template books a hire, in the row's currency by the
+ * gross's own ratio, which the booking scales back by. `amountSek` is the
+ * row's SEK amount (resolveSekAmountOrNull); without it the proposal is left
+ * as it is: a share not yet stated waits for the rate (the booking refuses
+ * such a row until then, and a share rounded in another currency would miss
+ * the template's figure by some öre), and one stated on a newer read of the
+ * row stays.
+ */
+export function statedAtShare(p: BookingProposal, amount: number, amountSek: number | null): BookingProposal {
+  const booking = p.booking
+  if (booking.kind !== 'account' || booking.vat_share === undefined || amountSek == null) return p
+  const { vat_amount: _stale, ...unstated } = booking
+  const sek = Math.abs(amountSek)
+  const vatSek = sek > 0 ? inputVatAtShare(grossVat(sek, getVatRate(booking.vat_treatment)), booking.vat_share) : 0
+  if (!(vatSek > 0) || !(Math.abs(amount) > 0)) return { ...p, booking: unstated }
+  const abs = Math.abs(amount)
+  const vat = sek === abs ? vatSek : vatSek * (abs / sek)
+  // More than the row's own currency can hold (an öre share of a gross in a
+  // currency of small units) is refused by the booking: left unstated.
+  return vatWithinGrossCeiling(vat, abs) ? { ...p, booking: { ...unstated, vat_amount: vat } } : { ...p, booking: unstated }
+}
+
+/**
+ * The assistant's pick of the same account with unknown moms, taken over a
+ * proposal that takes back a share of its moms: the pick keeps that share.
+ * Reading the attached credit note names the account again and says nothing
+ * of the share the hire deducted.
+ */
+export function keepingStatedVat(from: BookingProposal, to: BookingProposal): BookingProposal {
+  if (from.booking.kind !== 'account' || from.booking.vat_share === undefined) return to
+  if (!to.vat_unknown || to.booking.kind !== 'account' || to.booking.account !== from.booking.account) return to
+  const { vat_share, vat_amount } = from.booking
+  return { ...to, booking: { ...to.booking, vat_share, ...(vat_amount !== undefined ? { vat_amount } : {}) } }
+}
+
 /** The basis box travels only with the treatment it belongs to. */
 function kindFor(
   vat: VatTreatment,
@@ -445,12 +521,11 @@ export function reverseChargeKindOf(p: BookingProposal): ReverseChargeKind | und
  * its booking posts them: a learned pattern's basis accounts (4515, 4535,
  * 4531 and so on). Otherwise the cost account itself when it is a basis
  * account, else the box the booking names (an account booking's
- * reverse_charge_kind, a catalog template's supplier type), else EU
- * services, the engine's default: a counterpart learned as one pair stores
- * no supplier country, so its box was never learned. Empty when the proposal
- * books no reverse charge. A cost account whose own momskod is a
- * reverse-charge purchase settles its box at booking
- * (reconcileRcBasisWithChart) and is not seen here.
+ * reverse_charge_kind, a catalog template's supplier type, the one a learned
+ * pair remembers), else EU services, the engine's default, which a pair that
+ * learned no box books. Empty when the proposal books no reverse charge. A
+ * cost account whose own momskod is a reverse-charge purchase settles its box
+ * at booking (reconcileRcBasisWithChart) and is not seen here.
  */
 export function reverseChargeBoxesOf(p: BookingProposal): ReverseChargeKind[] {
   if (p.booking.kind === 'counterparty' && p.line_pattern && p.line_pattern.length > 0) {
@@ -467,7 +542,18 @@ export function reverseChargeBoxesOf(p: BookingProposal): ReverseChargeKind[] {
   if (own) return [own.kind]
   if (p.booking.kind === 'account') return [p.booking.reverse_charge_kind ?? DEFAULT_REVERSE_CHARGE_KIND]
   if (template?.reverse_charge_supplier_type) return [reverseChargeKindForSupplierType(template.reverse_charge_supplier_type)]
-  return [DEFAULT_REVERSE_CHARGE_KIND]
+  return [p.remembered_reverse_charge_kind ?? DEFAULT_REVERSE_CHARGE_KIND]
+}
+
+/**
+ * Whether a purchase booked in `booked` fits a read that names `read`. The
+ * read answers where the seller is, not what was bought: its answer for
+ * another EU country covers goods and services alike and is stored as
+ * services (omvand_eu in lib/agent/categorize/select-account.ts), so it says
+ * nothing against ruta 20.
+ */
+export function readFitsBox(read: ReverseChargeKind, booked: ReverseChargeKind): boolean {
+  return read === booked || (read === 'eu_services' && booked === 'eu_goods')
 }
 
 /**
@@ -540,6 +626,8 @@ export function inReverseChargeBox(
     vat_treatment: 'reverse_charge',
     default_dimensions: dims && Object.keys(dims).length > 0 ? dims : null,
     read_reverse_charge_kind: undefined,
+    // Said only of the box it names.
+    remembered_reverse_charge_kind: p.remembered_reverse_charge_kind === kind ? kind : undefined,
   }
 }
 
@@ -676,7 +764,8 @@ export function categorizeBodyFor(
   clearing_ref?: { proposer: string; ref: string }
 } {
   const dims = extras.dimensions && Object.keys(extras.dimensions).length > 0 ? { dimensions: extras.dimensions } : {}
-  const vatAmount = extras.vatAmount != null ? { vat_amount: extras.vatAmount } : {}
+  const statedVat = extras.vatAmount ?? statedVatOf(p)
+  const vatAmount = statedVat != null ? { vat_amount: statedVat } : {}
   const inbox = extras.inboxItemId ? { inbox_item_id: extras.inboxItemId } : {}
   // Which suggestion the booking started from, for suggestion_log. A
   // proposal the person built themselves names none.
@@ -731,6 +820,8 @@ export function whyKeyFor(p: BookingProposal): { key: string; values?: Record<st
       return { key: 'rec_why_recent' }
     case 'precedent':
       return { key: 'rec_why_precedent', values: { count: p.seen_count ?? 1 } }
+    case 'own_account':
+      return { key: 'rec_why_own_account' }
     case 'memory':
       return { key: 'rec_why_memory' }
     case 'transfer':
@@ -813,8 +904,12 @@ type CategorizeToolVatTreatment = VatTreatment | keyof typeof REVERSE_CHARGE_TRE
 function toolVatTreatment(p: BookingProposal, vat: VatTreatment): CategorizeToolVatTreatment {
   // The box the proposal names: an account booking's, or a catalog
   // template's supplier type (it_saas_non_eu is ruta 22), which otherwise
-  // reached the agent as plain reverse_charge and booked ruta 21.
-  const kind = vat === 'reverse_charge' ? reverseChargeKindOf(p) : undefined
+  // reached the agent as plain reverse_charge and booked ruta 21. A
+  // remembered box the read disputes is not named: plain reverse_charge has
+  // the categorize door read the box off the underlag or ask for it, as for a
+  // learned pair without a box.
+  const disputed = !!p.remembered_reverse_charge_kind && !!p.read_reverse_charge_kind
+  const kind = vat === 'reverse_charge' && !disputed ? reverseChargeKindOf(p) : undefined
   const spelled = (Object.keys(REVERSE_CHARGE_TREATMENT_KINDS) as Array<keyof typeof REVERSE_CHARGE_TREATMENT_KINDS>).find(
     (k) => REVERSE_CHARGE_TREATMENT_KINDS[k] === kind,
   )
@@ -844,6 +939,13 @@ export function categorizeArgsFor(
   skattekontoAccount?: SkattekontoLedgerAccount,
   row?: { amount: number; vatRegistered: VatRegistration },
 ): { category: TransactionCategory; account_override: string; vat_treatment: CategorizeToolVatTreatment; vat_amount?: number; proposal_id: string } | null {
+  // A refund proposed at a template's share states the moms it takes back:
+  // the agent books that, not the credit note's whole moms.
+  const stated = statedVatOf(p)
+  if (stated !== undefined && p.booking.kind === 'account') {
+    const { category, account, vat_treatment } = p.booking
+    return { category, account_override: account, vat_treatment, vat_amount: stated, proposal_id: p.template_id }
+  }
   const booking = agentBookingFor(p, entityType, skattekontoAccount)
   if (!booking) return null
   const share = templateBehind(p)?.input_vat_share
@@ -931,15 +1033,20 @@ export const OWN_TRANSFER_HINT_SV =
 /** The why in Swedish, for surfaces without the UI's message catalog (the MCP tool). */
 export function whyTextSv(p: BookingProposal): string {
   // Unknown moms is said first; a box the read disputes is said after it.
-  const why = !p.vat_unknown
+  const why = takesBackShare(p)
+    ? `${sourceWhySv(p)}: en återbetalning av hyra eller leasing av personbil tar tillbaka samma del av momsen som hyran drog av (vat_amount i categorize_args), inte hela momsen på kreditnotan`
+    : !p.vat_unknown
     ? sourceWhySv(p)
     : p.source === 'memory'
       ? `${sourceWhySv(p)}, men minnet säger inte vilken moms: bokför momsen som underlaget anger (vat_amount), eller ingen om underlaget saknar moms`
       : `${sourceWhySv(p)}, men momsen på motpartens bokningar är inte 25, 12 eller 6 % av beloppet och går inte att föreslå: bokför momsen som underlaget anger (vat_amount), inte som momsfri`
   const box = reverseChargeBoxDispute(p)
   if (!box) {
+    if (p.remembered_reverse_charge_kind) {
+      return `${why}, och förslaget bokför omvänd skattskyldighet i samma ruta som förra gången, ruta ${reverseChargeBoxNumber(p.remembered_reverse_charge_kind)}: rätt ruta beror på vilket bolag som fakturerar, se fakturan`
+    }
     return p.reverse_charge_box_unconfirmed
-      ? `${why}, men motpartens ruta för omvänd skattskyldighet är inte inlärd: förslaget bokför ruta 21 (tjänst från en säljare i ett annat EU-land), ruta 22 gäller en säljare utanför EU. Se fakturan`
+      ? `${why}, men motpartens ruta för omvänd skattskyldighet är inte bekräftad: förslaget bokför ruta 21 (tjänst från en säljare i ett annat EU-land), ruta 22 gäller en säljare utanför EU. Se fakturan`
       : why
   }
   if (box.proposal === 'swedish_vat') {
@@ -980,6 +1087,8 @@ function sourceWhySv(p: BookingProposal): string {
       const count = p.seen_count ?? 1
       return `Som förra gången: motparten är bokförd så ${count} ${count === 1 ? 'gång' : 'gånger'} tidigare. Ingen regel finns för motparten, så bokningen granskas`
     }
+    case 'own_account':
+      return 'Motpartens IBAN är ett av företagets egna konton: en överföring mellan egna konton, ingen kostnad eller intäkt. Bokningen granskas'
     case 'memory':
       return `Bolagets sparade minne säger konto ${businessAccount(p)} för motparten (memory_fact_ids). Det är ingen regel, så bokningen granskas`
     case 'transfer':

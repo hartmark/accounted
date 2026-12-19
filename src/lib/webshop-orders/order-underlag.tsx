@@ -60,6 +60,7 @@ export interface OrderUnderlagModel {
 const PLATFORM_LABELS: Record<string, string> = {
   woocommerce: 'WooCommerce',
   shopify: 'Shopify',
+  nyehandel: 'Nyehandel',
   zettle: 'Zettle',
   kustom: 'Kustom',
   api: 'API',
@@ -492,6 +493,7 @@ export async function renderWebshopOrderUnderlagPdf(args: {
   // Header context only; the underlag is valid without it.
   let company: OrderUnderlagCompany = {}
   try {
+    // read-error-ignored: header context only, the underlag is valid without it
     const { data } = await supabase
       .from('company_settings')
       .select('company_name, org_number')

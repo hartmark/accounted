@@ -20,10 +20,12 @@ export type MigrationJobPhase = 'discover' | 'import' | 'link' | 'reconcile' | '
 export interface MigrationJobScope {
   start?: string
   end?: string
+  periods?: { start:string; end:string }[]
   allSupplierInvoices?: boolean
 }
 
 export interface ProviderMigrationJob {
+  review_deferred_at?: string | null
   id: string
   company_id: string
   user_id: string
@@ -56,11 +58,19 @@ export interface ProviderMigrationJob {
    * the wizard names it with its remedy. Absent before that migration.
    */
   refused_resources?: Partial<Record<MigrationResource, ProviderRefusalReason>>
+
   created_at: string
   updated_at: string
 }
 
+export interface PendingImportPayables {
+  count:number
+  items:{id:string;invoiceNumber:string;dueDate:string;remaining:number;currency:string}[]
+}
 export interface MigrationResourceCounts {
+  skipReasons?: {historicalReceivable?:number;outsideFiscalYears?:number;inactive?:number;zeroTotal?:number;creditNoteInOldShape?:number}
+
+  unchanged?: number
   resource: MigrationResource
   total: number
   imported: number
@@ -123,6 +133,9 @@ export interface MigrationIssueReview {
 
 /** One record that needs attention, with what the review needs to explain it. */
 export interface ProviderMigrationIssue {
+  invoiceNumber?: string; invoiceDate?: string; amount?: number; currency?: string;
+  partyName?: string; targetId?: string | null; errorPhase?: string | null;
+  differences?: MigrationFieldDifference[]; comparisonUnavailable?: boolean; targetUpdatedAt?: string;
   id: string
   resource: MigrationResource
   source_id: string
@@ -165,17 +178,54 @@ export interface ProviderMigrationReview {
   staleOutsideYears: number
 }
 
+/** A finished job before the company's latest one that noted records: enough to offer its list. */
+export interface EarlierMigrationReview {
+  id: string
+  provider: string
+  created_at: string
+  /** Records the job noted. */
+  records: number
+}
+
+export interface MigrationFieldDifference {
+  field: string
+  source: string | number | boolean | null
+  accounted: string | number | boolean | null
+  line?: number
+  currency?: string
+}
+
+export interface MigrationVatWarning {
+  id: string
+  resource: 'supplierInvoices' | 'salesInvoices'
+  targetId: string
+  invoiceNumber: string | null
+  partyName: string
+  invoiceDate: string
+  total: number
+  currency: string
+  updatedAt: string
+  canConfirm: boolean
+}
+
 export interface ProviderMigrationStatus {
+  vatWarnings?: MigrationVatWarning[]
+  skipped?: { id: string; resource: MigrationResource; source_id: string; reason: string;
+    invoiceNumber?: string; partyName?: string; invoiceDate?: string; amount?: number; currency?: string; targetId?: string | null }[]
+  paymentsAwaitingDueDate?: PendingImportPayables
   job: ProviderMigrationJob
   counts: MigrationResourceCounts[]
+  changes?: {id:string;resource:MigrationResource;source_id:string;targetId:string;label:string;kind:'new'|'changed';differences?:MigrationFieldDifference[];comparisonUnavailable?:boolean}[]
   issues: ProviderMigrationIssue[]
   review: ProviderMigrationReview
+  /** Only on the read that names no job (the import page opening), newest first. */
+  earlier?: EarlierMigrationReview[]
 }
 
 export function migrationProgress(status: ProviderMigrationStatus): number {
   if (status.job.state === 'completed') return 100
   const total = status.counts.reduce((n, row) => n + row.total, 0)
-  const done = status.counts.reduce((n, row) => n + row.completed + row.skipped, 0)
+  const done = status.counts.reduce((n, row) => n + row.completed + row.skipped + (row.unchanged ?? 0), 0)
   // Discovery has an unknown denominator. Persisted counts, never elapsed time,
   // determine the rest; final checks cannot appear as a completed import.
   if (status.job.phase === 'discover' || total === 0) return 0
@@ -193,12 +243,34 @@ export function migrationRecordsNotImported(
   return Math.max(0, count.total - count.imported - count.skipped)
 }
 
+/**
+ * A job's noted records, split: `missing` never came in, `noted` are in
+ * Accounted and only worth a look. A finished job's counts cover all of its
+ * records. One that stopped part-way cannot tell a missing record from one it
+ * has not reached yet, so there the listed records answer.
+ */
+export function migrationNotedCounts(
+  status: Pick<ProviderMigrationStatus, 'job' | 'counts' | 'issues' | 'review'>,
+): { missing: number; noted: number } {
+  const missing = status.job.phase === 'completed'
+    ? status.counts.reduce((n, row) => n + migrationRecordsNotImported(row), 0)
+    : status.issues.filter(issue => !issue.imported).length
+  return { missing, noted: Math.max(0, status.review.total - missing) }
+}
+
 export function migrationRetrySeconds(failures: number): number {
   return Math.min(900, 15 * 2 ** Math.min(Math.max(0, failures - 1), 6))
 }
 
 /** Group internal failure codes into actionable, translated messages. */
-export function migrationIssueKind(code: string | null): 'connection' | 'access' | 'refused' | 'review' | 'lines' | 'size' | 'exists' | 'slow' | 'retry' {
+export function migrationIssueKind(code: string | null): 'connection' | 'access' | 'refused' | 'configuration' | 'missing' | 'registration' | 'payment' | 'overdue' | 'source_changed' | 'review' | 'lines' | 'size' | 'exists' | 'slow' | 'retry' {
+  if (code === 'MIGRATION_SOURCE_CHANGED') return 'source_changed'
+  if (code === 'MIGRATION_REGISTRATION_REVIEW') return 'registration'
+  if (code === 'MIGRATION_UNPAID_OVERDUE') return 'overdue'
+  if (code === 'MIGRATION_PAYMENT_REVIEW') return 'payment'
+  if (code === '23502' || code === 'MIGRATION_INVOICE_NUMBER_REQUIRED') return 'missing'
+  if (code === 'PERSONNUMMER_ENCRYPTION_NOT_CONFIGURED') return 'configuration'
+
   if (code === 'PROVIDER_AUTH_EXPIRED') return 'connection'
   // The provider refused part of the data on a connection that still works:
   // an invoice's detail or verifikat the token may not read stops the job
@@ -254,8 +326,19 @@ export function migrationIssueHref(issue: Pick<ProviderMigrationIssue, 'resource
   return issue.target_id ? `${ISSUE_PAGES[issue.resource]}/${encodeURIComponent(issue.target_id)}` : null
 }
 
-/** Why one record needs attention, in the terms the review explains it in. */
+/**
+ * Why a record was noted, in the terms the list explains it in. The `noted_`
+ * ones are for a record that came in: nothing is missing, the import only
+ * left its verifikat or payment for a person to look at.
+ */
 export type MigrationIssueReason =
+  | 'noted_amount'
+  | 'noted_voucher'
+  | 'noted_shared'
+  | 'noted_several'
+  | 'noted_payment'
+  | 'noted_retry'
+  | 'noted_check'
   | 'number_taken'
   | 'number_missing'
   | 'missing_value'
@@ -270,12 +353,6 @@ export type MigrationIssueReason =
   | 'lines_missing'
   | 'too_large'
   | 'temporary'
-  | 'registration_amount'
-  | 'registration_ambiguous'
-  | 'registration_review'
-  | 'voucher_unavailable'
-  | 'payment_review'
-  | 'source_check'
   | 'connection'
   | 'unknown'
 
@@ -285,8 +362,9 @@ export type MigrationIssueReason =
  * into migration_job_chunks.error_code: a named MIGRATION_ code, a named
  * provider code, or a bare SQLSTATE when Postgres refused the row.
  */
-export function migrationIssueReason(issue: Pick<ProviderMigrationIssue, 'error_code' | 'review'>): MigrationIssueReason {
+export function migrationIssueReason(issue: Pick<ProviderMigrationIssue, 'error_code' | 'review' | 'imported'>): MigrationIssueReason {
   const code = issue.error_code
+  if (issue.imported) return importedIssueReason(code, issue.review)
   if (isTransientIssueCode(code)) return 'temporary'
   switch (code) {
     case 'MIGRATION_INVOICE_NUMBER_TAKEN':
@@ -328,25 +406,37 @@ export function migrationIssueReason(issue: Pick<ProviderMigrationIssue, 'error_
       return 'lines_missing'
     case 'MIGRATION_INVOICE_TOO_LARGE':
       return 'too_large'
-    case 'MIGRATION_REGISTRATION_REVIEW':
-      if (issue.review?.outcome === 'amountMismatch') return 'registration_amount'
-      if (issue.review?.outcome === 'ambiguous') return 'registration_ambiguous'
-      return 'registration_review'
-    case 'MIGRATION_REGISTRATION_AMBIGUOUS':
-      return 'registration_ambiguous'
-    case 'MIGRATION_VOUCHER_UNAVAILABLE':
-      return 'voucher_unavailable'
-    case 'MIGRATION_PAYMENT_REVIEW':
-    case 'MIGRATION_PAYMENT_AMBIGUOUS':
-    case 'MIGRATION_PAYMENT_REJECTED':
-      return 'payment_review'
-    case 'MIGRATION_BOKIO_COMPLETION_REJECTED':
-      return 'source_check'
     case 'PROVIDER_AUTH_EXPIRED':
       return 'connection'
   }
-  if (code.startsWith('BOKIO_')) return 'source_check'
   return 'unknown'
+}
+
+/**
+ * An invoice that came in, whose verifikat or payment the import left alone.
+ * "Another amount" is said only when both amounts are known, since the list
+ * shows them. MIGRATION_REGISTRATION_AMBIGUOUS is another invoice on the
+ * same verifikat; the outcome 'ambiguous' is either that or several verifikat
+ * for one invoice, and the record does not say which. A bare SQLSTATE here comes from the link, not from the
+ * invoice, so it is never explained as a fault in the record.
+ */
+function importedIssueReason(code: string, review: MigrationIssueReview | null): MigrationIssueReason {
+  if (isTransientIssueCode(code)) return 'noted_retry'
+  switch (code) {
+    case 'MIGRATION_REGISTRATION_REVIEW':
+      if (review?.outcome === 'ambiguous') return 'noted_several'
+      return review?.outcome === 'amountMismatch' && typeof review.bookedSek === 'number' && typeof review.expectedSek === 'number'
+        ? 'noted_amount' : 'noted_voucher'
+    case 'MIGRATION_REGISTRATION_AMBIGUOUS':
+      return 'noted_shared'
+    case 'MIGRATION_VOUCHER_UNAVAILABLE':
+      return 'noted_voucher'
+    case 'MIGRATION_PAYMENT_REVIEW':
+    case 'MIGRATION_PAYMENT_AMBIGUOUS':
+    case 'MIGRATION_PAYMENT_REJECTED':
+      return 'noted_payment'
+  }
+  return 'noted_check'
 }
 
 /**

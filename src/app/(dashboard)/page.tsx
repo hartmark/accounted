@@ -5,11 +5,15 @@ import { cookies } from 'next/headers'
 import DashboardContent from '@/components/dashboard/DashboardContent'
 import { ChecklistSkeleton, PanesSkeleton } from '@/components/dashboard/HemSkeletons'
 import { HemDone } from '@/components/dashboard/HemDone'
+import { HemGjortLazy } from '@/components/dashboard/HemGjortLazy'
+import { HemPhoneUpload } from '@/components/dashboard/HemPhoneUpload'
 import { HEM_ACTION_SLOT_ID } from '@/components/dashboard/hem-slot'
 import { parseHemView } from '@/components/dashboard/need-model'
 import { RefreshWhenRestored } from '@/components/system/RefreshWhenRestored'
 import { COMPANY_PICKED_COOKIE } from '@/lib/company/context'
 import { isCockpitLandingRole } from '@/lib/company/home-domain'
+import { resolveStartPath } from '@/lib/company/start-page-server'
+import { HEM_HREF } from '@/lib/navigation/hem-address'
 import { decideHemGate } from '@/lib/onboarding/hem-gate'
 import {
   getDashboardAuthContext,
@@ -21,6 +25,7 @@ import {
 import { HemChecklistSection, HemLeftAfterKnownSection, HemNoticesSection, HemPanesSection } from './hem-sections'
 import { HemFirstThingSection } from './hem-first-thing-section'
 import { isHemFirstThingEnabled } from '@/lib/onboarding/first-thing-rollout'
+import { isAttGoraListEnabled } from '@/lib/env/att-gora-list-switch'
 import { PageHeader } from '@/components/ui/page-header'
 import { HelpPopover } from '@/components/ui/help-popover'
 import { getTranslations } from 'next-intl/server'
@@ -51,7 +56,11 @@ export default async function DashboardPage({
   const query = (await searchParams) ?? {}
   const vy = parseHemView(query.vy)
   const initialStep = (Array.isArray(query.steg) ? query.steg[0] : query.steg) ?? null
-  const [{ user }, companyId] = await Promise.all([
+  // The bare address is the app's front door (a bookmark, a typed address, the
+  // installed app, the logo): it opens the person's start page. Any query
+  // names something on Hem, and Hem's own links carry one (HEM_HREF).
+  const frontDoor = Object.values(query).every((value) => value === undefined)
+  const [{ supabase, user }, companyId] = await Promise.all([
     getDashboardAuthContext(),
     getDashboardCompanyId(),
   ])
@@ -100,7 +109,10 @@ export default async function DashboardPage({
   // that sent fully onboarded users back to the wizard on a transient query
   // failure (issue #1053). Throw to the error boundary (retryable) and only
   // redirect on a genuinely incomplete or missing settings row.
-  const { data: settings, error: settingsError } = await getDashboardSettings()
+  const [{ data: settings, error: settingsError }, startPath] = await Promise.all([
+    getDashboardSettings(),
+    frontDoor ? resolveStartPath(supabase, user.id, companyId) : '/',
+  ])
   if (settingsError) {
     throw new Error(`company_settings fetch failed: ${settingsError.message}`)
   }
@@ -121,6 +133,11 @@ export default async function DashboardPage({
   // `!settings` cannot be true once the gate says 'render' (a missing row
   // reads as not onboarded); it is here to narrow the type for the code below.
   if (hemGate === 'onboarding' || !settings) redirect('/onboarding')
+
+  // People stay signed in for months, so the sign-in landing alone never
+  // reached them: the choice (lib/company/start-page.ts) holds here too, after
+  // the gates above. '/' is no choice, or one this person cannot open.
+  if (startPath !== '/') redirect(startPath)
 
   const initialSetup = {
     path: settings.initial_setup_path ?? null,
@@ -160,7 +177,8 @@ export default async function DashboardPage({
     <DashboardContent
       panes={
         vy === 'gjort' ? (
-          <HemDone />
+          // Everything handled where Gjort's switch is on, else the decided proposals.
+          isAttGoraListEnabled(companyId) ? <HemGjortLazy /> : <HemDone />
         ) : (
           <Suspense fallback={<PanesSkeleton view={vy} />}>
             {vy === 'hem' ? noticesSection : null}
@@ -189,7 +207,7 @@ export default async function DashboardPage({
   const header = (
     <PageHeader
       title={title}
-      parent={vy === 'borja' ? { label: tHem('title'), href: '/' } : undefined}
+      parent={vy === 'borja' ? { label: tHem('title'), href: HEM_HREF } : undefined}
       help={vy === 'hem' ? <HelpPopover>{tHem('help')}</HelpPopover> : undefined}
       meta={
         vy === 'hem' ? (
@@ -199,7 +217,17 @@ export default async function DashboardPage({
         ) : undefined
       }
       reserveMeta={vy === 'hem'}
-      action={vy === 'gjort' ? undefined : <div id={HEM_ACTION_SLOT_ID} className="flex items-center justify-end" />}
+      action={
+        vy === 'gjort' ? undefined : (
+          <>
+            {/* On a phone the bar holds the upload, the start page's most common job there (HemPhoneUpload). */}
+            {vy === 'hem' && <HemPhoneUpload />}
+            {/* The view's primary is drawn here from md up only (on a phone it is a button in the
+                page), so on a phone the slot takes no room beside the upload. */}
+            <div id={HEM_ACTION_SLOT_ID} className="hidden items-center justify-end md:flex" />
+          </>
+        )
+      }
     />
   )
 

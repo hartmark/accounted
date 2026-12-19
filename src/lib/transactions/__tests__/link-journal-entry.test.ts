@@ -19,6 +19,7 @@ import { createQueuedMockSupabase, enqueueBankLinkLeg } from '@/tests/helpers'
 const { learnSpy } = vi.hoisted(() => ({ learnSpy: vi.fn(async () => ({ outcome: 'learned' })) }))
 vi.mock('@/lib/transactions/link-learning', () => ({ learnFromBankLink: learnSpy }))
 
+import { runWithActor } from '@/lib/bookkeeping/actor-context-node'
 import { hasLiveJournalEntryLink, linkTransactionToJournalEntry } from '../link-journal-entry'
 
 describe('hasLiveJournalEntryLink', () => {
@@ -246,6 +247,25 @@ describe('linkTransactionToJournalEntry: the invoice settlement side (#3440)', (
   })
 })
 
+describe('linkTransactionToJournalEntry: a failed invoice read', () => {
+  it('answers a retry and writes nothing, never "invoice not found"', async () => {
+    const { supabase, enqueue, findCalls } = createQueuedMockSupabase()
+    enqueue({
+      data: { id: 'tx-1', date: '2027-02-15', amount: 1250, currency: 'SEK', exchange_rate: null, journal_entry_id: null, is_business: null },
+      error: null,
+    })
+    enqueue({ data: { id: 'je-1', status: 'posted', voucher_series: 'B', voucher_number: 4, entry_date: '2027-02-15' }, error: null })
+    enqueueBankLinkLeg(enqueue, 1250)
+    enqueue({ data: null, error: { message: 'canceling statement due to statement timeout', code: '57014' } })
+    const outcome = await linkTransactionToJournalEntry(supabase as never, 'user-1', 'company-1', {
+      transactionId: 'tx-1', journalEntryId: 'je-1', invoiceId: 'inv-1',
+    })
+    expect(outcome).toEqual({ ok: false, code: 'TRANSIENT_ERROR' })
+    expect(findCalls('transactions', 'update')).toEqual([])
+    expect(supabase.from).not.toHaveBeenCalledWith('invoice_payments')
+  })
+})
+
 describe("linkTransactionToJournalEntry: the verifikat's bank leg must have room for the row (GitHub #3507)", () => {
   // A second Swish payment of 2 800 against the verifikat whose 1930 line
   // (2 800) a first payment already settles: the MCP link tool linked it and
@@ -392,6 +412,8 @@ describe('linkTransactionToJournalEntry: the payment plan', () => {
     enqueue({ data: lines, error: null })
     // The sale-first plan reads the booking settings before the payment is planned.
     enqueue({ data: { accounting_method: 'accrual', defer_invoice_booking: false }, error: null })
+    // And whether the invoice names its own verifikat.
+    enqueue({ data: { id: 'inv-1', journal_entry_id: 'je-issue', document_type: 'invoice' }, error: null })
   }
   const link = (supabase: unknown) =>
     linkTransactionToJournalEntry(supabase as never, 'user-1', 'company-1', {
@@ -462,5 +484,52 @@ describe('linkTransactionToJournalEntry: the payment plan', () => {
     enqueue({ data: [], error: null })
 
     expect(await link(supabase)).toMatchObject({ ok: false, code: 'MATCH_AMOUNT_EXCEEDS_REMAINING' })
+  })
+})
+
+// A link books the row on a verifikat that is posted already: no commit
+// follows to hold the company's booking review rules in the database.
+describe('linkTransactionToJournalEntry: booking review rules for a key', () => {
+  const row = {
+    id: 'tx-1', date: '2026-06-11', amount: -800, amount_sek: -800, currency: 'SEK', exchange_rate: null,
+    description: 'Leverantör', journal_entry_id: null, invoice_id: null, is_business: null,
+    potential_invoice_id: null, potential_supplier_invoice_id: null,
+  }
+  const rule = {
+    id: 'rule-1', rule_id: 'rule-1', version: 1, accounts: ['1930'], counterparty_key: null, counterparty_label: null,
+    amount_from_sek: null, vat_treatment: null, note: null, revoked_at: null,
+  }
+  const timeout = { code: '57014', message: 'canceling statement due to statement timeout' }
+
+  async function linkAsKey(reads: Array<{ data?: unknown; error?: unknown }>) {
+    const { supabase, enqueue, findCalls } = createQueuedMockSupabase()
+    enqueue({ data: row, error: null })
+    enqueue({ data: { id: 'je-1', status: 'posted', voucher_series: 'A', voucher_number: 1 }, error: null })
+    enqueueBankLinkLeg(enqueue, -800)
+    for (const read of reads) enqueue(read)
+    const outcome = await runWithActor({ type: 'api_key' }, () =>
+      linkTransactionToJournalEntry(supabase as never, 'user-1', 'company-1', { transactionId: 'tx-1', journalEntryId: 'je-1' }))
+    return { outcome, updates: findCalls('transactions', 'update') }
+  }
+
+  it('refuses a link a rule matches', async () => {
+    const { outcome, updates } = await linkAsKey([
+      { data: [rule] },
+      { data: [{ account_number: '1930', debit_amount: 0, credit_amount: 800 }] },
+    ])
+    expect(outcome).toMatchObject({ ok: false, code: 'BOOKING_REVIEW_REQUIRED' })
+    expect(updates).toEqual([])
+  })
+
+  it('links nothing when the rules could not be read', async () => {
+    const { outcome, updates } = await linkAsKey([{ data: null, error: timeout }, { data: [{ id: 'tx-1' }] }])
+    expect(outcome).toEqual({ ok: false, code: 'TRANSIENT_ERROR' })
+    expect(updates).toEqual([])
+  })
+
+  it('links nothing when the lines a rule is judged on could not be read', async () => {
+    const { outcome, updates } = await linkAsKey([{ data: [rule] }, { data: null, error: timeout }, { data: [{ id: 'tx-1' }] }])
+    expect(outcome).toEqual({ ok: false, code: 'TRANSIENT_ERROR' })
+    expect(updates).toEqual([])
   })
 })

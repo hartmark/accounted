@@ -304,6 +304,7 @@ function looksLikeJson(bytes: Uint8Array): boolean {
     const parsed = JSON.parse(Buffer.from(bytes.slice(offset)).toString('utf8'))
     return typeof parsed === 'object' && parsed !== null
   } catch {
+    // Not JSON: the declared type is refused.
     return false
   }
 }
@@ -534,6 +535,37 @@ export async function createPendingDocumentUpload(
     signedUrl: data.signedUrl,
     expiresAt: new Date(now + SIGNED_DOCUMENT_UPLOAD_TTL_MS).toISOString(),
   }
+}
+
+/**
+ * The bytes a signed upload put at its pending key, for a caller that does not
+ * archive them as one document: a saved mail, filed as the mail it is (its
+ * parts and its body become the documents). Nothing is archived here, and
+ * nothing the browser said about the bytes is trusted: the caller reads them.
+ * The caller removes the object once the bytes are handled
+ * (removePendingDocumentUpload); an abandoned one is swept on a later create.
+ */
+export async function readPendingDocumentUpload(
+  companyId: string,
+  userId: string,
+  uploadId: string,
+  fileName: string
+): Promise<ArrayBuffer> {
+  const storage = createServiceClientNoCookies().storage.from(DOCUMENTS_BUCKET)
+  const { data, error } = await storage.download(buildPendingDocumentStoragePath(companyId, userId, uploadId, fileName))
+  if (error || !data) throw documentUploadNotFound()
+  return data.arrayBuffer()
+}
+
+/** Remove a signed upload's pending object once its bytes are handled. Best effort: the sweep takes what is left. */
+export async function removePendingDocumentUpload(
+  companyId: string,
+  userId: string,
+  uploadId: string,
+  fileName: string
+): Promise<void> {
+  const storage = createServiceClientNoCookies().storage.from(DOCUMENTS_BUCKET)
+  await storage.remove([buildPendingDocumentStoragePath(companyId, userId, uploadId, fileName)])
 }
 
 export interface CompletedPendingDocumentUpload {
@@ -1172,7 +1204,9 @@ export async function createNewVersion(
     .eq('id', originalId)
     .maybeSingle()
 
-  if (originalError || !original?.company_id) {
+  // A failed read is not a missing original: it throws with its SQLSTATE.
+  if (originalError && originalError.code !== '22P02') throw dbError(originalError, 'Failed to create new version')
+  if (!original?.company_id) {
     throw new Error('Failed to create new version: original document not found')
   }
 
@@ -1264,7 +1298,9 @@ export async function linkToJournalEntry(
     .eq('company_id', companyId)
     .maybeSingle()
 
-  if (entryError || !entry) {
+  // A failed read is not a missing verifikat; an id that is no uuid (22P02) is.
+  if (entryError && entryError.code !== '22P02') throw dbError(entryError, 'Failed to link document')
+  if (!entry) {
     throw new Error('Failed to link document: journal entry not found')
   }
 
@@ -1279,7 +1315,8 @@ export async function linkToJournalEntry(
       .eq('id', journalEntryLineId)
       .eq('journal_entry_id', journalEntryId)
       .maybeSingle()
-    if (lineError || !line) {
+    if (lineError && lineError.code !== '22P02') throw dbError(lineError, 'Failed to link document')
+    if (!line) {
       throw new Error('Failed to link document: journal entry line not found on this journal entry')
     }
   }
@@ -1363,7 +1400,9 @@ export async function deleteDocument(
     .eq('company_id', companyId)
     .maybeSingle()
 
-  if (fetchError || !doc) {
+  // A failed read is not a missing document: it throws, as the delete below does.
+  if (fetchError && fetchError.code !== '22P02') throw dbError(fetchError, null)
+  if (!doc) {
     return {
       ok: false,
       reason: 'not_found',

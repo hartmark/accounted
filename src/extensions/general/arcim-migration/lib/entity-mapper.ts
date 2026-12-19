@@ -1,3 +1,4 @@
+import { resolveMigrationSupplierInvoiceNumber } from '@/lib/providers/migration-corrections'
 /**
  * Maps Arcim Sync canonical DTOs to Accounted internal types.
  *
@@ -23,6 +24,7 @@ import {
 } from '@/lib/invariants/org-number'
 import { accountClass, isAccountNumber } from '@/lib/invariants/account-number'
 import { sumLineVat, lineVatFromPercent } from '@/lib/providers/amounts'
+import { formatCurrency } from '@/lib/utils'
 import { CURRENCIES, type Currency, type CustomerType, type ExchangeRate, type SupplierType, type VatTreatment } from '@/types'
 import { CREDIT_NOTE_TYPE_CODE } from '@/lib/providers/dto'
 import { NOTHING_SETTLED, resolveInvoiceSettlement } from '@/lib/providers/settlement'
@@ -39,7 +41,8 @@ import type {
   PostalAddress,
   PartyDto,
 } from '@/lib/providers/dto'
-import { roundOre } from '@/lib/money'
+import { multiplyOre, roundOre } from '@/lib/money'
+import { fitLineToNet } from '@/lib/bookkeeping/invoice-line-amounts'
 import { rowText } from './voucher-row-names'
 
 // ── Helpers ─────────────────────────────────────────────────────────
@@ -624,7 +627,7 @@ function resolveFx(
 
 /** Convert to SEK, or null when no conversion could be established. */
 function toSek(amount: number, sekFactor: number | null): number | null {
-  return sekFactor === null ? null : roundOre(amount * sekFactor)
+  return sekFactor === null ? null : multiplyOre(amount, sekFactor)
 }
 
 /**
@@ -1059,7 +1062,14 @@ export function mapSalesInvoice(
     vat_rate: vat.rate,
     your_reference: null,
     our_reference: null,
-    notes: isCreditNote ? creditNoteNote(dto.note, dto.creditedInvoiceRef) : (dto.note || null),
+    notes: isCreditNote
+      ? creditNoteNote(
+        dto.note,
+        dto.creditedInvoiceRef,
+        // A draft or a voided credit note has credited nothing, so nothing of it is open.
+        status === 'credited' ? openCreditText(dto.creditOpenAmount, dto.currencyCode) : null,
+      )
+      : (dto.note || null),
     // Always 'invoice'. invoices_document_type_check allows only
     // ('invoice', 'proforma', 'delivery_note'), and Accounted models a
     // kreditfaktura as an invoice row with reversed amounts plus
@@ -1098,19 +1108,42 @@ export function mapSalesInvoice(
  * credited invoice's number is written into `notes` when the provider sent
  * it, whether or not the pairing pass then finds that invoice here, and the
  * absence of any reference is disclosed when it did not. Whatever note the
- * provider sent is preserved above it.
+ * provider sent is preserved above it, and `openCredit` (openCreditText) is
+ * added last.
  */
 function creditNoteNote(
   providerNote: string | null | undefined,
   ref: CreditedInvoiceRefDto | null | undefined,
+  openCredit: string | null = null,
 ): string {
   const creditedNumber = ref?.invoiceNumber?.trim()
   const disclosure = creditedNumber
     ? `Kreditfaktura importerad vid systembyte. Krediterar faktura ${creditedNumber} i källsystemet.`
     : 'Kreditfaktura importerad vid systembyte. Referens till ursprungsfakturan '
       + 'saknas: källsystemet skickade ingen sådan referens vid migreringen.'
+  const text = openCredit ? `${disclosure} ${openCredit}` : disclosure
   const existing = (providerNote || '').trim()
-  return existing ? `${existing}\n\n${disclosure}` : disclosure
+  return existing ? `${existing}\n\n${text}` : text
+}
+
+/**
+ * What the source still had open on a migrated kreditfaktura, as a sentence
+ * for its note. The row itself lands settled (NOTHING_SETTLED): an open one
+ * would be carried against revenue and moms by the kontantmetod year-end
+ * although the imported books already hold the amount, for instance as a
+ * double payment on 2420. Without the sentence a part-refunded credit note
+ * and a fully refunded one read alike.
+ */
+function openCreditText(open: number | undefined, currency: string | undefined): string | null {
+  if (!open) return null
+  // Plain spaces: the note is also text in a PDF, an e-invoice and the API.
+  const shown = formatCurrency(open, currency).replace(/\s/g, ' ')
+  return `Öppet belopp i källsystemet vid importen: ${shown}.`
+}
+
+/** A provider's rate in percent; providers state both units (19 and 0.19). */
+function statedPercent(rate: number): number {
+  return rate > 1 ? rate : roundOre(rate * 100)
 }
 
 /**
@@ -1132,7 +1165,13 @@ function mapSalesInvoiceLine(
   isCreditNote: boolean,
 ): Record<string, unknown> {
   const lineTotal = roundOre(line.lineExtensionAmount.value)
-  const rate = line.taxPercent != null ? snapToSwedishRate(line.taxPercent) : invoiceRate
+  // A rate the line states is kept: a Swedish one snapped to its statutory
+  // figure, any other as stated, as mapSupplierInvoiceLine does. An OSS sale
+  // states the buyer's country's rate (19 % DE, 25.5 % FI), and snapping that
+  // to null stored the row as 0 % beside the VAT the source charged on it.
+  const rate = line.taxPercent != null
+    ? snapToSwedishRate(line.taxPercent) ?? statedPercent(line.taxPercent)
+    : invoiceRate
   const vatAmount = line.taxAmount?.value ?? lineVatFromPercent(lineTotal, rate ?? undefined)
   // A kreditfaktura reverses quantity, line total and VAT and keeps the unit
   // price and the rate positive: exactly what buildCreditNoteItem writes for a
@@ -1153,14 +1192,35 @@ function mapSalesInvoiceLine(
     }
   }
 
+  // A row the source states as nothing delivered and nothing charged keeps
+  // its 0: read as 1 it stood as one unit at full price beside a 0 amount.
+  // Otherwise an absent or zero quantity beside an amount is one unit of it.
+  const quantity = sign(line.quantity === 0 && lineTotal === 0 ? 0 : (line.quantity || 1))
+  // line_total is the source's own net, the booked figure, and never moves.
+  // The price and discount are fitted to it, so the row multiplies out the way
+  // the invoice code and Peppol compute it: the source's price as it states
+  // it (not rounded to öre), its percentage discount, and a discount stated as
+  // an amount or not carried read off the net (a zero net at a price is 100 %).
+  // A row with no price of its own (Visma without UnitPrice, Briox with a
+  // null price) gets the price its net implies, never a discount read off it.
+  const fitted = fitLineToNet(
+    quantity,
+    line.unitPrice?.value,
+    sign(lineTotal),
+    line.discountPercent,
+  )
+
   return {
     sort_order: index + 1,
     description: rowText(line),
-    quantity: sign(line.quantity || 1),
+    quantity,
     // The source's unit, empty included ("unspecified" in Bokio is no unit,
     // not "st"); the default only when the source said nothing.
     unit: line.unitCode ?? 'st',
-    unit_price: roundOre(line.unitPrice?.value ?? line.lineExtensionAmount.value),
+    unit_price: fitted.unitPrice,
+    // Sent only when there is one: complete_invoice_rows refuses a column it
+    // does not know, and before 20261219090000 it did not know this one.
+    ...(fitted.discountPercent > 0 ? { discount_percent: fitted.discountPercent } : {}),
     line_total: sign(lineTotal),
     // 0 rather than the old hardcoded 25 when nothing established a rate: a
     // 0 % line beside 0 kr of VAT is at least internally consistent.
@@ -1298,13 +1358,10 @@ export function mapSupplierInvoice(
     user_id: userId,
     company_id: companyId,
     supplier_id: supplierId,
-    // An empty or whitespace-only number must become NULL: as a string every
-    // number-less invoice from the same supplier would collide on the UNIQUE
-    // (company_id, supplier_id, supplier_invoice_number) index, while NULLs
-    // are treated as distinct; the column refuses it anyway
-    // (supplier_invoices_number_not_blank). A real number is kept exactly as
-    // the provider sent it: adoption matches on the stored value.
-    supplier_invoice_number: dto.invoiceNumber?.trim() ? dto.invoiceNumber : null,
+    // Preserve the provider number; use its OCR reference when that is absent.
+    // A dash means unknown; provider source receipts preserve import identity.
+    supplier_invoice_number: resolveMigrationSupplierInvoiceNumber(dto),
+
     invoice_date: dto.issueDate,
     due_date: dto.dueDate || dto.issueDate,
     received_date: dto.issueDate,

@@ -235,6 +235,56 @@ export function cashPartialBlockReason(opts: {
 }
 
 /**
+ * The one rule for a supplier invoice that has no rows: a verifikat GENERATED
+ * from the invoice books the purchase from its rows, so an invoice that holds
+ * only a header gives one with no amounts, which the engine refused only at
+ * posting (as unbalanced), after the doors had read and planned everything.
+ * No cost account or moms is guessed, as the kontantmetod cut-off carries no
+ * such invoice either (rowlessSupplierInvoices). Two verifikat are built from
+ * the rows, each refused before anything is written:
+ *
+ *   - `registration`, SI_BOOK_NO_ROWS: the faktureringsmetoden registration
+ *     (supplierInvoiceRegistrationLines: a cost line per account, the
+ *     ingående moms, and 2440 by their balance). Asked by the Bokför step
+ *     (bookSupplierInvoice), so its dry run (the kontering on the invoice)
+ *     and every door that books the registration before a payment
+ *     (registration-first.ts) refuse with it too.
+ *   - `cash_payment`, SI_CASH_NO_ROWS: the kontantmetoden payment of a
+ *     never-booked invoice (buildSupplierInvoiceCashLines: a cost line per
+ *     account, the ingående moms per rate, the payment account credited with
+ *     their sum). Rows the person writes for the payment (`ownLines`) book
+ *     what they say and read none of the invoice's rows, so they are not
+ *     refused; an invoice booked at registration is a 2440 clearing and never
+ *     reaches this (`useCashEntry` false). Asked by the bank match plan
+ *     (planSupplierBankMatch) and the mark-paid plan (planSupplierSettlement).
+ */
+type SupplierRowsItems = ReadonlyArray<unknown> | null | undefined
+type SupplierRowsRefusal<Code> = { code: Code; details: { reason: 'no_rows' } } | null
+
+export function supplierRowsRefusal(opts: {
+  verifikat: 'registration'
+  items: SupplierRowsItems
+}): SupplierRowsRefusal<'SI_BOOK_NO_ROWS'>
+export function supplierRowsRefusal(opts: {
+  verifikat: 'cash_payment'
+  useCashEntry: boolean
+  ownLines: boolean
+  items: SupplierRowsItems
+}): SupplierRowsRefusal<'SI_CASH_NO_ROWS'>
+export function supplierRowsRefusal(
+  opts:
+    | { verifikat: 'registration'; items: SupplierRowsItems }
+    | { verifikat: 'cash_payment'; useCashEntry: boolean; ownLines: boolean; items: SupplierRowsItems },
+): SupplierRowsRefusal<'SI_BOOK_NO_ROWS' | 'SI_CASH_NO_ROWS'> {
+  if (opts.verifikat === 'cash_payment' && (!opts.useCashEntry || opts.ownLines)) return null
+  if ((opts.items ?? []).length > 0) return null
+  return {
+    code: opts.verifikat === 'registration' ? 'SI_BOOK_NO_ROWS' : 'SI_CASH_NO_ROWS',
+    details: { reason: 'no_rows' },
+  }
+}
+
+/**
  * Why the pro-rata kontantmetoden builder cannot split a payment of this
  * never-booked customer invoice, or null when it can.
  *

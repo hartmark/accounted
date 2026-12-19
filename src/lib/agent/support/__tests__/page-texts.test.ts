@@ -3,6 +3,7 @@ import type { MessageTree, PageTextIndex } from '../page-text-index'
 import { isPageTextIndex } from '../page-text-index'
 import {
   examplePath,
+  loadMessageTree,
   matchRoute,
   pageParts,
   plainText,
@@ -164,6 +165,22 @@ const parts = [{ name: 'page', texts: [{ text: 'x'.repeat(40) }, { text: 'y'.rep
     expect(text).toContain('x'.repeat(40))
     expect(text).not.toContain('z'.repeat(40))
     expect(text).toContain('texter till i den här delen')
+  })
+})
+
+describe('the credit page', () => {
+  // The assistant answers "how do I credit part of an invoice" from this text.
+  // Each row's Antal is a field there, except on an invoice that can only be
+  // credited in full, where the page says why under the rows: the text says
+  // both, so the assistant never sends someone to a field that is not there.
+  it.each([
+    ['sv', 'Sänk antalet på en rad för att kreditera bara en del av fakturan', 'Vissa fakturor går bara att kreditera i sin helhet, och då står det varför under raderna.'],
+    ['en', 'Lower the quantity on a row to credit only part of the invoice', 'Some invoices can only be credited in full, and the reason is shown under the rows.'],
+  ] as const)('says in %s how to credit part of the invoice, and that some can only be credited in full', async (locale, how, exception) => {
+    const messages = await loadMessageTree(locale)
+    const help = (messages.invoice_credit as MessageTree).warning_description
+    expect(help).toContain(how)
+    expect(help).toContain(exception)
   })
 })
 

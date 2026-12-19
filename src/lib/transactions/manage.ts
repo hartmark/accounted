@@ -29,6 +29,7 @@ import { sekOfForeign } from '@/lib/bookkeeping/currency-utils'
 import type { OperationContext, OperationOutcome } from '@/lib/operations/types'
 import type { Currency } from '@/types'
 import { isImportedTransaction } from '@/lib/transactions/origin'
+import { isHeldByBank } from '@/lib/cash-accounts/held-by-bank'
 import { reenableIfUnused } from '@/lib/cash-accounts/service'
 import { normalizeIban, physicalAccountKey } from '@/lib/cash-accounts/ledger-slots'
 import { ibanLast4 } from '@/lib/cash-accounts/selection-refusal'
@@ -41,6 +42,15 @@ const TX_NOT_FOUND: Failure = { ok: false, code: 'TX_CATEGORIZE_TX_NOT_FOUND' }
 
 function failed(error: unknown): Failure {
   return { ok: false, code: 'UNKNOWN_ERROR', error }
+}
+
+/**
+ * The row's read failed: an id that is no uuid (22P02) matches no row and is
+ * not found, as before; any other failure is the read's own error, never
+ * "not found".
+ */
+function rowReadFailure(error: { code?: string | null }): Failure {
+  return error.code === '22P02' ? TX_NOT_FOUND : failed(error)
 }
 
 // ---------------------------------------------------------------------------
@@ -71,8 +81,9 @@ export async function deleteTransaction(
     .select('id, journal_entry_id, bank_connection_id, import_source')
     .eq('id', transactionId)
     .eq('company_id', companyId)
-    .single()
-  if (fetchError || !transaction) return TX_NOT_FOUND
+    .maybeSingle()
+  if (fetchError) return rowReadFailure(fetchError)
+  if (!transaction) return TX_NOT_FOUND
 
   const row = transaction as {
     id: string
@@ -151,6 +162,7 @@ interface TargetAccount {
   iban?: string | null
   enabled: boolean | null
   bank_connection_id: string | null
+  bank_connection?: { status: string | null } | null
   invoice_payee: boolean | null
 }
 
@@ -223,8 +235,9 @@ export async function updateTransaction(
     .select('id, description, original_description, currency, cash_account_id, journal_entry_id, invoice_id, supplier_invoice_id, external_id, cash_accounts(kind)')
     .eq('id', transactionId)
     .eq('company_id', companyId)
-    .single()
-  if (fetchError || !fetched) return TX_NOT_FOUND
+    .maybeSingle()
+  if (fetchError) return rowReadFailure(fetchError)
+  if (!fetched) return TX_NOT_FOUND
 
   const transaction = fetched as {
     id: string
@@ -265,13 +278,13 @@ export async function updateTransaction(
 
     const { data: account, error: accountError } = await supabase
       .from('cash_accounts')
-      .select('id, ledger_account, currency, enabled, bank_connection_id, invoice_payee, kind, iban')
+      .select('id, ledger_account, currency, enabled, bank_connection_id, bank_connection:bank_connections(status), invoice_payee, kind, iban')
       .eq('company_id', companyId)
       .eq('ledger_account', input.account_number!)
       .maybeSingle()
     if (accountError) return failed(accountError)
     if (!account) return { ok: false, code: 'TRANSACTION_MOVE_UNKNOWN_ACCOUNT' }
-    target = account as TargetAccount
+    target = account as unknown as TargetAccount
 
     // A company card stores a purchase as money out, the opposite of how the
     // card's own statement prints it (the import flips it). A row moved
@@ -319,7 +332,7 @@ export async function updateTransaction(
                 to_ledger_account: target.ledger_account,
                 // A disabled, unconnected target is turned back on first: the
                 // disable guard refuses open transactions on a hidden account.
-                reenables_account: target.enabled === false && target.bank_connection_id == null,
+                reenables_account: target.enabled === false && !isHeldByBank(target),
               },
             }
           : {}),
@@ -428,8 +441,9 @@ export async function refreshTransactionExchangeRate(
     .select('*')
     .eq('id', transactionId)
     .eq('company_id', companyId)
-    .single()
-  if (fetchError || !fetched) return TX_NOT_FOUND
+    .maybeSingle()
+  if (fetchError) return rowReadFailure(fetchError)
+  if (!fetched) return TX_NOT_FOUND
 
   const transaction = fetched as Record<string, unknown> & {
     id: string

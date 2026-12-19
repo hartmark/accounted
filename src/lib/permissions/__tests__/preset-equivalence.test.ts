@@ -20,8 +20,8 @@ import { readdirSync, readFileSync } from 'fs'
 import path from 'path'
 import { describe, expect, it } from 'vitest'
 import { INVOICER_ROUTES } from '@/lib/auth/invoicer-role'
-import { FIRST_PARTY_EXTENSIONS } from '@/lib/extensions/_generated/extension-list'
 import { SESSION_ROUTE_PARITY } from '@/lib/operations/session-route-parity'
+import { loadShippedExtensions } from '@/tests/shipped-extensions'
 import type { CompanyRole } from '@/types'
 import { isOutsideDoor, sessionRouteDoor, type DoorClass } from '../doors'
 import { PRESET_EXCEPTIONS } from '../preset-exceptions'
@@ -47,6 +47,27 @@ const HAND_ROLLED_GATES: Readonly<Record<string, Gate>> = {
   // registerParseRoute passes requireWrite from its config: the employee
   // register's parse decrypts the roster's personnummer to match rows.
   'POST /api/import/employees/parse': 'write',
+  // The bank fetch routes come from fetchBankStartRoutes, fetchSessionRoutes and fetchResourceRoutes
+  // (lib/bank-browser/routes.ts), which pass requireWrite to withRouteContext.
+  'POST /api/import/northmill': 'write',
+  'DELETE /api/import/northmill/:id': 'write',
+  'POST /api/import/northmill/:id/:resource': 'write',
+  'POST /api/import/avanza': 'write',
+  'DELETE /api/import/avanza/:id': 'write',
+  'POST /api/import/avanza/:id/:resource': 'write',
+  'DELETE /api/import/hallon/:id': 'write',
+  'POST /api/import/hallon/:id/:resource': 'write',
+  'DELETE /api/import/tele2/:id': 'write',
+  'POST /api/import/tele2/:id/:resource': 'write',
+  'DELETE /api/import/northmill-payment-inspection/:id': 'write',
+  'POST /api/import/northmill-payment-inspection/:id/:resource': 'write',
+  // northmillSessionResource (lib/payments/northmill/session-route.ts) passes requireWrite.
+  'DELETE /api/payments/northmill/session/:id': 'write',
+  'POST /api/payments/northmill/session/:id/:resource': 'write',
+  // northmillSyncResource (lib/payments/northmill/sync-route.ts) passes requireWrite.
+  'POST /api/payments/northmill/sync/:id': 'write',
+  'DELETE /api/payments/northmill/sync/:id': 'write',
+  'POST /api/payments/northmill/sync/:id/:resource': 'write',
   // The assistant: requireAuth and a membership; the handler refuses only the invoicer.
   'POST /api/agent/ask': 'reader',
   'POST /api/agent/invoke': 'reader',
@@ -58,6 +79,8 @@ const HAND_ROLLED_GATES: Readonly<Record<string, Gate>> = {
   'POST /api/company/:id/migration-reset': 'owner',
   // requireWrite at the route; loadMemberForManagement asks for the owner, as enforce_company_member_role_transitions does.
   'PATCH /api/company/members/:id': 'owner',
+  // requireWrite at the route; transfer_company_ownership refuses everyone but the owner.
+  'POST /api/company/members/:id/owner': 'owner',
   // requireWrite at the route; only the owner answers a byrå's ask to take the company in (isCompanyOwner), as companies.team_id holds.
   'POST /api/company/team-transfer/:id': 'owner',
   // requireWrite at the route; the handler (or loadMemberForManagement, loadInviteForManagement) asks for owner or admin.
@@ -145,7 +168,7 @@ function fileGate(source: string, method: string): Gate | null {
 
 const files = routeFiles()
 const extensionRoutes = new Map<string, { requireAdmin: boolean; requireWrite: boolean }>()
-for (const extension of FIRST_PARTY_EXTENSIONS) {
+for (const extension of await loadShippedExtensions()) {
   for (const route of extension.apiRoutes ?? []) {
     // The dispatcher refuses viewers on a company-context write method
     // unless the route declares viewerMay, as if it declared requireWrite.
@@ -157,24 +180,16 @@ for (const extension of FIRST_PARTY_EXTENSIONS) {
     })
   }
 }
-const loadedExtensionIds = new Set(FIRST_PARTY_EXTENSIONS.map((e) => e.id))
 
-function extensionIdOf(key: string): string | null {
-  const routePath = key.slice(key.indexOf(' ') + 1)
-  return routePath.startsWith(EXT_PREFIX) ? routePath.slice(EXT_PREFIX.length).split('/')[0] : null
-}
-
-/** Today's gate of a route, or undefined when it cannot be read here (an extension this build does not load). */
-function todayGate(key: string): Gate | null | undefined {
-  const extensionId = extensionIdOf(key)
-  if (extensionId && !loadedExtensionIds.has(extensionId)) return undefined
+/** Today's gate of a route, or null when it cannot be read. */
+function todayGate(key: string): Gate | null {
   if (Object.hasOwn(HAND_ROLLED_GATES, key)) return HAND_ROLLED_GATES[key]
-  if (extensionId) {
+  const [method, routePath] = key.split(' ')
+  if (routePath.startsWith(EXT_PREFIX)) {
     const route = extensionRoutes.get(key)
     if (!route) return null
     return route.requireAdmin ? 'admin' : route.requireWrite ? 'write' : 'none'
   }
-  const [method, routePath] = key.split(' ')
   const file = files.get(routePath)
   return file ? fileGate(readFileSync(file, 'utf8'), method) : null
 }
@@ -232,19 +247,13 @@ describe('preset equivalence with the route gates of today', () => {
 
   it('names only live routes in HAND_ROLLED_GATES', () => {
     const live = new Set(permissionRoutes.map(({ key }) => key))
-    const stale = Object.keys(HAND_ROLLED_GATES).filter((key) => {
-      const extensionId = extensionIdOf(key)
-      return !live.has(key) && (extensionId === null || loadedExtensionIds.has(extensionId))
-    })
-    expect(stale).toEqual([])
+    expect(Object.keys(HAND_ROLLED_GATES).filter((key) => !live.has(key))).toEqual([])
   })
 
   it('agrees with every gate for every role, but for the listed exceptions', () => {
     const expected = new Map<string, Set<CompanyRole>>()
     for (const { routes, roles } of EXCEPTIONS) {
       for (const key of routes) {
-        const extensionId = extensionIdOf(key)
-        if (extensionId && !loadedExtensionIds.has(extensionId)) continue
         const set = expected.get(key) ?? new Set<CompanyRole>()
         for (const role of roles) set.add(role)
         expected.set(key, set)

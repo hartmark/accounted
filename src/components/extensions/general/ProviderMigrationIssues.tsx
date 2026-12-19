@@ -1,9 +1,13 @@
 'use client'
 
+import MigrationRecordActions from './MigrationRecordActions'
+import type { ProviderMigrationStatus } from '@/lib/providers/migration-contract'
+import MigrationDifferenceTable from './MigrationDifferenceTable'
 import { useState } from 'react'
 import Link from 'next/link'
 import { useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
+import { HelpPopover } from '@/components/ui/help-popover'
 import { formatCurrency, formatDate } from '@/lib/utils'
 import {
   migrationIssueHref,
@@ -40,58 +44,64 @@ function groupByReason(issues: ProviderMigrationIssue[]): ReasonGroup[] {
 }
 
 /**
- * The records an import could not finish, each with the reason in plain
- * Swedish: the ones that never reached Accounted first, then the ones that
- * did but whose voucher link or payment could not be confirmed. Shared by the
- * review before acceptance and by the result after it, so an accepted import
- * keeps listing exactly what it left out.
+ * The records an import noted, each group with its reason in plain Swedish:
+ * the ones that did not come in first, with what to do about them, then the
+ * ones that did come in and are only worth a look. Those are never called
+ * wrong, and carry no warning colour or glyph. Shared by the review before
+ * acceptance and by the result after it, so a finished import keeps listing
+ * exactly what it noted.
  */
-export default function ProviderMigrationIssues({ issues, provider, total, truncated }: {
+export default function ProviderMigrationIssues({ issues, provider, missing, noted, truncated, jobId, onUpdated }: {
+  jobId?: string
+  onUpdated?: (status: ProviderMigrationStatus) => void
   issues: ProviderMigrationIssue[]
   provider: string | null | undefined
-  /** Records that need attention in the whole job, listed or not. */
-  total: number
+  /** Records in the whole job that did not come in, listed or not (migrationNotedCounts). */
+  missing: number
+  /** Records in the whole job that came in and were noted, listed or not. */
+  noted: number
   truncated: boolean
 }) {
   const t = useTranslations('extensions')
   const providerName = migrationProviderName(provider)
-  const missing = groupByReason(issues.filter(issue => !issue.imported))
-  const imported = groupByReason(issues.filter(issue => issue.imported))
-  const missingCount = missing.reduce((n, g) => n + g.issues.length, 0)
-  const importedCount = imported.reduce((n, g) => n + g.issues.length, 0)
   if (!issues.length) return null
   return (
     <div className="space-y-6">
-      {missing.length > 0 && <section className="space-y-3">
-        <h3 className="text-xs font-medium text-muted-foreground">
-          {t('ext_arcim_review_section_missing', { count: missingCount })}
-        </h3>
-        {missing.map(group => <ReasonBlock key={group.key} group={group} provider={providerName} />)}
+      {missing > 0 && <section className="space-y-3">
+        <h3 className="text-sm font-medium">{t('ext_arcim_review_section_missing', { count: missing })}</h3>
+        {groupByReason(issues.filter(issue => !issue.imported))
+          .map(group => <ReasonBlock key={group.key} group={group} provider={providerName} jobId={jobId} onUpdated={onUpdated} />)}
       </section>}
-      {imported.length > 0 && <section className="space-y-3">
-        <h3 className="text-xs font-medium text-muted-foreground">
-          {t('ext_arcim_review_section_imported', { count: importedCount })}
-        </h3>
-        <p className="text-[13px] text-muted-foreground">{t('ext_arcim_review_section_imported_note')}</p>
-        {imported.map(group => <ReasonBlock key={group.key} group={group} provider={providerName} />)}
+      {noted > 0 && <section className="space-y-3">
+        <div className="space-y-1">
+          <h3 className="text-sm font-medium">{t('ext_arcim_review_section_noted', { count: noted })}</h3>
+          <p className="text-[13px] text-muted-foreground">{t('ext_arcim_review_section_noted_note', { count: noted })}</p>
+        </div>
+        {groupByReason(issues.filter(issue => issue.imported))
+          .map(group => <ReasonBlock key={group.key} group={group} provider={providerName} jobId={jobId} onUpdated={onUpdated} />)}
       </section>}
       {truncated && <p className="text-[13px] text-muted-foreground">
-        {t('ext_arcim_review_truncated', { shown: issues.length, total })}
+        {t('ext_arcim_review_truncated', { shown: issues.length, total: missing + noted })}
       </p>}
     </div>
   )
 }
 
-function ReasonBlock({ group, provider }: { group: ReasonGroup; provider: string }) {
+function ReasonBlock({ group, provider, jobId, onUpdated }: { group: ReasonGroup; provider: string; jobId?: string; onUpdated?: (status: ProviderMigrationStatus) => void }) {
   const t = useTranslations('extensions')
   const [expanded, setExpanded] = useState(false)
   const shown = expanded ? group.issues : group.issues.slice(0, VISIBLE_PER_REASON)
   const hidden = group.issues.length - shown.length
   return (
     <div className="space-y-2">
-      <p className="text-sm">{t(`ext_arcim_review_reason_${group.reason}`, { provider })}</p>
+      <div className="flex items-start gap-2">
+        <p className="text-sm">{t(`ext_arcim_review_reason_${group.reason}`, { provider, count: group.issues.length })}</p>
+        {group.reason === 'noted_amount' && <HelpPopover className="shrink-0">
+          {t('ext_arcim_review_reason_noted_amount_help', { provider })}
+        </HelpPopover>}
+      </div>
       <ul className="divide-y divide-border border-y border-border">
-        {shown.map(issue => <IssueLine key={issue.id} issue={issue} />)}
+        {shown.map(issue => <IssueLine key={issue.id} issue={issue} jobId={jobId} onUpdated={onUpdated} />)}
       </ul>
       {hidden > 0 && <Button variant="ghost" onClick={() => setExpanded(true)}>
         {t('ext_arcim_review_more', { count: hidden })}
@@ -100,7 +110,7 @@ function ReasonBlock({ group, provider }: { group: ReasonGroup; provider: string
   )
 }
 
-function IssueLine({ issue }: { issue: ProviderMigrationIssue }) {
+function IssueLine({ issue, jobId, onUpdated }: { issue: ProviderMigrationIssue; jobId?: string; onUpdated?: (status: ProviderMigrationStatus) => void }) {
   const t = useTranslations('extensions')
   const label = issue.label
   const kind = t(`ext_arcim_review_record_${issue.resource}`)
@@ -123,7 +133,10 @@ function IssueLine({ issue }: { issue: ProviderMigrationIssue }) {
   const booked = issue.review?.bookedSek
   const expected = issue.review?.expectedSek
   const amounts = typeof booked === 'number' && typeof expected === 'number'
-    ? t('ext_arcim_review_amounts', { booked: formatCurrency(booked), expected: formatCurrency(expected) })
+    // On a customer invoice the booked side is what the verifikat leaves on
+    // 151x, which can be 0 for a verifikat of the full amount: name the side.
+    ? t(issue.resource === 'salesInvoices' ? 'ext_arcim_review_amounts_receivable' : 'ext_arcim_review_amounts',
+      { booked: formatCurrency(booked), expected: formatCurrency(expected) })
     : null
   const detail = [voucher, amounts].filter(Boolean).join(': ')
   return (
@@ -136,6 +149,8 @@ function IssueLine({ issue }: { issue: ProviderMigrationIssue }) {
         {facts && <span className="tabular-nums text-muted-foreground">{facts}</span>}
       </div>
       {detail && <p className="mt-1 text-xs tabular-nums text-muted-foreground">{detail}</p>}
-    </li>
+    {issue.error_code === 'MIGRATION_SOURCE_CHANGED' && <MigrationDifferenceTable resource={issue.resource} differences={issue.differences} unavailable={issue.comparisonUnavailable} />}
+      {jobId && onUpdated && <MigrationRecordActions jobId={jobId} issue={issue} onUpdated={onUpdated} />}
+      </li>
   )
 }

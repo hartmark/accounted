@@ -119,6 +119,8 @@ describe('linkSkattekontoRow', () => {
       journal_entry_id: ENTRY,
       suggested_journal_entry_id: null,
       suggested_at: null,
+      link_basis: 'user_confirmed',
+      link_evidence: null,
     })
     expect(findCalls('skattekonto_transactions', 'is')).toContainEqual(['journal_entry_id', null])
   })
@@ -174,6 +176,43 @@ describe('linkSkattekontoRow', () => {
     expect(result).toEqual({ skattekonto_transaction_id: ROW, journal_entry_id: ENTRY, via: 'lines', remainder: 0 })
   })
 
+  it("a rule never puts back a link someone took off, a person's choice may", async () => {
+    const linkAs = async (linkBasis?: { basis: 'rule_amount_date' }) => {
+      const { supabase, enqueue, findCalls } = createQueuedMockSupabase()
+      enqueue({ data: row() })
+      enqueue({ data: entry([{ account_number: '1630', debit_amount: 5000, credit_amount: 0 }]) })
+      enqueue({ data: null })
+      enqueue({ data: [{ id: ROW }] })
+      await linkSkattekontoRow(supabase as never, COMPANY, ROW, ENTRY, { account: '1630', linkBasis })
+      return findCalls('skattekonto_transactions', 'is')
+    }
+    expect(await linkAs({ basis: 'rule_amount_date' })).toEqual([['journal_entry_id', null], ['link_removed_at', null]])
+    expect(await linkAs()).toEqual([['journal_entry_id', null]])
+  })
+
+  it('a rule links only what explains the whole verifikat, a person may link one line of it', async () => {
+    const linkAs = async (linkBasis?: { basis: 'rule_amount_date' }) => {
+      const { supabase, enqueue, findCalls } = createQueuedMockSupabase()
+      enqueue({ data: row() })
+      // 5 000 in and 1 000 out: corrected after the rule read a single 5 000.
+      enqueue({
+        data: entry([
+          { account_number: '1630', debit_amount: 5000, credit_amount: 0 },
+          { account_number: '1630', debit_amount: 0, credit_amount: 1000 },
+        ]),
+      })
+      enqueue({ data: null })
+      enqueue({ data: [{ id: ROW }] })
+      const result = linkSkattekontoRow(supabase as never, COMPANY, ROW, ENTRY, { account: '1630', linkBasis })
+      return { result, updates: () => findCalls('skattekonto_transactions', 'update') }
+    }
+    const byRule = await linkAs({ basis: 'rule_amount_date' })
+    await expect(byRule.result).rejects.toMatchObject({ code: 'INVALID_CANDIDATE' })
+    expect(byRule.updates()).toHaveLength(0)
+    const byPerson = await linkAs()
+    await expect(byPerson.result).resolves.toMatchObject({ via: 'line', remainder: -1000 })
+  })
+
   it('reports a lost race when the guarded update touches no row', async () => {
     const { supabase, enqueue } = createQueuedMockSupabase()
     enqueue({ data: row() })
@@ -206,6 +245,17 @@ describe('unlinkSkattekontoRow / setSkattekontoRowIgnored', () => {
     await expect(setSkattekontoRowIgnored(supabase as never, COMPANY, ROW, true)).rejects.toMatchObject({ code: 'ALREADY_BOOKED' })
     enqueue({ data: { id: ROW, journal_entry_id: null, is_ignored: true } })
     expect(await setSkattekontoRowIgnored(supabase as never, COMPANY, ROW, true)).toEqual({ skattekonto_transaction_id: ROW, is_ignored: true })
+    expect(findCalls('skattekonto_transactions', 'update')).toHaveLength(0)
+  })
+
+  it('refuses to ignore or restore a Kronofogden-only row: it is on no work list', async () => {
+    const { supabase, enqueue, findCalls } = createQueuedMockSupabase()
+    enqueue({ data: { id: ROW, journal_entry_id: null, is_ignored: false, status: 'kronofogden' } })
+    // A code every ignore door answers with a 4xx (404), never a 500.
+    await expect(setSkattekontoRowIgnored(supabase as never, COMPANY, ROW, true)).rejects.toMatchObject({
+      code: 'TRANSACTION_NOT_FOUND',
+      message: 'Händelsen hör till Kronofogden, inte till Skatteverket, och hanteras inte här.',
+    })
     expect(findCalls('skattekonto_transactions', 'update')).toHaveLength(0)
   })
 
@@ -249,6 +299,12 @@ describe('linkSkattekontoRows (N:1)', () => {
     const updates = findCalls('skattekonto_transactions', 'update')
     expect(updates).toHaveLength(1)
     expect(updates[0][0]).toMatchObject({ journal_entry_id: ENTRY, suggested_journal_entry_id: null })
+  })
+
+  it('throws a failed read of the rows as the database error, not "not found", and writes nothing', async () => {
+    enqueue({ data: null, error: { code: '57014', message: 'canceling statement due to statement timeout' } })
+    await expect(linkSkattekontoRows(supabase as never, COMPANY, [ROW, ROW2], ENTRY)).rejects.toMatchObject({ code: '57014' })
+    expect(findCalls('skattekonto_transactions', 'update')).toEqual([])
   })
 
   it('refuses a group where a row is already linked, ignored or upcoming', async () => {
@@ -525,7 +581,13 @@ describe('linking with a remainder (a summarised verifikat, crm#1043)', () => {
     const updates = findCalls('skattekonto_transactions', 'update')
     expect(updates).toHaveLength(1)
     // The link is the FK on the rows and nothing else: no ledger table is written.
-    expect(updates[0][0]).toEqual({ journal_entry_id: ENTRY, suggested_journal_entry_id: null, suggested_at: null })
+    expect(updates[0][0]).toEqual({
+      journal_entry_id: ENTRY,
+      suggested_journal_entry_id: null,
+      suggested_at: null,
+      link_basis: 'user_confirmed',
+      link_evidence: null,
+    })
     expect(findCalls('journal_entries', 'update')).toEqual([])
     expect(findCalls('journal_entry_lines', 'update')).toEqual([])
   })
@@ -652,5 +714,36 @@ describe('an enskild firma that runs the skattekonto on 2012 (PH 175)', () => {
     expect(
       await linkSkattekontoRow(second.supabase as never, COMPANY, ROW, ENTRY, { account: '2012' }),
     ).toMatchObject({ via: 'line', remainder: 0 })
+  })
+})
+
+// A read that fails (a statement timeout) is no answer about the row or the
+// verifikat: every door throws the database error and writes nothing, never
+// TRANSACTION_NOT_FOUND / ENTRY_NOT_FOUND. An approval of an ignore used to be
+// rejected as if the row were gone, and the unlink door then went looking for
+// a settlement under the row's id.
+describe('a failed read is not "not found"', () => {
+  const timeout = { code: '57014', message: 'canceling statement due to statement timeout' }
+
+  it.each([
+    ['linkSkattekontoRow, the row', (s: never) => linkSkattekontoRow(s, COMPANY, ROW, ENTRY), [] as unknown[]],
+    ['linkSkattekontoRow, the verifikat', (s: never) => linkSkattekontoRow(s, COMPANY, ROW, ENTRY), [row()]],
+    ['linkSkattekontoRows, the verifikat', (s: never) => linkSkattekontoRows(s, COMPANY, [ROW, 'row-2'], ENTRY), [[row({ belopp_skatteverket: 3000 }), row({ id: 'row-2', belopp_skatteverket: 2000 })]]],
+    ['unlinkSkattekontoRow, the row', (s: never) => unlinkSkattekontoRow(s, COMPANY, ROW), []],
+    ['setSkattekontoRowIgnored, the row', (s: never) => setSkattekontoRowIgnored(s, COMPANY, ROW, true), []],
+  ])('%s: throws the read error and writes nothing', async (_name, run, before) => {
+    const { supabase, enqueue, findCalls } = createQueuedMockSupabase()
+    for (const data of before) enqueue({ data })
+    enqueue({ data: null, error: timeout })
+    const failed = run(supabase as never)
+    await expect(failed).rejects.toMatchObject({ code: '57014' })
+    await expect(failed).rejects.not.toBeInstanceOf(SkattekontoLinkError)
+    expect(findCalls('skattekonto_transactions', 'update')).toEqual([])
+  })
+
+  it('an id that is no uuid still answers not found', async () => {
+    const { supabase, enqueue } = createQueuedMockSupabase()
+    enqueue({ data: null, error: { code: '22P02', message: 'invalid input syntax for type uuid' } })
+    await expect(setSkattekontoRowIgnored(supabase as never, COMPANY, 'nope', true)).rejects.toMatchObject({ code: 'TRANSACTION_NOT_FOUND' })
   })
 })

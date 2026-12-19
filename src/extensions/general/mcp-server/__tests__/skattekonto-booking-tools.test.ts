@@ -63,6 +63,7 @@ vi.mock('@/extensions/general/skatteverket/lib/skattekonto-booking', async (impo
     buildSkattekontoEntry: actual.buildSkattekontoEntry,
     counterLineOf: actual.counterLineOf,
     ledgerDirectMessage: actual.ledgerDirectMessage,
+    deferralNotBookedMessage: actual.deferralNotBookedMessage,
     attachBookingSuggestions: (...a: unknown[]) => mockAttach(...a),
     findSkattekontoLedgerTwins: (...a: unknown[]) => mockTwins(...a),
     findSkattekontoLedgerHolding: async (...a: unknown[]) => {
@@ -265,6 +266,22 @@ describe('gnubok_book_skattekonto_row: validation gates', () => {
     await expect(
       single.execute({ skattekonto_transaction_id: ROW.id }, 'company-1', 'user-1', supabase as never),
     ).rejects.toMatchObject({ code: 'SKATTEKONTO_ROW_NO_RULE', message: expect.stringMatching(/motkontoregel/) })
+  })
+
+  it('answers an ended anstånd 2852 does not hold with no booking needed and the ignore tool', async () => {
+    mockAttach.mockImplementation(async (_s, _c, rows: (typeof ROW)[]) =>
+      rows.map((r) => ({ ...r, booking_suggestion: null, booking_gate: 'deferral_not_booked' })),
+    )
+    const { supabase, enqueue } = createQueuedMockSupabase()
+    enqueue({ data: { ...ROW, transaktionstext: 'Tillfälligt betalningsanstånd upphör' } })
+    await expect(
+      single.execute({ skattekonto_transaction_id: ROW.id }, 'company-1', 'user-1', supabase as never),
+    ).rejects.toMatchObject({
+      code: 'SKATTEKONTO_ROW_NO_RULE',
+      message: expect.stringMatching(/behövs ingen bokföring.*gnubok_ignore_transaction/),
+      // Ignoring is the way out, not the registry's "book it by hand".
+      remediation: { tool: 'gnubok_ignore_transaction', args: { transaction_id: ROW.id, company_id: 'company-1' } },
+    })
   })
 })
 
@@ -738,6 +755,28 @@ describe('book skattekonto tools: ledger plan guard (one monthly verifikat holds
       account_key: 'skattekonto',
       pairs: [{ external_ids: [ROW.id, 'skv-ranta-march'], journal_entry_ids: ['je-february'] }],
     })
+    expect(findCall('pending_operations', 'insert')).toBeUndefined()
+  })
+
+  it('row: two verifikat of the same amount: names both and hands the agent no link to make', async () => {
+    plannedFor(ROW.id, 'skv-ranta-march')
+    const hold = [...mockPlanned().values()][0]
+    const rival = { ...hold.entry, journal_entry_id: 'je-january', voucher_number: 4, entry_date: '2027-01-31' }
+    mockPlanned.mockReturnValue(new Map([[ROW.id, { ...hold, rivals: [rival] }]]))
+    const { supabase, enqueue, findCall } = createQueuedMockSupabase()
+    enqueue({ data: { ...ROW } })
+
+    const err = (await single
+      .execute({ skattekonto_transaction_id: ROW.id }, 'company-1', 'user-1', supabase as never)
+      .catch((e: unknown) => e)) as Refusal & { remediation?: { description?: string } }
+
+    expect(err.code).toBe('SKATTEKONTO_BOOK_LEDGER_COVER_EXISTS')
+    expect(err.message).toContain('2 verifikat på konto 1630 (B4 (2027-01-31), B7 (2027-02-28))')
+    expect(err.remediation?.tool).toBe('gnubok_list_reconciliation_items')
+    expect(err.remediation?.args).toEqual({ account_key: 'skattekonto', bucket: 'unmatched_ledger' })
+    expect(err.remediation?.description).toContain('je-january')
+    expect(err.remediation?.description).toContain('je-february')
+    expect(err.remediation?.description).toContain('Ask the user')
     expect(findCall('pending_operations', 'insert')).toBeUndefined()
   })
 

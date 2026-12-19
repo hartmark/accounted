@@ -83,11 +83,14 @@ export const POST = withRouteContext<{ params: Promise<{ id: string }> }>(
           details: { field: 'clearing_ref', message: 'clearing_ref names no clearing booking, or the row is not money in.' },
         })
       }
-      const { data: settings } = await supabase
+      const { data: settings, error: settingsError } = await supabase
         .from('company_settings')
         .select('vat_registered')
         .eq('company_id', companyId)
         .maybeSingle()
+      // Unread settings are not unknown ones: the registration decides the
+      // clearing lines' VAT.
+      if (settingsError) return errorResponse(settingsError, log, { requestId })
       const fits = await proposed.lines(
         supabase,
         companyId,
@@ -423,8 +426,16 @@ export const POST = withRouteContext<{ params: Promise<{ id: string }> }>(
       (outcome) => isCashAccountBusy(outcome.error),
     )
 
+    // A verifikat whose storno did not go through still books the row's event:
+    // said so, never answered as a plain race or a retry.
+    const orphanStandsResponse = () =>
+      errorResponseFromCode('VOUCHER_POSTED_NOT_LINKED', log, {
+        requestId,
+        details: { journal_entry_id: journalEntry.id, transaction_id: id },
+      })
+
     if (updateError) {
-      await reverseOrphanedJournalEntry(
+      const storno = await reverseOrphanedJournalEntry(
         supabase,
         companyId,
         user.id,
@@ -435,6 +446,7 @@ export const POST = withRouteContext<{ params: Promise<{ id: string }> }>(
       if (clearingBooking && clearing_ref) {
         await releaseClearingAfterOrphan(supabase, companyId, clearingBooking, clearing_ref, id, journalEntry.id, log)
       }
+      if (storno === 'stands') return orphanStandsResponse()
       return errorResponse(updateError, log, { requestId })
     }
 
@@ -442,7 +454,7 @@ export const POST = withRouteContext<{ params: Promise<{ id: string }> }>(
       // CAS guard: another request linked this transaction after our read. The
       // posted orphan is immutable, so compensate through the engine with a
       // storno entry instead of overwriting the winning journal entry link.
-      await reverseOrphanedJournalEntry(
+      const storno = await reverseOrphanedJournalEntry(
         supabase,
         companyId,
         user.id,
@@ -453,6 +465,7 @@ export const POST = withRouteContext<{ params: Promise<{ id: string }> }>(
       if (clearingBooking && clearing_ref) {
         await releaseClearingAfterOrphan(supabase, companyId, clearingBooking, clearing_ref, id, journalEntry.id, log)
       }
+      if (storno === 'stands') return orphanStandsResponse()
       return errorResponseFromCode('TX_CATEGORIZE_RACE', log, { requestId })
     }
 

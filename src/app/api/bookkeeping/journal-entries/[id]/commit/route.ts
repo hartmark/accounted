@@ -31,12 +31,17 @@ export const POST = withRouteContext<{ params: Promise<{ id: string }> }>(
     // A typed draft (the voucher form's "spara som utkast", an agent's or an
     // API draft) meets the same booking-time warnings as a direct posting;
     // drafts other flows generate keep their own checks.
-    const { data: draft } = await supabase
+    const { data: draft, error: draftError } = await supabase
       .from('journal_entries')
       .select('entry_date, description, source_type, lines:journal_entry_lines(account_number, debit_amount, credit_amount)')
       .eq('id', id)
       .eq('company_id', companyId)
       .maybeSingle()
+    // Unread is not "no typed draft": the engine would post it without the warnings.
+    if (draftError) {
+      log.error('draft read failed before posting', draftError, { entryId: id })
+      return errorResponseFromCode('BOOKKEEPING_DATABASE_ERROR', log, { requestId })
+    }
     let posted: PostDraftResult
     try {
       posted = await postDraftVoucher({
@@ -57,7 +62,11 @@ export const POST = withRouteContext<{ params: Promise<{ id: string }> }>(
       throw err
     }
     if (!posted.ok) return errorResponseFromCode(posted.code, log, { details: { ...posted.details }, requestId })
-    return NextResponse.json({ data: posted.entry })
+    // Skattekonto rows the edited draft no longer booked were released before
+    // the commit (lib/skatteverket/skattekonto-draft-release.ts): said with
+    // the posted verifikat, so the page can tell the person.
+    const released = posted.skattekontoRowsReleased
+    return NextResponse.json({ data: released ? { ...posted.entry, skattekonto_rows_released: released } : posted.entry })
   },
   { requireWrite: true, uuidParams: { id: 'JOURNAL_ENTRY_NOT_FOUND' } },
 )

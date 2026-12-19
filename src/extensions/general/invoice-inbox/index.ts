@@ -1,6 +1,9 @@
 import type { Extension, ExtensionContext } from '@/lib/extensions/types'
 import { routeClassifiedDocument } from './lib/route-from-arkiv'
 import { isArkivSectionEnabled } from '@/lib/arkiv/flag'
+import { isInflowSorterEnabled } from '@/lib/env/inflow-sorter-switch'
+import { INBOX_ITEM_SORTED_PLACE } from '@/lib/intake/sorted-place'
+import { sortInboxItem } from '@/lib/operations/inbox-sort'
 import type { EventPayload } from '@/lib/events/types'
 import { createServiceClientNoCookies } from '@/lib/auth/api-keys'
 const extensionLog = createLogger('invoice-inbox')
@@ -32,47 +35,39 @@ import { readInboxPairings, type ListedItem } from '@/lib/operations/inbox-pairi
 import { sameInvoiceItems, type SameInvoiceItem } from '@/lib/inkorg/same-invoice'
 import { readSameFileOnEntry, type SameFileOnEntry } from '@/lib/inkorg/same-file'
 import { readInboxBankMatch, readInboxBankMatches, storedNoMatchReason, type BankMatch, type BankMatchItemRow } from '@/lib/documents/inbox-bank-match'
-import { NO_ATTACHMENTS_ERROR, rejectedTypeError } from '@/lib/documents/inbox-error-text'
 import { readCardKnown, readCardOf, readKnownCards } from '@/lib/documents/bank-match/known-cards'
 import type { ReadingItemRow } from '@/lib/documents/reading/resolve'
 import type { DocumentReading } from '@/lib/documents/reading/types'
 import {
   uploadAndExtract,
   processArchivedDocument,
-  sanitiseFilename,
-  sanitiseMime,
   isSandboxCompany,
   MAX_FILE_SIZE,
   UPLOAD_ALLOWED_MIME_TYPES,
-  EMAIL_ALLOWED_MIME_TYPES,
-  ensureHtmlDocument,
 } from './lib/upload-and-extract'
-import {
-  contentIdsReferencedByHtml,
-  emailBodyToText,
-  isSignatureImage,
-  isSubstantiveBody,
-  normaliseContentId,
-  renderEmailBodyUnderlag,
-} from './lib/email-body-underlag'
 import { fileInboxDelivery } from './lib/inbox-delivery'
-import type { RenderedEmailBodyUnderlag } from './lib/email-body-underlag'
-import { recordInboundMailArrivals } from './lib/inbound-arrival'
+import { fileReceivedMail } from './lib/file-received-mail'
+import { answerSavedMailFromStorage, answerSavedMailUpload, receivedMailFromEml, savedMailTooLargeResponse } from './lib/saved-mail'
+import { MAX_RAW_EMAIL_BYTES } from './lib/inbound-arrival'
+import { uploadRateLimitedResponse } from './lib/upload-rate-limited'
+import { isSavedMailFile, SAVED_MAIL_TYPE } from '@/lib/documents/upload-types'
+import { RESEND_INBOUND_DOOR, receivedMailFromResend } from './lib/resend-received-mail'
 import { recordDocumentArrival } from '@/lib/intake/arrivals'
+import { withUploadPlace } from '@/lib/inkorg/underlag-place-read'
+import {
+  FILE_RECEIVED_MAIL_SERVICE,
+  RECEIVED_MAIL_FROM_EML_SERVICE,
+  type ReceivedMailRouting,
+} from '@/lib/intake/received-mail'
 import {
   verifyInboundWebhook,
   fetchReceivingEmail,
-  fetchInboundAttachment,
   inboundRecipients,
   extractSharedRecipientsForDomain,
   groupSharedRecipientsByInbox,
   resolveKindHintForTags,
   splitKnownInboxTags,
-  type InboxKindHint,
   isEmailReceivedEvent,
-  baseContentType,
-  isMailMachineryPart,
-  isPlainTextPart,
   mayRedeliverOverMinuteCap,
   ResendSignatureError,
 } from './lib/resend-inbound'
@@ -87,8 +82,6 @@ import {
   composeInboxAddress,
 } from './lib/inbox-provisioning'
 import { inboxAddressCarriesName } from '@/lib/documents/inbox-address'
-import { hasSIEFileExtension } from '@/lib/import/sie-file-extensions'
-import { declaredDocumentType } from '@/lib/documents/upload-types'
 import { errorResponseFromCode } from '@/lib/errors/get-structured-error'
 import { toError } from '@/lib/errors/to-error'
 import { roundOre } from '@/lib/money'
@@ -140,17 +133,23 @@ import {
   INBOUND_MAIL_HISTORY_MAX_DAYS,
   readInboundMailHistory,
 } from '@/lib/inkorg/inbound-mail-history'
-import { checkInboxUploadRateLimit, type InboxLimitResult } from '@/lib/rate-limits/inbox'
+import { checkInboxUploadRateLimit } from '@/lib/rate-limits/inbox'
 import type { InvoiceExtractionResult } from '@/types'
 
-/** Documents downloaded and extracted per mail. */
-const MAX_ATTACHMENTS_PER_EMAIL = 20
-/**
- * Parts looked at per mail, signature images included. They cost no download,
- * but each leaves an outcome in the mail's history event, so a mail of
- * thousands of tiny images is bounded here.
- */
-const MAX_PARTS_PER_EMAIL = 100
+/** The columns the inbox list reads of each item. */
+const INBOX_LIST_COLUMNS = `
+  id, status, source, created_at, extracted_data,
+  matched_supplier_id, document_id, email_from, email_subject,
+  email_received_at, email_body_text, error_message,
+  created_supplier_invoice_id,
+  matched_transaction_id, created_journal_entry_id,
+  resend_email_id, extraction_skipped, channel_context, kind_hint,
+  routed_to_arkiv_at, routed_doc_type,
+  bank_match_transaction_id, bank_match_basis, bank_match_evidence_level, bank_match_source_key,
+  bank_match_checked_at`
+const INBOX_LIST_SELECT = `${INBOX_LIST_COLUMNS}, ${INBOX_ITEM_DOCUMENT_HOLD}`
+/** The same, with the inflow sorter's decision (lib/intake/sorter.ts), for a company it is on for. */
+const INBOX_LIST_SORTED_SELECT = `${INBOX_LIST_COLUMNS}, ${INBOX_ITEM_SORTED_PLACE}, ${INBOX_ITEM_DOCUMENT_HOLD}`
 
 /** POST /inbox/rotate: an empty body rotates; keep_previous renames. */
 const RotateInboxSchema = z.object({ keep_previous: z.boolean().optional() }).strict()
@@ -293,6 +292,12 @@ export const invoiceInboxExtension: Extension = {
   services: {
     // The v1 partner door, POST /api/v1/companies/{id}/inbox-items.
     fileInboxDelivery,
+    // Every mail door: one received mail becomes documents
+    // (lib/intake/received-mail.ts).
+    [FILE_RECEIVED_MAIL_SERVICE]: fileReceivedMail,
+    // A whole message (.eml) read into the mail a door hands on: a saved
+    // mail's upload, and a connected mailbox's reader (extensions/general/mail).
+    [RECEIVED_MAIL_FROM_EML_SERVICE]: receivedMailFromEml,
   },
 
   eventHandlers: [
@@ -325,32 +330,19 @@ export const invoiceInboxExtension: Extension = {
       handler: async (request: Request, ctx: ExtensionContext) => {
         // Per-company rate limit (30/min, 500/day). Defense against script
         // floods and compromised sessions; never hit by real users in normal
-        // monthly receipt-clearing.
+        // monthly receipt-clearing. Checked before the body is read, so a
+        // refused request costs no parsing.
         const limit = await checkInboxUploadRateLimit(ctx.supabase, ctx.companyId)
-        if (!limit.ok) {
-          return NextResponse.json(
-            {
-              error: {
-                code: 'RATE_LIMITED',
-                message:
-                  limit.scope === 'minute'
-                    ? 'För många uppladdningar på kort tid. Försök igen om en stund.'
-                    : 'Dagsgränsen för uppladdningar är nådd. Försök igen imorgon.',
-                message_en:
-                  limit.scope === 'minute'
-                    ? 'Too many uploads in a short time. Try again in a moment.'
-                    : 'The daily upload limit has been reached. Try again tomorrow.',
-              },
-              retry_after: limit.retryAfterSec,
-            },
-            { status: 429, headers: { 'Retry-After': String(limit.retryAfterSec ?? 60) } },
-          )
-        }
+        if (!limit.ok) return uploadRateLimitedResponse(limit)
 
         const formData = await request.formData().catch(() => null) // unreadable multipart has no file: the 400 below
         const file = formData?.get('file') as File | null
 
         if (!file) return errorResponseFromCode('INBOX_UPLOAD_NO_FILE', ctx.log)
+        // A saved mail (.eml) is filed as the mail it is, through the mail
+        // doors' function, as the person's own upload (lib/saved-mail.ts),
+        // which is told this request has paid its quota above.
+        if (isSavedMailFile(file)) return answerSavedMailUpload(ctx, file)
         if (file.size > MAX_FILE_SIZE) {
           return errorResponseFromCode('INBOX_UPLOAD_TOO_LARGE', ctx.log, {
             messageSv: `Filen är för stor. Maxstorlek är ${MAX_FILE_SIZE / 1024 / 1024} MB.`,
@@ -389,7 +381,9 @@ export const invoiceInboxExtension: Extension = {
             inboxItemId: result.inbox_item_id,
             fetchedBy: { type: 'user', user_id: ctx.userId },
           })
-          return NextResponse.json({ data: result })
+          // Where the item is now, for the answer the person gets: the inbox for a new
+          // file, wherever the earlier item is for one the company already had.
+          return NextResponse.json({ data: await withUploadPlace(ctx.supabase, ctx.companyId, result) })
         } catch (error) {
           // A file whose bytes are not the type it claims is the person's,
           // a 400 (DOC_UPLOAD_INVALID_CONTENT), not a failure of ours.
@@ -413,38 +407,24 @@ export const invoiceInboxExtension: Extension = {
       path: '/upload/create',
       handler: async (request: Request, ctx: ExtensionContext) => {
         const limit = await checkInboxUploadRateLimit(ctx.supabase, ctx.companyId)
-        if (!limit.ok) {
-          return NextResponse.json(
-            {
-              error: {
-                code: 'RATE_LIMITED',
-                message:
-                  limit.scope === 'minute'
-                    ? 'För många uppladdningar på kort tid. Försök igen om en stund.'
-                    : 'Dagsgränsen för uppladdningar är nådd. Försök igen imorgon.',
-                message_en:
-                  limit.scope === 'minute'
-                    ? 'Too many uploads in a short time. Try again in a moment.'
-                    : 'The daily upload limit has been reached. Try again tomorrow.',
-              },
-              retry_after: limit.retryAfterSec,
-            },
-            { status: 429, headers: { 'Retry-After': String(limit.retryAfterSec ?? 60) } },
-          )
-        }
+        if (!limit.ok) return uploadRateLimitedResponse(limit)
 
         const parsed = await validateBody(request, CreateSignedUploadSchema)
         if (!parsed.success) return parsed.response
         const { file_name: fileName, mime_type: mimeType, size_bytes: sizeBytes } = parsed.data
 
-        if (!UPLOAD_ALLOWED_MIME_TYPES.has(mimeType)) {
+        // A saved mail over the platform's body limit goes this way too, under
+        // its own limit (the intake address's for a whole mail), and is filed
+        // as the mail it is on completion (answerSavedMailFromStorage).
+        if (mimeType === SAVED_MAIL_TYPE) {
+          if (sizeBytes > MAX_RAW_EMAIL_BYTES) return savedMailTooLargeResponse(ctx)
+        } else if (!UPLOAD_ALLOWED_MIME_TYPES.has(mimeType)) {
           return errorResponseFromCode('INBOX_UPLOAD_UNSUPPORTED_TYPE', ctx.log, {
             requestId: ctx.requestId,
             messageSv: `Filtypen stöds inte: ${mimeType}. Tillåtna format: PDF, JPEG, PNG, HEIC och WebP.`,
             messageEn: `Unsupported file type: ${mimeType}. Allowed: PDF, JPEG, PNG, HEIC, WebP.`,
           })
-        }
-        if (sizeBytes > MAX_FILE_SIZE) {
+        } else if (sizeBytes > MAX_FILE_SIZE) {
           return errorResponseFromCode('INBOX_UPLOAD_TOO_LARGE', ctx.log, {
             requestId: ctx.requestId,
             messageSv: `Filen är för stor. Maxstorlek är ${MAX_FILE_SIZE / 1024 / 1024} MB.`,
@@ -487,6 +467,15 @@ export const invoiceInboxExtension: Extension = {
         if (!parsed.success) return parsed.response
         const { upload_id: uploadId, file_name: fileName, mime_type: mimeType } = parsed.data
 
+        // A saved mail is read back and filed as the mail it is, never archived as one document.
+        if (mimeType === SAVED_MAIL_TYPE) {
+          try {
+            return await answerSavedMailFromStorage(ctx, uploadId, fileName)
+          } catch (error) {
+            return uploadFailureResponse(error, ctx, 'upload/complete')
+          }
+        }
+
         // The declared type drives the magic-byte check on completion, so
         // it is gated exactly like the multipart route's file.type.
         if (!UPLOAD_ALLOWED_MIME_TYPES.has(mimeType)) {
@@ -502,7 +491,7 @@ export const invoiceInboxExtension: Extension = {
           // dropped) must return the item that already exists, not file a
           // second one. The document id IS the upload id.
           const existing = await findInboxItemForDocument(ctx.supabase, ctx.companyId, uploadId)
-          if (existing) return NextResponse.json({ data: existing })
+          if (existing) return NextResponse.json({ data: await withUploadPlace(ctx.supabase, ctx.companyId, existing) })
 
           const completed = await completePendingDocumentUpload(
             ctx.supabase,
@@ -541,7 +530,9 @@ export const invoiceInboxExtension: Extension = {
             inboxItemId: result.inbox_item_id,
             fetchedBy: { type: 'user', user_id: ctx.userId },
           })
-          return NextResponse.json({ data: result })
+          // Where the item is now, for the answer the person gets: the inbox for a new
+          // file, wherever the earlier item is for one the company already had.
+          return NextResponse.json({ data: await withUploadPlace(ctx.supabase, ctx.companyId, result) })
         } catch (error) {
           return uploadFailureResponse(error, ctx, 'upload/complete')
         }
@@ -561,21 +552,15 @@ export const invoiceInboxExtension: Extension = {
         // is read, paged; ?limit asks for the newest N only (at most 1,000).
         const limitParam = Number(url.searchParams.get('limit'))
         const limit = Number.isInteger(limitParam) && limitParam >= 1 ? Math.min(limitParam, 1000) : null
+        // The inflow sorter's decision rides on each row only where it is on: elsewhere nothing new is read and the lists read as before.
+        const sorter = isInflowSorterEnabled(ctx.companyId)
 
         const itemsQuery = () => {
-          let query = ctx.supabase
-            .from('invoice_inbox_items')
-            .select(`
-              id, status, source, created_at, extracted_data,
-              matched_supplier_id, document_id, email_from, email_subject,
-              email_received_at, email_body_text, error_message,
-              created_supplier_invoice_id,
-              matched_transaction_id, created_journal_entry_id,
-              resend_email_id, extraction_skipped, channel_context, kind_hint,
-              routed_to_arkiv_at, routed_doc_type,
-              bank_match_transaction_id, bank_match_basis, bank_match_evidence_level, bank_match_source_key,
-              bank_match_checked_at, ${INBOX_ITEM_DOCUMENT_HOLD}
-            `)
+          let query = (
+            sorter
+              ? ctx.supabase.from('invoice_inbox_items').select(INBOX_LIST_SORTED_SELECT)
+              : ctx.supabase.from('invoice_inbox_items').select(INBOX_LIST_SELECT)
+          )
             .eq('company_id', ctx.companyId)
             .order('created_at', { ascending: false })
             .order('id', { ascending: true })
@@ -987,6 +972,8 @@ export const invoiceInboxExtension: Extension = {
         if (outcome.dryRun) return NextResponse.json({ data: outcome.preview })
         // A corrected amount, OCR or giro can pair another bank row, or none.
         await proposeBankMatchForInboxItem(ctx.supabase, ctx.companyId, id, extensionLog)
+        // And it can change where the item belongs: the inflow sorter reads it again. Never throws.
+        await sortInboxItem(ctx.supabase, ctx.companyId, id, extensionLog)
         return NextResponse.json({ data: outcome.data })
       },
     },
@@ -1038,6 +1025,7 @@ export const invoiceInboxExtension: Extension = {
         try {
           body = await request.json()
         } catch {
+          // Not JSON: a 400 before anything is read or written.
           return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 })
         }
         if (!body.transaction_id || typeof body.transaction_id !== 'string') {
@@ -1257,6 +1245,8 @@ export const invoiceInboxExtension: Extension = {
 
           // The new reading may be paid by another bank row, or by none.
           await proposeBankMatchForInboxItem(ctx.supabase, ctx.companyId, id, extensionLog)
+          // And it may belong somewhere else: the inflow sorter reads it again. Never throws.
+          await sortInboxItem(ctx.supabase, ctx.companyId, id, extensionLog)
 
           return NextResponse.json({ data: { extracted_data: extracted } })
         } catch (error) {
@@ -1279,7 +1269,10 @@ export const invoiceInboxExtension: Extension = {
       handler: async (_request: Request, ctx: ExtensionContext) => {
         const domain = process.env.RESEND_INBOUND_DOMAIN
         if (!domain) {
-          return NextResponse.json({ error: 'RESEND_INBOUND_DOMAIN not configured' }, { status: 503 })
+          // An install without inbound email is a setting, not an outage: a
+          // 503 here counted every page view as a server error. No address
+          // exists and none can be created, so callers offer neither.
+          return NextResponse.json({ data: { address: null, configured: false } })
         }
 
         try {
@@ -1289,7 +1282,10 @@ export const invoiceInboxExtension: Extension = {
           }
           // Read alongside, never a reason to fail the address: null when unread.
           const [previous, company] = await Promise.all([
-            listPreviousInboxes(ctx.supabase, ctx.companyId).catch(() => null),
+            listPreviousInboxes(ctx.supabase, ctx.companyId).catch((error: unknown) => {
+              ctx.log.warn('previous inbox addresses not read', { error: error instanceof Error ? error.message : String(error) })
+              return null
+            }),
             ctx.supabase.from('companies').select('name').eq('id', ctx.companyId).maybeSingle(),
           ])
           const companyName = (company.data as { name?: string } | null)?.name
@@ -1336,6 +1332,7 @@ export const invoiceInboxExtension: Extension = {
           try {
             body = JSON.parse(raw)
           } catch {
+            // Not JSON: a 400 before the address is touched.
             return NextResponse.json({ error: 'Ogiltig begäran.' }, { status: 400 })
           }
         }
@@ -1444,17 +1441,7 @@ export const invoiceInboxExtension: Extension = {
         // read (#2181): one mail can name the same inbox under two tags, or
         // two inboxes at once, and reading only the first lost the rest with
         // no trace.
-        interface InboundTarget {
-          companyId: string
-          inboxId: string | null
-          /** The documented tags (+lev / +ver) that reached this inbox. */
-          tags: string[]
-          /** Tags outside the documented set: counted, never stored. */
-          unknownTagCount: number
-          kindHint: InboxKindHint | null
-          tagConflict: boolean
-        }
-        const targets: InboundTarget[] = []
+        const targets: ReceivedMailRouting[] = []
         let sharedInboxStatus: string | null = null
         let localPart: string | null = null
 
@@ -1546,128 +1533,19 @@ export const invoiceInboxExtension: Extension = {
           return NextResponse.json({ error: `Fetch failed: ${message}` }, { status: 500 })
         }
 
-        const bodyText = fullEmail.text ?? null
-        const rawAttachments = fullEmail.attachments ?? []
-
-        // Per-email caps. 20 documents covers any legitimate batched
-        // supplier email; an attacker stuffing 500 PDFs into one message
-        // gets truncated and a single history event records the drop. The
-        // document cap is applied after the signature images below are set
-        // aside: they are never downloaded, and counting them let a mail's
-        // logos push its last receipts past the cap.
-        const totalAttachments = rawAttachments.length
-        const attachments = rawAttachments.slice(0, MAX_PARTS_PER_EMAIL)
-
-        // Signature-sized inline images (logos, tracking pixels, mail-client
-        // decorations) are never underlag on their own (#2751). Resend lists
-        // them as attachments, so a forwarded receipt whose text was the
-        // receipt took the attachment path on their account: the logo got
-        // filed and extracted, the body was never looked at. They are ignored
-        // next to real documents, and the mail is filed by its body when they
-        // are all it carries.
-        //
-        // Inline means the body shows the image, not what its disposition
-        // says: Booking.com marks its logos `attachment` and embeds them by
-        // content id, which filed each logo and lost the receipt text. The
-        // HTML above has those references rewritten to data: URIs (the form
-        // the body document embeds), so the references are read from the cid
-        // form, fetched only when a small image with a content id is not
-        // already inline.
-        let embeddedIds = new Set<string>()
-        if (attachments.some((att) => !!att.content_id && !isSignatureImage(att) && isSignatureImage({ ...att, embedded: true }))) {
-          try {
-            embeddedIds = contentIdsReferencedByHtml((await fetchReceivingEmail(email_id, { htmlFormat: 'cid' })).html)
-          } catch (err) {
-            // The images are then classified by disposition alone: filed as
-            // documents the user can discard, never lost.
-            console.warn('[invoice-inbox/inbound] cid-form fetch failed:', err)
-          }
-        }
-        const isSignature = (att: (typeof attachments)[number]) =>
-          isSignatureImage({ ...att, embedded: embeddedIds.has(normaliseContentId(att.content_id)) })
-        const signatureImages = attachments.filter(isSignature)
-        const documentAttachments = attachments
-          .filter((att) => !isSignature(att))
-          .slice(0, MAX_ATTACHMENTS_PER_EMAIL)
-        const processedCount = signatureImages.length + documentAttachments.length
-        const truncatedCount = totalAttachments - processedCount
-
-        // The body rendering does not depend on the receiving inbox: one mail
-        // addressed to several inboxes renders once.
-        let bodyUnderlag: Promise<RenderedEmailBodyUnderlag | null> | undefined
-        const renderBodyUnderlag = () =>
-          (bodyUnderlag ??= renderEmailBodyUnderlag(
-            {
-              from,
-              to,
-              subject,
-              receivedAt: created_at,
-              messageId: message_id,
-              html: fullEmail.html,
-              text: fullEmail.text,
-            },
-            // A note next to signature images ("Skickat från min iPhone") is
-            // not a receipt; a body with nothing else is archived as before.
-            { requireSubstantive: signatureImages.length > 0 },
-          ))
-
-        type AttachmentResult = {
-          attachment_id: string
-          inbox_item_id?: string
-          /** The proposal an SIE file became, in Att godkänna; it has no inbox item. */
-          pending_operation_id?: string
-          error?: string
-          duplicate?: boolean
-        }
-        /**
-         * What became of one attachment, for the mail's history event. Codes
-         * only: the free-text error and the filename stay out of
-         * processing_history (append-only, outside the erasure path).
-         * 'ignored' is a signature image, or a text/plain part or a part the
-         * mail carries for its own sake (an invite, a mail signature) next to
-         * other parts (reason says which): never downloaded, never a row.
-         * 'proposed' is an SIE file whose verifikat wait in Att godkänna.
-         * 'filed' with reason 'already_on_verifikat' is a file the company had
-         * on a verifikat before, outside the inbox: its item is booked at
-         * birth, so only the mail's history can name it.
-         */
-        type AttachmentOutcome = {
-          id: string
-          outcome: 'filed' | 'proposed' | 'duplicate' | 'rejected' | 'failed' | 'ignored'
-          inbox_item_id?: string
-          pending_operation_id?: string
-          reason?: string
-          mime?: string
-          /** The error row this filing replaced: a redelivery's, or an overlapping delivery's (BFL 5 kap 5 §: the replacement leaves a trace). */
-          replaced_item_id?: string
-        }
-        type TargetOutcome = {
-          processed: number
-          reason?: string
-          inbox_item_id?: string
-          results?: AttachmentResult[]
-          attachments: AttachmentOutcome[]
-        }
-
-        // Per-company rate limit (30/min, 500/day), every inbox before any is
-        // processed. Same Postgres-backed RPC as /upload; a refused call takes
-        // its increment back, so a redelivery spends no budget.
-        const limits = new Map<string, InboxLimitResult>()
-        for (const target of targets) {
-          limits.set(target.companyId, await checkInboxUploadRateLimit(serviceSupabase, target.companyId))
-        }
-        // Over the minute cap, a young mail goes back to Resend (429), whose
-        // next attempt lands after the window has turned. Dropping it lost 12
-        // of 42 receipts an agent forwarded in 20 seconds, with nothing in the
-        // Inkorg to show for them (crm#1783). The whole mail goes back, for
-        // every inbox, so the redelivery files it once each with one record;
-        // nothing is recorded for this attempt. Past the redelivery window,
-        // and on the day cap, the mail is dropped and recorded as before.
-        const redeliverAfter = [...limits.values()].find(
-          (limit) => !limit.ok && limit.scope === 'minute' && mayRedeliverOverMinuteCap(created_at),
-        )
-        if (redeliverAfter) {
-          const retryAfterSec = redeliverAfter.retryAfterSec ?? 60
+        // What the mail becomes for each company: lib/file-received-mail.ts,
+        // the same for every mail door. Resend redelivers a mail it is
+        // handed back while the mail is young.
+        const filed = await fileReceivedMail(serviceSupabase, {
+          mail: receivedMailFromResend({ email_id, from, to, subject, message_id, created_at }, fullEmail),
+          dedupeKey: email_id,
+          door: RESEND_INBOUND_DOOR,
+          targets: targets.map((target) => ({ ...target, userId: owners.get(target.companyId)! })),
+          notProcessed: deferredTargets,
+          mayHandBack: () => mayRedeliverOverMinuteCap(created_at),
+        })
+        if (filed.handedBack) {
+          const { retryAfterSec } = filed
           console.warn('[invoice-inbox/inbound] Minute cap reached, asking Resend to redeliver', {
             targets: targets.length,
             retryAfterSec,
@@ -1677,748 +1555,10 @@ export const invoiceInboxExtension: Extension = {
             { status: 429, headers: { 'Retry-After': String(retryAfterSec) } },
           )
         }
-
-        const processForTarget = async (target: InboundTarget): Promise<TargetOutcome> => {
-          const { companyId, kindHint } = target
-          const userId = owners.get(companyId)!
-          const attachmentOutcomes: AttachmentOutcome[] = []
-
-          const limit = limits.get(companyId) ?? { ok: true }
-          if (!limit.ok) {
-            try {
-              await appendProcessingHistory({
-                companyId,
-                correlationId: email_id,
-                aggregateType: 'System',
-                aggregateId: email_id,
-                eventType: 'RateLimitedDropped',
-                // No `from` / `subject`: processing_history is append-only
-                // (UPDATE is trigger-blocked) and outside the archive's erasure
-                // path, so the sender address and the free-text subject may not
-                // land here. correlationId is the Resend email_id, which reaches
-                // both through invoice_inbox_items.
-                payload: {
-                  scope: limit.scope,
-                  retry_after_sec: limit.retryAfterSec,
-                  attachment_count: rawAttachments.length,
-                },
-                actor: { type: 'system', id: 'resend-inbound' },
-                occurredAt: new Date(),
-              })
-            } catch (err) {
-              console.error('[invoice-inbox/inbound] RateLimitedDropped append failed:', err)
-            }
-            return { processed: 0, reason: 'rate_limited', attachments: [] }
-          }
-
-          if (truncatedCount > 0) {
-            try {
-              await appendProcessingHistory({
-                companyId,
-                correlationId: email_id,
-                aggregateType: 'System',
-                aggregateId: email_id,
-                eventType: 'AttachmentsTruncated',
-                // Counts only, for the same reason as RateLimitedDropped above.
-                payload: {
-                  total: totalAttachments,
-                  processed: processedCount,
-                  dropped: truncatedCount,
-                },
-                actor: { type: 'system', id: 'resend-inbound' },
-                occurredAt: new Date(),
-              })
-            } catch (err) {
-              console.error('[invoice-inbox/inbound] AttachmentsTruncated append failed:', err)
-            }
-          }
-
-          const ignoredOutcomes: AttachmentOutcome[] = signatureImages.map((att) => ({
-            id: att.id,
-            outcome: 'ignored' as const,
-            reason: 'signature_image',
-            mime: sanitiseMime(att.content_type),
-          }))
-
-          // The mail body as its own underlag: rendered to a PDF with the
-          // received parts embedded and run through the normal extract
-          // pipeline. Null when there is nothing to file (an empty body, a
-          // mail-client note next to signature images, a render or upload
-          // failure): the caller decides what stays behind then.
-          const fileEmailBody = async (): Promise<{ inbox_item_id: string; duplicate: boolean } | null> => {
-            let bodyDoc: RenderedEmailBodyUnderlag | null = null
-            try {
-              bodyDoc = await renderBodyUnderlag()
-            } catch (err) {
-              console.error('[invoice-inbox/inbound] Email-body rendering failed:', err)
-            }
-            if (!bodyDoc || bodyDoc.buffer.byteLength > MAX_FILE_SIZE) return null
-            // Resend retries the webhook on failure: a retry after success
-            // must not duplicate the body document. Body items carry the
-            // email_id with a NULL attachment id. Scoped to the company:
-            // one mail to two inboxes files once per inbox (#2181).
-            // limit(1), not maybeSingle: a NULL attachment id is outside the
-            // unique index, so two overlapping deliveries can each file a
-            // body, and maybeSingle then errored on every later delivery,
-            // read as "none" and filed one more copy each time. A lookup
-            // that fails, fails closed: the 500 makes Resend redeliver.
-            const { data: existingBodies, error: existingBodyError } = await serviceSupabase
-              .from('invoice_inbox_items')
-              .select('id')
-              .eq('company_id', companyId)
-              .eq('resend_email_id', email_id)
-              .is('resend_attachment_id', null)
-              .limit(1)
-            if (existingBodyError) throw new Error(`Body dedupe lookup failed: ${existingBodyError.message}`)
-            const existingBody = (existingBodies as Array<{ id: string }> | null)?.[0]
-            if (existingBody) return { inbox_item_id: existingBody.id, duplicate: true }
-            try {
-              const result = await uploadAndExtract(
-                serviceSupabase,
-                userId,
-                companyId,
-                bodyDoc,
-                'email',
-                {
-                  from,
-                  subject,
-                  receivedAt: created_at,
-                  messageId: message_id,
-                  bodyText,
-                  resendEmailId: email_id,
-                  kindHint,
-                }
-              )
-              return { inbox_item_id: result.inbox_item_id, duplicate: false }
-            } catch (err) {
-              console.error('[invoice-inbox/inbound] Email-body document failed:', err)
-              return null
-            }
-          }
-
-          if (documentAttachments.length === 0) {
-            // Body-only mail: for app-store, SaaS and travel receipts the body
-            // IS the receipt, and often the only underlag the user has. Filed
-            // instead of dead-ending in an error row. An empty body, or a
-            // mail-client note next to signature images, keeps the error row:
-            // there is nothing to archive.
-            const body = await fileEmailBody()
-            if (body?.duplicate) {
-              return { processed: 0, reason: 'email_body_duplicate', inbox_item_id: body.inbox_item_id, attachments: [] }
-            }
-            if (body) {
-              return { processed: 1, reason: 'email_body', inbox_item_id: body.inbox_item_id, attachments: ignoredOutcomes }
-            }
-            // Fall through to the error row so the mail never vanishes.
-            await serviceSupabase.from('invoice_inbox_items').insert({
-              company_id: companyId,
-              user_id: userId,
-              status: 'error',
-              source: 'email',
-              email_from: from,
-              email_subject: subject,
-              email_received_at: created_at,
-              email_body_text: bodyText,
-              resend_email_id: email_id,
-              kind_hint: kindHint,
-              error_message:
-                signatureImages.length > 0
-                  ? 'Mejlet innehöll bara signaturbilder och ingen mejltext att spara som underlag'
-                  : NO_ATTACHMENTS_ERROR,
-              raw_email_payload: { messageId: message_id },
-            })
-            return { processed: 0, reason: 'no_attachments', attachments: ignoredOutcomes }
-          }
-
-          const results: AttachmentResult[] = []
-          attachmentOutcomes.push(...ignoredOutcomes)
-
-          // What one upload became. 'duplicate_delivery' is an overlapping
-          // delivery of this mail that filed the attachment first (Resend
-          // redelivers while a slow run is still extracting): already
-          // received, not a failure, and the rest of the mail goes on.
-          // 'duplicate_content' is a file the company already had: it joined
-          // that earlier item (often booked long ago) and nothing new was
-          // filed, so the mail's history must not say it was (PH 225).
-          // 'already_on_verifikat' is a file the company had outside the
-          // inbox on a verifikat: an item was filed, booked at birth, and no
-          // inbox list shows it, so the reason lets Inkommande name it.
-          // The error row a filing replaced is named either way: the one a
-          // redelivery took away before it started (the loop below), or the
-          // one an overlapping delivery left at the key while this one was
-          // reading the file (insertDeliveryItem names it on the result).
-          const recordUpload = (
-            attachmentId: string,
-            result: { inbox_item_id: string; skip_reason?: string | null; replaced_item_id?: string; already_on_verifikat?: boolean },
-            replacedItemId: string | undefined = result.replaced_item_id,
-          ) => {
-            const duplicate = result.skip_reason === 'duplicate_delivery' || result.skip_reason === 'duplicate_content'
-            results.push({
-              attachment_id: attachmentId,
-              inbox_item_id: result.inbox_item_id,
-              ...(duplicate ? { duplicate: true } : {}),
-            })
-            attachmentOutcomes.push({
-              id: attachmentId,
-              outcome: duplicate ? 'duplicate' : 'filed',
-              inbox_item_id: result.inbox_item_id,
-              ...(result.skip_reason === 'duplicate_content'
-                ? { reason: 'duplicate_content' }
-                : !duplicate && result.already_on_verifikat
-                  ? { reason: 'already_on_verifikat' }
-                  : {}),
-              ...(replacedItemId ? { replaced_item_id: replacedItemId } : {}),
-            })
-          }
-
-          // Persist a "rejected" inbox row so the user has visibility into the drop.
-          // Without this, attachments that fail MIME validation vanish silently,
-          // a common Gmail "forward as attachment" foot-gun until we added .eml
-          // handling below.
-          const logRejection = async (
-            attachmentId: string,
-            attachmentName: string | null,
-            mime: string,
-            reason: string,
-            // A catch-path row: the attachment itself was fine, our side
-            // failed. A Resend retry may replace it (see the loop below).
-            transient = false,
-          ): Promise<string | undefined> => {
-            // attachment_name and mime are attacker-controlled (they come from the
-            // forwarded email headers); sanitise before they land in the JSONB
-            // raw_email_payload column so they can't surface as injection or
-            // oversized values when read back into the UI / audit trails.
-            try {
-              const { data: row } = await serviceSupabase
-                .from('invoice_inbox_items')
-                .insert({
-                  company_id: companyId,
-                  user_id: userId,
-                  status: 'error',
-                  source: 'email',
-                  email_from: from,
-                  email_subject: subject,
-                  email_received_at: created_at,
-                  email_body_text: bodyText,
-                  resend_email_id: email_id,
-                  resend_attachment_id: attachmentId,
-                  kind_hint: kindHint,
-                  error_message: reason.slice(0, 500),
-                  raw_email_payload: {
-                    messageId: message_id,
-                    attachment_name: sanitiseFilename(attachmentName, 'unknown'),
-                    mime: sanitiseMime(mime),
-                    ...(transient ? { transient: true } : {}),
-                  },
-                })
-                .select('id')
-                .maybeSingle()
-              return row?.id ?? undefined
-            } catch (insertErr) {
-              console.error('[invoice-inbox/inbound] Failed to log rejected attachment:', insertErr)
-              return undefined
-            }
-          }
-
-          // An SIE file (a cash register's or a card provider's verifikat) is
-          // no underlag to read: its verifikat become a proposal in Att
-          // godkänna, and it leaves no inbox row. One the import would not
-          // take leaves an error row that says why. False when the file is
-          // not SIE despite its name: it is then refused like any other.
-          // The sender shown is who mailed it here, also for a file inside a
-          // forwarded mail: the inner From is only text in an attachment.
-          const takeSIEFile = async (
-            attachment: { id: string; name: string; mime: string; bytes: ArrayBuffer; replacedItemId?: string },
-          ): Promise<boolean> => {
-            // Loaded here, on a mail that carries one: the import's modules
-            // are no part of the inbox's other routes.
-            const { proposeMailedSIEFile } = await import('@/lib/import/sie-mail-proposal')
-            const result = await proposeMailedSIEFile(serviceSupabase, companyId, userId, {
-              filename: attachment.name,
-              bytes: attachment.bytes,
-              emailId: email_id,
-              attachmentId: attachment.id,
-              from,
-              subject,
-            })
-            if (result.outcome === 'not_sie') return false
-            if (result.outcome === 'refused') {
-              const rejectedId = await logRejection(attachment.id, attachment.name, attachment.mime, `SIE-filen lästes inte in. ${result.message}`)
-              results.push({ attachment_id: attachment.id, error: 'SIE file refused' })
-              attachmentOutcomes.push({ id: attachment.id, outcome: 'rejected', reason: 'sie_refused', inbox_item_id: rejectedId })
-              return true
-            }
-            const duplicate = result.outcome === 'duplicate'
-            results.push({
-              attachment_id: attachment.id,
-              pending_operation_id: result.operationId,
-              ...(duplicate ? { duplicate: true } : {}),
-            })
-            attachmentOutcomes.push({
-              id: attachment.id,
-              outcome: duplicate ? 'duplicate' : 'proposed',
-              reason: 'sie_file',
-              pending_operation_id: result.operationId,
-              ...(attachment.replacedItemId ? { replaced_item_id: attachment.replacedItemId } : {}),
-            })
-            return true
-          }
-
-          // A text/plain part next to any other part of the mail is the mail's
-          // plain-text alternative (or an ATT00001.txt). The inbox never takes
-          // it, and the rejection row it got was one line of noise per
-          // forwarded mail (crm#1783). Every other part leaves a row of its
-          // own (filed, duplicate, rejected or failed), so the mail stays
-          // visible; a text/plain part alone keeps its rejection row. An SIE
-          // file is text too, and some systems declare it so: its name tells.
-          const isTextAlternative = (type: string | null | undefined, name: string | null | undefined) =>
-            isPlainTextPart(type) && !hasSIEFileExtension(name ?? '')
-          const hasNonTextPart = documentAttachments.some((att) => !isTextAlternative(att.content_type, att.filename))
-          // The same for the parts a mail carries for its own sake (a calendar
-          // invite, an S/MIME signature, a contact card): never a document,
-          // and next to a part that can be one, their rejection row was a
-          // "could not be read" line beside the invoice that was read
-          // (crm#1809). That other part leaves a row whatever becomes of it,
-          // so the mail stays visible; alone, they keep their rejection row.
-          const hasDocumentPart = documentAttachments.some(
-            (att) => !isTextAlternative(att.content_type, att.filename) && !isMailMachineryPart(att.content_type),
-          )
-
-          for (const att of documentAttachments) {
-            if (hasNonTextPart && isTextAlternative(att.content_type, att.filename)) {
-              attachmentOutcomes.push({ id: att.id, outcome: 'ignored', reason: 'text_part', mime: 'text/plain' })
-              continue
-            }
-            if (hasDocumentPart && isMailMachineryPart(att.content_type)) {
-              attachmentOutcomes.push({ id: att.id, outcome: 'ignored', reason: 'mail_part', mime: sanitiseMime(baseContentType(att.content_type)) })
-              continue
-            }
-            let replacedItemId: string | undefined
-            try {
-              // Scoped to the company so one mail to two inboxes files once
-              // per inbox rather than treating the second as a retry (#2181).
-              const { data: existing } = await serviceSupabase
-                .from('invoice_inbox_items')
-                .select('id, status, raw_email_payload')
-                .eq('company_id', companyId)
-                .eq('resend_email_id', email_id)
-                .eq('resend_attachment_id', att.id)
-                .maybeSingle()
-              if (existing) {
-                // A row the catch below wrote for a failure on our side
-                // (download, storage) is not a filing: a redelivery gets to
-                // try again, as it did before the row existed. The row is
-                // replaced so the unique key stays free; if the retry fails
-                // too, the catch writes a fresh one. Rejections (bad type,
-                // too large) and filed rows stay duplicates.
-                const transient =
-                  existing.status === 'error' &&
-                  (existing.raw_email_payload as { transient?: unknown } | null)?.transient === true
-                if (!transient) {
-                  results.push({ attachment_id: att.id, inbox_item_id: existing.id, duplicate: true })
-                  attachmentOutcomes.push({ id: att.id, outcome: 'duplicate', inbox_item_id: existing.id })
-                  continue
-                }
-                await serviceSupabase.from('invoice_inbox_items').delete().eq('id', existing.id)
-                replacedItemId = existing.id
-              }
-
-              const fetched = await fetchInboundAttachment(email_id, att.id)
-              // The type the sender's mail client declared, read the way the
-              // upload doors read it: a JPEG declared image/jpg is a JPEG, and
-              // a known file sent as application/octet-stream is what its
-              // extension says. The upload checks the bytes against it.
-              const download = {
-                ...fetched,
-                contentType: declaredDocumentType({ name: fetched.filename, type: fetched.contentType }),
-              }
-
-              // Gmail "Forward as attachment" wraps the original email as message/rfc822.
-              // Unwrap it and process the inner attachments as if they had arrived
-              // directly, carrying the inner email's subject/from into our metadata.
-              if (download.contentType === 'message/rfc822') {
-                // mailparser loads here, on a forwarded mail, not with every
-                // route that loads the extension registry.
-                const { simpleParser } = await import('mailparser')
-                const parsed = await simpleParser(Buffer.from(download.buffer))
-                const innerAttachments = parsed.attachments || []
-                const innerFrom = parsed.from?.text || from
-                const innerSubject = parsed.subject || subject
-                // Same signature-image rule as the outer mail: mailparser
-                // lists the forwarded mail's inline logos as attachments too.
-                // `related` is mailparser's "embedded in the body" (a part
-                // with a content id inside multipart/related), the signal
-                // the outer mail reads from the cid references.
-                // Ids keep their position in the full list so a redelivery
-                // dedupes against the same keys.
-                const innerIsSignature = innerAttachments.map((inner) =>
-                  isSignatureImage({
-                    content_type: inner.contentType,
-                    content_disposition: inner.contentDisposition,
-                    content_id: inner.contentId,
-                    size: inner.size,
-                    embedded: inner.related,
-                  }),
-                )
-                const innerSignatureCount = innerIsSignature.filter(Boolean).length
-                if (innerSignatureCount === innerAttachments.length) {
-                  // Gmail "Forward as attachment" of a body-only receipt: the
-                  // forwarded mail's body is the underlag. Same treatment as a
-                  // direct body-only mail; empty bodies keep the rejection.
-                  for (let i = 0; i < innerAttachments.length; i++) {
-                    attachmentOutcomes.push({
-                      id: `${att.id}#${i}`,
-                      outcome: 'ignored',
-                      reason: 'signature_image',
-                      mime: sanitiseMime(innerAttachments[i].contentType),
-                    })
-                  }
-                  const innerTo = Array.isArray(parsed.to)
-                    ? parsed.to.map((a) => a.text).join(', ')
-                    : (parsed.to?.text ?? null)
-                  const innerBodyDoc = await renderEmailBodyUnderlag(
-                    {
-                      from: innerFrom,
-                      to: innerTo,
-                      subject: innerSubject,
-                      receivedAt: parsed.date?.toISOString() ?? created_at,
-                      messageId: parsed.messageId ?? message_id,
-                      html: typeof parsed.html === 'string' ? parsed.html : null,
-                      text: parsed.text ?? null,
-                    },
-                    { requireSubstantive: innerSignatureCount > 0 },
-                  )
-                  if (innerBodyDoc && innerBodyDoc.buffer.byteLength <= MAX_FILE_SIZE) {
-                    const innerBodyResult = await uploadAndExtract(
-                      serviceSupabase,
-                      userId,
-                      companyId,
-                      innerBodyDoc,
-                      'email',
-                      {
-                        from: innerFrom,
-                        subject: innerSubject,
-                        receivedAt: created_at,
-                        messageId: message_id,
-                        bodyText,
-                        resendEmailId: email_id,
-                        resendAttachmentId: att.id,
-                        kindHint,
-                      }
-                    )
-                    recordUpload(att.id, innerBodyResult)
-                    continue
-                  }
-                  const rejectedId = await logRejection(att.id, download.filename, download.contentType, 'Det vidarebefordrade meddelandet innehöll inga bilagor')
-                  results.push({ attachment_id: att.id, error: 'eml_no_inner_attachments' })
-                  attachmentOutcomes.push({ id: att.id, outcome: 'rejected', reason: 'eml_no_inner_attachments', inbox_item_id: rejectedId })
-                  continue
-                }
-                // The parts are filed under their own ids (att#i), never under
-                // the .eml's, so the redelivery check above cannot see them.
-                // Without this a redelivery extracted every part again, the
-                // first one already filed hit the unique index, and the rest
-                // of the .eml was skipped behind a false error row. A failed
-                // lookup only costs that check: the index still holds.
-                const innerPartIds = innerAttachments.flatMap((_, i) => (innerIsSignature[i] ? [] : [`${att.id}#${i}`]))
-                const filedParts = new Map<string, string>()
-                if (innerPartIds.length > 0) {
-                  const { data: partRows } = await serviceSupabase
-                    .from('invoice_inbox_items')
-                    .select('id, resend_attachment_id')
-                    .eq('company_id', companyId)
-                    .eq('resend_email_id', email_id)
-                    .in('resend_attachment_id', innerPartIds)
-                  for (const row of (partRows as Array<{ id: string; resend_attachment_id: string }> | null) ?? []) {
-                    filedParts.set(row.resend_attachment_id, row.id)
-                  }
-                }
-                // Same text/plain rule as the outer mail, among the forwarded
-                // mail's own parts.
-                const innerHasNonTextPart = innerAttachments.some(
-                  (inner, i) => !innerIsSignature[i] && !isTextAlternative(inner.contentType, inner.filename),
-                )
-                const innerHasDocumentPart = innerAttachments.some(
-                  (inner, i) =>
-                    !innerIsSignature[i] &&
-                    !isTextAlternative(inner.contentType, inner.filename) &&
-                    !isMailMachineryPart(inner.contentType),
-                )
-                for (let i = 0; i < innerAttachments.length; i++) {
-                  const inner = innerAttachments[i]
-                  const innerType = declaredDocumentType({ name: inner.filename, type: sanitiseMime(inner.contentType) })
-                  const innerName = sanitiseFilename(inner.filename, `attachment-${i}`)
-                  const innerBuffer = inner.content
-                  if (!innerBuffer) continue
-                  const innerId = `${att.id}#${i}`
-                  if (innerIsSignature[i]) {
-                    attachmentOutcomes.push({ id: innerId, outcome: 'ignored', reason: 'signature_image', mime: innerType })
-                    continue
-                  }
-                  if (innerHasNonTextPart && isTextAlternative(inner.contentType, inner.filename)) {
-                    attachmentOutcomes.push({ id: innerId, outcome: 'ignored', reason: 'text_part', mime: 'text/plain' })
-                    continue
-                  }
-                  if (innerHasDocumentPart && isMailMachineryPart(inner.contentType)) {
-                    attachmentOutcomes.push({ id: innerId, outcome: 'ignored', reason: 'mail_part', mime: sanitiseMime(baseContentType(inner.contentType)) })
-                    continue
-                  }
-                  const filedPartId = filedParts.get(innerId)
-                  if (filedPartId) {
-                    results.push({ attachment_id: innerId, inbox_item_id: filedPartId, duplicate: true })
-                    attachmentOutcomes.push({ id: innerId, outcome: 'duplicate', inbox_item_id: filedPartId })
-                    continue
-                  }
-                  if (!EMAIL_ALLOWED_MIME_TYPES.has(innerType)) {
-                    if (
-                      hasSIEFileExtension(innerName) &&
-                      (await takeSIEFile({ id: innerId, name: innerName, mime: innerType, bytes: new Uint8Array(innerBuffer).buffer }))
-                    ) {
-                      continue
-                    }
-                    const rejectedId = await logRejection(innerId, innerName, innerType, rejectedTypeError(innerType, { forwarded: true }))
-                    results.push({ attachment_id: innerId, error: `Unsupported type ${innerType}` })
-                    attachmentOutcomes.push({ id: innerId, outcome: 'rejected', reason: 'unsupported_type', mime: innerType, inbox_item_id: rejectedId })
-                    continue
-                  }
-                  if (innerBuffer.byteLength > MAX_FILE_SIZE) {
-                    const rejectedId = await logRejection(innerId, innerName, innerType, 'Bilagan i det vidarebefordrade mejlet är för stor')
-                    results.push({ attachment_id: innerId, error: 'Inner attachment too large' })
-                    attachmentOutcomes.push({ id: innerId, outcome: 'rejected', reason: 'too_large', inbox_item_id: rejectedId })
-                    continue
-                  }
-                  const innerArrayBuffer =
-                    innerType === 'text/html'
-                      ? ensureHtmlDocument(innerBuffer.toString('utf8'))
-                      : new Uint8Array(innerBuffer).buffer
-                  const innerResult = await uploadAndExtract(
-                    serviceSupabase,
-                    userId,
-                    companyId,
-                    { name: innerName, buffer: innerArrayBuffer, type: innerType },
-                    'email',
-                    {
-                      from: innerFrom,
-                      subject: innerSubject,
-                      receivedAt: created_at,
-                      messageId: message_id,
-                      bodyText,
-                      resendEmailId: email_id,
-                      resendAttachmentId: innerId,
-                      kindHint,
-                    }
-                  )
-                  recordUpload(innerId, innerResult)
-                }
-                continue
-              }
-
-              if (!EMAIL_ALLOWED_MIME_TYPES.has(download.contentType)) {
-                // Only a file the inbox takes as nothing else: "faktura-bolaget.se"
-                // declared as a PDF is a PDF.
-                if (
-                  hasSIEFileExtension(download.filename) &&
-                  (await takeSIEFile({
-                    id: att.id,
-                    name: sanitiseFilename(download.filename, 'sie-fil.se'),
-                    mime: download.contentType,
-                    bytes: download.buffer,
-                    replacedItemId,
-                  }))
-                ) {
-                  continue
-                }
-                const rejectedId = await logRejection(att.id, download.filename, download.contentType, rejectedTypeError(download.contentType, { forwarded: false }))
-                results.push({ attachment_id: att.id, error: `Unsupported type ${download.contentType}` })
-                attachmentOutcomes.push({ id: att.id, outcome: 'rejected', reason: 'unsupported_type', mime: sanitiseMime(download.contentType), inbox_item_id: rejectedId })
-                continue
-              }
-              if (download.buffer.byteLength > MAX_FILE_SIZE) {
-                const rejectedId = await logRejection(att.id, download.filename, download.contentType, 'Bilagan är för stor')
-                results.push({ attachment_id: att.id, error: 'Attachment too large' })
-                attachmentOutcomes.push({ id: att.id, outcome: 'rejected', reason: 'too_large', inbox_item_id: rejectedId })
-                continue
-              }
-
-              // Attached .html invoices are often fragments; wrap them into a
-              // self-contained document so the archive holds a renderable file.
-              const attachmentBuffer =
-                download.contentType === 'text/html'
-                  ? ensureHtmlDocument(Buffer.from(download.buffer).toString('utf8'))
-                  : download.buffer
-
-              const result = await uploadAndExtract(
-                serviceSupabase,
-                userId,
-                companyId,
-                { name: download.filename, buffer: attachmentBuffer, type: download.contentType },
-                'email',
-                {
-                  from,
-                  subject,
-                  receivedAt: created_at,
-                  messageId: message_id,
-                  bodyText,
-                  resendEmailId: email_id,
-                  resendAttachmentId: att.id,
-                  kindHint,
-                }
-              )
-              recordUpload(att.id, result, replacedItemId)
-            } catch (err) {
-              console.error('[invoice-inbox/inbound] Attachment processing failed:', err)
-              const message = err instanceof Error ? err.message : 'Unknown error'
-              results.push({ attachment_id: att.id, error: message })
-              // The failure used to leave nothing behind: the webhook answered
-              // 200, Resend never retried, and the attachment was gone (#2181,
-              // the reporter's second PDF). An error row keeps it in the inbox
-              // where the user can see it and send it again. Skipped when the
-              // upload got as far as its own row before throwing. A delivery
-              // that has the file takes the row's place: a redelivery above,
-              // an overlapping one when it files its item (insertDeliveryItem).
-              let failedItemId: string | undefined
-              try {
-                const { data: partial } = await serviceSupabase
-                  .from('invoice_inbox_items')
-                  .select('id')
-                  .eq('company_id', companyId)
-                  .eq('resend_email_id', email_id)
-                  .eq('resend_attachment_id', att.id)
-                  .maybeSingle()
-                failedItemId = partial?.id ?? undefined
-              } catch {
-                failedItemId = undefined
-              }
-              if (!failedItemId) {
-                failedItemId = await logRejection(
-                  att.id,
-                  att.filename ?? null,
-                  att.content_type ?? 'application/octet-stream',
-                  `Bilagan kunde inte tas emot: ${message.slice(0, 200)}. Skicka den igen.`,
-                  true,
-                )
-              }
-              attachmentOutcomes.push({
-                id: att.id,
-                outcome: 'failed',
-                inbox_item_id: failedItemId,
-                ...(replacedItemId ? { replaced_item_id: replacedItemId } : {}),
-              })
-            }
-          }
-
-          // Every attachment was refused (a calendar invite, a type outside
-          // the allowlist, too large) and none was filed: the body is then
-          // filed the way a body-only mail is. A booking confirmation whose
-          // only attachment was an .ics left an error row and no document
-          // at all, though its body was the receipt (agent feedback seq
-          // 957595). Only for a substantive body, so a "see attached" note
-          // next to a refused file does not become a document, and not when
-          // an attachment failed on our side: that one is the likelier
-          // receipt and its error row asks for it again. Filing the body next
-          // to attachments that WERE filed is a separate design call.
-          const onlyRefused = attachmentOutcomes.every((o) => o.outcome === 'rejected' || o.outcome === 'ignored')
-          if (onlyRefused && isSubstantiveBody(emailBodyToText(fullEmail.html, fullEmail.text))) {
-            const body = await fileEmailBody()
-            if (body) {
-              return {
-                processed: results.length + (body.duplicate ? 0 : 1),
-                reason: body.duplicate ? 'email_body_duplicate' : 'email_body',
-                inbox_item_id: body.inbox_item_id,
-                results,
-                attachments: attachmentOutcomes,
-              }
-            }
-          }
-
-          return { processed: results.length, results, attachments: attachmentOutcomes }
-        }
-
-        const outcomes: Array<{ target: InboundTarget; outcome: TargetOutcome }> = []
-        for (const target of targets) {
-          const outcome = await processForTarget(target)
-          outcomes.push({ target, outcome })
-          // One durable record per mail and inbox, whatever became of it
-          // (#2181): the inbox list only shows rows that were filed, so a
-          // mail whose every attachment failed had no trace a user could
-          // find. Ids and a closed vocabulary only: no sender, no subject,
-          // no address (the local part of an enskild firma's inbox is the
-          // owner's name) and no sender-typed tag. processing_history is
-          // append-only and outside the erasure path, and the PII validator
-          // in appendProcessingHistory would refuse a numeric tag outright,
-          // losing the one record this exists to keep. The panel derives
-          // the address from inbox_id at read time.
-          try {
-            await appendProcessingHistory({
-              companyId: target.companyId,
-              correlationId: email_id,
-              aggregateType: 'System',
-              aggregateId: email_id,
-              eventType: 'InboundMailReceived',
-              payload: {
-                inbox_id: target.inboxId,
-                tags: target.tags,
-                unknown_tag_count: target.unknownTagCount,
-                kind_hint: target.kindHint,
-                tag_conflict: target.tagConflict,
-                outcome: outcome.reason ?? 'attachments',
-                attachment_count: totalAttachments,
-                inbox_item_id: outcome.inbox_item_id ?? null,
-                attachments: outcome.attachments,
-              },
-              actor: { type: 'system', id: 'resend-inbound' },
-              occurredAt: new Date(),
-            })
-          } catch (err) {
-            console.error('[invoice-inbox/inbound] InboundMailReceived append failed:', err)
-          }
-        }
-
-        for (const target of deferredTargets) {
-          try {
-            await appendProcessingHistory({
-              companyId: target.companyId,
-              correlationId: email_id,
-              aggregateType: 'System',
-              aggregateId: email_id,
-              eventType: 'InboundMailReceived',
-              payload: {
-                inbox_id: target.inboxId,
-                tags: target.tags,
-                unknown_tag_count: target.unknownTagCount,
-                kind_hint: target.kindHint,
-                tag_conflict: target.tagConflict,
-                outcome: 'fan_out_capped',
-                attachment_count: totalAttachments,
-                inbox_item_id: null,
-                attachments: [],
-              },
-              actor: { type: 'system', id: 'resend-inbound' },
-              occurredAt: new Date(),
-            })
-          } catch (err) {
-            console.error('[invoice-inbox/inbound] InboundMailReceived (capped) append failed:', err)
-          }
-        }
-
-        // The mail itself, per company that took it in: sender, text,
-        // headers and the whole .eml. After the filing so what it produced is
-        // known; best effort, it never changes the answer below.
-        await recordInboundMailArrivals(serviceSupabase, {
-          email: fullEmail,
-          event: { email_id, from, to, subject, message_id, created_at },
-          targets: outcomes.map(({ target, outcome }) => ({
-            companyId: target.companyId,
-            inboxId: target.inboxId,
-            tags: target.tags,
-            reason: outcome.reason,
-            inbox_item_id: outcome.inbox_item_id,
-            attachments: outcome.attachments,
-          })),
-        })
+        const outcomes = filed.filings
 
         if (outcomes.length === 1 && deferredTargets.length === 0) {
-          const { processed, reason, inbox_item_id, results } = outcomes[0].outcome
+          const { processed, reason, inbox_item_id, results } = outcomes[0]
           return NextResponse.json({
             data: {
               processed,
@@ -2430,9 +1570,9 @@ export const invoiceInboxExtension: Extension = {
         }
         return NextResponse.json({
           data: {
-            processed: outcomes.reduce((sum, o) => sum + o.outcome.processed, 0),
-            targets: outcomes.map(({ target, outcome }) => ({
-              company_id: target.companyId,
+            processed: outcomes.reduce((sum, outcome) => sum + outcome.processed, 0),
+            targets: outcomes.map((outcome) => ({
+              company_id: outcome.companyId,
               processed: outcome.processed,
               ...(outcome.reason ? { reason: outcome.reason } : {}),
               ...(outcome.inbox_item_id ? { inbox_item_id: outcome.inbox_item_id } : {}),
@@ -2469,7 +1609,12 @@ export const invoiceInboxExtension: Extension = {
           )
         }
         try {
-          return NextResponse.json({ data: await readInboundMailHistory(ctx.supabase, ctx.companyId, days) })
+          const history = await readInboundMailHistory(ctx.supabase, ctx.companyId, days)
+          // A saved mail's row says whether the reader uploaded it.
+          const mails = history.mails.map((mail) =>
+            mail.uploaded_by ? { ...mail, uploaded_by_you: mail.uploaded_by === ctx.userId } : mail,
+          )
+          return NextResponse.json({ data: { ...history, mails } })
         } catch (error) {
           ctx.log.error('inbound mail history read failed', toError(error))
           const message = (error as { message?: string } | null)?.message ?? String(error)
@@ -2918,10 +2063,16 @@ export const invoiceInboxExtension: Extension = {
       path: '/purchases',
       handler: async (_request: Request, ctx: ExtensionContext) => {
         try {
-          const [purchases, companyPortals] = await Promise.all([
+          const [purchases, companyPortals, cashAccounts] = await Promise.all([
             fetchPurchasesWithoutUnderlag(ctx.supabase, ctx.companyId),
             readCompanyPortals(ctx.supabase, ctx.companyId),
+            ctx.supabase.from('cash_accounts').select('id, name').eq('company_id', ctx.companyId),
           ])
+          if (cashAccounts.error) throw cashAccounts.error
+          // A row says which account the money left: "Anna 7 000 kr" alone
+          // reads as a purchase, while "Bankkonto 1930" beside it says it is a
+          // transfer out of the company's own bank account.
+          const accountNames = new Map((cashAccounts.data ?? []).map((a) => [a.id as string, a.name as string]))
           const logos = await vendorLogoUrls(
             purchases.map((p) => ({ key: p.id, name: p.merchant_name || p.description, texts: [p.description] })),
           )
@@ -2945,6 +2096,7 @@ export const invoiceInboxExtension: Extension = {
                   amount_sek: p.amount_sek,
                   portal,
                   logo_url: logos.get(p.id) ?? null,
+                  account: p.cash_account_id ? (accountNames.get(p.cash_account_id) ?? null) : null,
                 }
               }),
             },

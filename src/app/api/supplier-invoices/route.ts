@@ -10,10 +10,11 @@ import { SETTLED_SUPPLIER_INVOICE_STATUSES } from '@/lib/supplier-invoices/stage
 import { filterSupplierInvoicesByReportedStatus } from '@/lib/supplier-invoices/reported-status'
 import { PAYABLE_SUPPLIER_INVOICE_STATUSES } from '@/lib/payments/batch-eligibility'
 import type { AttestInvoiceFacts } from '@/lib/supplier-invoices/attest-policy'
-import { readAttestHold } from '@/lib/supplier-invoices/attest-hold'
+import { readAttestHoldOrUnread } from '@/lib/supplier-invoices/attest-hold'
 import { isToPayInList, type ListTabInvoice } from '@/lib/supplier-invoices/list-tabs'
 import type { ListAttest, ListAttestRow } from '@/lib/supplier-invoices/list-attest'
 import { loadListAttest } from '@/lib/supplier-invoices/list-attest-read'
+import { scheduleOverdueSupplierPaymentCheck } from '@/lib/operations/supplier-invoice-payment-check'
 
 export const GET = withRouteContext(
   'supplier_invoice.list',
@@ -34,8 +35,10 @@ export const GET = withRouteContext(
       // What the attest policy holds back from payment (paymentWaitsForAttest,
       // the payment file's attest_required): each unsettled row says so, and
       // the Att betala tab and to_pay leave those out (lib/supplier-invoices/to-pay.ts).
-      // Never throws (a failed read answers "not held"), so it runs beside the list read.
-      const waitsForAttestRead = readAttestHold(supabase, companyId)
+      // Never throws: a failed read answers null ("unread"), which the tab
+      // reads as not held and the payment state as unknown, so it runs beside
+      // the list read.
+      const waitsForAttestRead = readAttestHoldOrUnread(supabase, companyId)
 
       data = await fetchAllRows<unknown>(({ from, to }) => {
         let query = supabase
@@ -100,6 +103,11 @@ export const GET = withRouteContext(
       log.error('supplier_invoice list failed', error)
       return errorResponse(error, log, { requestId })
     }
+
+    // A few overdue invoices are looked for in the bank after this answer
+    // (lib/operations/supplier-invoice-payment-check.ts), bounded per company:
+    // a payment the bank feed never proposed is proposed as the list is read.
+    scheduleOverdueSupplierPaymentCheck(ctx)
 
     return NextResponse.json({ data })
   },

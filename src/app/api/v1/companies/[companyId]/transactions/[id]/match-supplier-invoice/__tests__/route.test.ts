@@ -25,7 +25,10 @@ vi.mock('@supabase/supabase-js', async () => {
   const actual = await vi.importActual<typeof import('@supabase/supabase-js')>('@supabase/supabase-js')
   return { ...actual, createClient: vi.fn().mockReturnValue({}) }
 })
-vi.mock('@/lib/bookkeeping/supplier-invoice-entries', () => ({
+// The line builders stay real: a storno of the row's own booking waits until
+// every account the generated payment books resolves.
+vi.mock('@/lib/bookkeeping/supplier-invoice-entries', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/bookkeeping/supplier-invoice-entries')>()),
   createSupplierInvoicePaymentEntry: vi.fn().mockResolvedValue({ id: 'je-1' }),
   createSupplierInvoiceCashEntry: vi.fn().mockResolvedValue({ id: 'je-1' }),
 }))
@@ -33,6 +36,7 @@ vi.mock('@/lib/bookkeeping/engine', () => ({
   createJournalEntry: vi.fn().mockResolvedValue({ id: 'je-1' }),
   findFiscalPeriod: vi.fn().mockResolvedValue('fp-1'),
   reverseEntry: vi.fn(),
+  assertEntryLinesPostable: vi.fn(async () => undefined),
 }))
 
 // The registration-first planner (defer_invoice_booking) has its own suite;
@@ -131,7 +135,8 @@ const REGISTERED_INVOICE = {
   paid_amount: 0,
   registration_journal_entry_id: null,
   supplier: { name: 'Leverantoren AB', supplier_type: 'swedish_business' },
-  items: [],
+  // Its row: under kontantmetoden the payment books it.
+  items: [{ id: 'item-1', account_number: '5410', line_total: 1000, vat_rate: 0, vat_amount: 0 }],
 }
 
 beforeEach(async () => {
@@ -432,11 +437,27 @@ describe('POST /api/v1/companies/:companyId/transactions/:id/match-supplier-invo
     invoice?: Record<string, unknown>
     accountingMethod?: 'accrual' | 'cash'
     lines?: Array<Record<string, unknown>>
+    /** The row's own posted categorization, reversed with storno_existing: true. */
+    stornoCategorization?: boolean
   }) {
     const { supabase, calls } = createTableMockSupabase({
           supplier_invoice_payments: { data: { id: 'pay-1' }, error: null },
           company_members: { data: { company_id: COMPANY_ID, role: 'owner' }, error: null },
-          transactions: { data: { ...TRANSACTION, ...opts.transaction }, error: null },
+          transactions: {
+            data: { ...TRANSACTION, ...opts.transaction, ...(opts.stornoCategorization ? { journal_entry_id: 'je-categorised' } : {}) },
+            error: null,
+          },
+          ...(opts.stornoCategorization
+            ? {
+                journal_entries: {
+                  data: [{
+                    id: 'je-categorised', status: 'posted', source_type: 'bank_transaction', source_id: TX_ID,
+                    voucher_series: 'A', voucher_number: 5,
+                  }],
+                  error: null,
+                },
+              }
+            : {}),
           supplier_invoices: [
             { data: { ...BOOKED_INVOICE, ...opts.invoice }, error: null },
             { data: [{ id: SI_ID }], error: null },
@@ -447,7 +468,11 @@ describe('POST /api/v1/companies/:companyId/transactions/:id/match-supplier-invo
       supabase,
     )
     const response = await matchSupplierInvoice(
-      makeRequest(url, { supplier_invoice_id: SI_ID, ...(opts.lines ? { lines: opts.lines } : {}) }),
+      makeRequest(url, {
+        supplier_invoice_id: SI_ID,
+        ...(opts.lines ? { lines: opts.lines } : {}),
+        ...(opts.stornoCategorization ? { storno_existing: true } : {}),
+      }),
       detailParams(COMPANY_ID, TX_ID),
     )
     const body = await response.json()
@@ -571,6 +596,36 @@ describe('POST /api/v1/companies/:companyId/transactions/:id/match-supplier-invo
     expect(mockedReverseEntry).not.toHaveBeenCalled()
     expect(mockCreateCashEntry).not.toHaveBeenCalled()
     expect(writes).toEqual([])
+  })
+
+  // The cash builder books the invoice's rows: with none the verifikat had no
+  // amounts and the engine refused it at posting, after the storno.
+  it('refuses a kontantmetoden invoice without rows before reversing the prior categorization', async () => {
+    const { response, body, writes } = await match({
+      transaction: { amount: -1000 },
+      invoice: { registration_journal_entry_id: null, items: [] },
+      accountingMethod: 'cash',
+      stornoCategorization: true,
+    })
+
+    expect(response.status).toBe(409)
+    expect(body.error.code).toBe('SI_CASH_NO_ROWS')
+    expect(mockedReverseEntry).not.toHaveBeenCalled()
+    expect(mockCreateCashEntry).not.toHaveBeenCalled()
+    expect(writes).toEqual([])
+  })
+
+  it('with its rows, the same match reverses the categorization and books the payment', async () => {
+    const { response } = await match({
+      transaction: { amount: -1000 },
+      invoice: { registration_journal_entry_id: null },
+      accountingMethod: 'cash',
+      stornoCategorization: true,
+    })
+
+    expect(response.status).toBe(200)
+    expect(mockedReverseEntry).toHaveBeenCalledTimes(1)
+    expect(mockCreateCashEntry).toHaveBeenCalledTimes(1)
   })
 
   it('refuses unbalanced custom lines before reversing the prior categorization', async () => {

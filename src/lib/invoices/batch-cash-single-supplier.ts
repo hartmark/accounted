@@ -91,7 +91,7 @@ export async function settleSingleSupplierPayment(
     // on the account the commit credits (bookSupplierBankMatch's own call).
     let paymentAccount: string
     try {
-      paymentAccount = await resolveSettlementAccount(supabase, companyId, transaction.cash_account_id, log)
+      paymentAccount = await resolveSettlementAccount(supabase, companyId, transaction.cash_account_id, log, transaction.currency)
     } catch (err) {
       return { ok: false, code: 'UNKNOWN_ERROR', error: err }
     }
@@ -155,6 +155,7 @@ export async function settleSingleSupplierPayment(
       : { ok: false, code: booked.code, ...(booked.details ? { details: booked.details } : {}) }
   }
 
+  // read-error-ignored: the payment is booked by now; the series and number only label the answer, which names the verifikat by journal_entry_id
   const { data: entry } = await supabase
     .from('journal_entries')
     .select('voucher_series, voucher_number')

@@ -40,6 +40,7 @@ import {
   roomForNewBankPayments,
 } from './payments-client'
 import { todayIsoStockholm } from '@/lib/dates/iso'
+import { OpenSupplierCreditNotice } from '@/components/supplier-invoices/OpenSupplierCreditNotice'
 
 /**
  * Betala via banken, from the supplier invoice list or one invoice:
@@ -107,6 +108,7 @@ async function lookupRegisteredNames(list: PaymentOrder[]): Promise<Map<string, 
         })
         return [o.id, result] as const
       } catch {
+        // no lookup: the order is shown without a registered name
         return null
       }
     }),
@@ -278,7 +280,7 @@ export default function PayViaBankDialog({ open, onOpenChange, invoiceIds, invoi
   const closeButton = (
     <Button variant="outline" onClick={() => close(false)}>
       {/* Done, or stopped with nothing left to cancel from here: the button only closes, and says so. */}
-      {phase === 'sign' && (signingStage === 'done' || signingStage === 'stopped') ? t('close') : t('cancel')}
+      {phase === 'sign' && (signingStage === 'done' || signingStage === 'stopped' || (signingStage === 'signing' && orders.every(order => order.provider === 'northmill'))) ? t('close') : t('cancel')}
     </Button>
   )
 
@@ -366,6 +368,10 @@ export default function PayViaBankDialog({ open, onOpenChange, invoiceIds, invoi
                   )}
                 </div>
               </div>
+
+              {preview && lines.length > 0 && (
+                <OpenSupplierCreditNotice credits={preview.open_credits} onLeave={() => close(false)} disabled={busy} />
+              )}
 
               {previewing && !preview ? (
                 <div className="space-y-3">
@@ -563,7 +569,7 @@ export default function PayViaBankDialog({ open, onOpenChange, invoiceIds, invoi
 
         {phase === 'request' && (
           <RequestSigningLinkPanel
-            orders={orders.map((o) => ({ id: o.id, payee_name: o.payee_name, amount: Number(o.amount), currency: o.currency }))}
+            orders={orders.map((o) => ({ id: o.id, provider: o.provider, status: o.status, execution_date: o.requested_execution_date, transfer_snapshot: o.transfer_snapshot, payee_name: o.payee_name, amount: Number(o.amount), currency: o.currency }))}
             onClose={() => close(false)}
             withHeader
           />
@@ -571,7 +577,7 @@ export default function PayViaBankDialog({ open, onOpenChange, invoiceIds, invoi
 
         {phase === 'sign' && availability && (
           <BankIdSigningFlow
-            orders={orders.map((o) => ({ id: o.id, payee_name: o.payee_name, amount: Number(o.amount), currency: o.currency }))}
+            orders={orders.map((o) => ({ id: o.id, provider: o.provider, status: o.status, execution_date: o.requested_execution_date, transfer_snapshot: o.transfer_snapshot, payee_name: o.payee_name, amount: Number(o.amount), currency: o.currency }))}
             signerKnown={signerKnownFor(availability, accountId)}
             ownerMustSign={ownerMustSignFor(availability, accountId)}
             bankName={account?.bank_name ?? null}

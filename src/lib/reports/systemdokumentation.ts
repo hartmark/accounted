@@ -106,6 +106,7 @@ export interface SystemdokumentationConnections {
   stripe: boolean
   shopify: boolean
   woocommerce: boolean
+  nyehandel: boolean
   zettle: boolean
   whatsapp: boolean
   email_inbox: boolean
@@ -206,16 +207,16 @@ export const SOURCE_TYPE_LABELS_SV: Readonly<Record<JournalEntrySourceType, stri
   credit_note: 'Kreditfaktura till kund',
   reminder_fee: 'Påminnelseavgift',
   invoice_paid: 'Kundbetalning',
-  invoice_cash_payment: 'Kundbetalning (kontantmetoden)',
+  invoice_cash_payment: 'Kundfaktura bokförd vid betalning',
   rot_rut_payout: 'ROT/RUT-utbetalning från Skatteverket',
-  rot_rut_reclaim: 'ROT/RUT-återkrav',
+  rot_rut_reclaim: 'Nekat ROT/RUT-avdrag',
   customer_loss: 'Kundförlust (befarad, konstaterad, återvunnen)',
   counterparty_setoff: 'Kvittning kund-/leverantörsfaktura',
   rot_rut_reclassification: 'Omföring av ROT/RUT-avdrag på migrerad faktura',
   supplier_invoice_registered: 'Leverantörsfaktura',
   supplier_credit_note: 'Kreditfaktura från leverantör',
   supplier_invoice_paid: 'Leverantörsbetalning',
-  supplier_invoice_cash_payment: 'Leverantörsbetalning (kontantmetoden)',
+  supplier_invoice_cash_payment: 'Leverantörsfaktura bokförd vid betalning',
   supplier_invoice_privately_paid: 'Leverantörsfaktura betald privat',
   salary_payment: 'Lön',
   accrual: 'Periodisering',
@@ -230,7 +231,7 @@ export const SOURCE_TYPE_LABELS_SV: Readonly<Record<JournalEntrySourceType, stri
   currency_revaluation: 'Valutaomvärdering',
   opening_balance: 'Ingående balans',
   year_end: 'Årsbokslut',
-  result_appropriation: 'Resultatdisposition',
+  result_appropriation: 'Omföring av föregående års resultat',
   import: 'Import',
   system: 'System',
   tax_account: 'Skattekonto',
@@ -280,7 +281,7 @@ export function buildSystemdokumentation(facts: SystemdokumentationFacts): Syste
     { key: 'anlaggningar', label: 'Anläggningstillgångar', description: 'Anläggningsregister med årliga avskrivningar', kontering: 'Debet 78xx, kredit ackumulerade avskrivningar (t.ex. 1219, 1229)', active: true },
     { key: 'periodiseringar', label: 'Periodiseringar', description: 'Periodiseringsscheman vars delposter bokförs på förfallodagen', kontering: 'Debet/kredit 17xx respektive 29xx', active: true },
     { key: 'stripe', label: 'Kortbetalningar (Stripe)', description: 'Stripe-saldot som eget konto: betalningar, återbetalningar, utbetalningar och Stripes avgifter hämtas dagligen till transaktionsinkorgen och bokförs när användaren godkänner dem. Avgiftsraderna bokförs antingen var för sig eller kopplas till en samlad verifikation för Stripes månadsfaktura, aldrig båda; betallänkar på kundfakturor', kontering: `Betalning: debet ${facts.stripeBalanceLedger}, kredit 30xx och 26xx, eller 1510 mot kundfaktura. Avgifter: debet 6570 för kortavgift, övriga Stripe-tjänster med omvänd skattskyldighet (2645/2614), kredit ${facts.stripeBalanceLedger}. Utbetalning: debet 1930, kredit ${facts.stripeBalanceLedger}`, active: c.stripe },
-    { key: 'webbutik', label: 'Webbutiker (Shopify, WooCommerce, Zettle)', description: 'Order och återbetalningar hämtas som underlag och bokförs när användaren godkänner dem', kontering: 'Vid bokföring av ordern', active: c.shopify || c.woocommerce || c.zettle },
+    { key: 'webbutik', label: 'Webbutiker (Shopify, WooCommerce, Nyehandel, Zettle)', description: 'Order och återbetalningar hämtas som underlag och bokförs när användaren godkänner dem', kontering: 'Vid bokföring av ordern', active: c.shopify || c.woocommerce || c.nyehandel || c.zettle },
     { key: 'moms', label: 'Momsredovisning', description: 'Momsdeklaration per period från bokförda belopp, redovisning av momsskulden', kontering: 'Debet 26xx, kredit 2650 (eller omvänt)', active: s?.vat_registered === true },
     { key: 'dimensioner', label: 'Dimensioner', description: facts.dimensions.length ? `Konteringsrader märks med ${facts.dimensions.map((d) => d.name).join(', ')}; påverkar inte huvudbokföringens saldon` : 'Kostnadsställen och projekt på konteringsrader; påverkar inte huvudbokföringens saldon', kontering: 'Ingen egen kontering', active: s?.dimensions_enabled === true },
   ]
@@ -349,6 +350,7 @@ export function buildSystemdokumentation(facts: SystemdokumentationFacts): Syste
     { rubrik: 'Leverantörsbetalningens belopp', text: `${SUPPLIER_PAYMENT_RULES.bankmatchning} ${SUPPLIER_PAYMENT_RULES.andring} ${SUPPLIER_PAYMENT_RULES.historik}` },
     { rubrik: 'Moms', text: 'Momssats väljs per rad och byts inte automatiskt efter datum. Utgående moms bokförs på 2611, 2621 och 2631 efter sats, ingående på 2641. Omvänd skattskyldighet vid inköp bokför beräknad utgående moms på 2614, 2624 eller 2634 och ingående på 2645 (utland) eller 2647 (inrikes). Förvärv av varor från ett annat EU-land bokförs från leverantörsfakturan med omvänd skattskyldighet och beskattningsunderlaget i ruta 20. Importmoms skapas inte automatiskt från leverantörsfakturor utan bokförs manuellt.' },
     { rubrik: 'Bankavstämning', text: 'Banktransaktioner matchas mot bokförda verifikationer på belopp och datum, referens, datumintervall och sannolikhet. Förslag med mycket hög säkerhet kopplas automatiskt mot redan bokförda verifikationer; inga nya verifikationer skapas då.' },
+    { rubrik: 'Skattekontoavstämning', text: 'Händelser på skattekontot matchas mot bokförda verifikationer på belopp och datum. En händelse kopplas automatiskt till en redan bokförd verifikation när beloppet är exakt detsamma, datumen ligger högst tre dagar isär och ingen annan händelse eller verifikation med samma belopp ligger nära i tiden; inga nya verifikationer skapas då. Övriga matchningar är förslag som en användare godkänner. Ingående balanser kopplas aldrig automatiskt, och en koppling som en användare har tagit bort görs inte om automatiskt. Regeln infördes med migration 20261217091137; programversion och driftsättning framgår av behandlingshistoriken.' },
     { rubrik: 'Maskinell och automatisk bokföring', text: 'Förslag från maskinella hjälpmedel (kategorisering av banktransaktioner, avläsning av underlag) bokförs först när en användare har godkänt dem. Utan godkännande per verifikation bokför: schemalagda periodiseringsposter, återkommande fakturor med automatiskt utskick och API-nycklar med skrivbehörighet. Varje verifikation registreras i behandlingshistoriken med tidpunkt, sätt och utförare.' },
     { rubrik: 'Valutor', text: 'Belopp i utländsk valuta räknas om med Riksbankens kurs; valutaomvärdering bokförs som egen verifikation.' },
     { rubrik: 'SIE-import', text: SIE_IMPORT_RULES },
@@ -389,6 +391,7 @@ export function buildSystemdokumentation(facts: SystemdokumentationFacts): Syste
     { key: 'stripe', label: 'Stripe', description: 'Betallänkar på kundfakturor, betalningar och utbetalningar', active: c.stripe },
     { key: 'shopify', label: 'Shopify', description: 'Order och återbetalningar som underlag', active: c.shopify },
     { key: 'woocommerce', label: 'WooCommerce', description: 'Order och återbetalningar som underlag', active: c.woocommerce },
+    { key: 'nyehandel', label: 'Nyehandel', description: 'Order och återbetalningar som underlag', active: c.nyehandel },
     { key: 'zettle', label: 'Zettle', description: 'Order och återbetalningar som underlag', active: c.zettle },
     { key: 'whatsapp', label: 'WhatsApp (Meta)', description: 'Kvitton och underlag som skickas via WhatsApp', active: c.whatsapp },
     { key: 'email_inbox', label: 'E-postinkorg', description: 'Underlag hämtade från företagets e-post', active: c.email_inbox },
@@ -558,7 +561,7 @@ export async function loadSystemdokumentationFacts(
   const period = periodData as SystemdokumentationPeriodRow | null
   if (!period) return null
 
-  const [accounts, sequences, cashAccounts, members, dimensions, stripe, peppol, skatteverket, shopify, woocommerce, zettle, mail, cloudBackup, whatsappDefault, whatsappLast] = await Promise.all([
+  const [accounts, sequences, cashAccounts, members, dimensions, stripe, peppol, skatteverket, shopify, woocommerce, nyehandel, zettle, mail, cloudBackup, whatsappDefault, whatsappLast] = await Promise.all([
     fetchAllRows<SystemdokumentationAccount>(({ from, to }) =>
       supabase.from('chart_of_accounts').select('account_number, account_name, account_class, sru_code').eq('company_id', companyId).eq('is_active', true).order('account_number').range(from, to),
     ),
@@ -571,6 +574,7 @@ export async function loadSystemdokumentationFacts(
     optional<{ id: string }>(companyId, 'skatteverket_company_connections', supabase.from('skatteverket_company_connections').select('id').eq('company_id', companyId).in('status', ['partial', 'verified']).limit(1)),
     optional<{ id: string }>(companyId, 'shopify_connections', supabase.from('shopify_connections').select('id').eq('company_id', companyId).eq('status', 'active').limit(1)),
     optional<{ id: string }>(companyId, 'woocommerce_connections', supabase.from('woocommerce_connections').select('id').eq('company_id', companyId).eq('status', 'active').limit(1)),
+    optional<{ id: string }>(companyId, 'nyehandel_connections', supabase.from('nyehandel_connections').select('id').eq('company_id', companyId).eq('status', 'active').limit(1)),
     optional<{ id: string }>(companyId, 'zettle_connections', supabase.from('zettle_connections').select('id').eq('company_id', companyId).eq('status', 'active').limit(1)),
     optional<{ id: string }>(companyId, 'mail_connections', supabase.from('mail_connections').select('id').eq('company_id', companyId).eq('status', 'active').limit(1)),
     optional<{ id: string }>(companyId, 'extension_data', supabase.from('extension_data').select('id').eq('company_id', companyId).eq('extension_id', 'cloud-backup').limit(1)),
@@ -682,6 +686,7 @@ export async function loadSystemdokumentationFacts(
       stripe: stripe.length > 0,
       shopify: shopify.length > 0,
       woocommerce: woocommerce.length > 0,
+      nyehandel: nyehandel.length > 0,
       zettle: zettle.length > 0,
       whatsapp: whatsappDefault.length > 0 || whatsappLast.length > 0,
       email_inbox: mail.length > 0,

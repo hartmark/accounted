@@ -152,6 +152,13 @@ async function autoDebitRefusal(
       details: { reason: 'payment_file', batch_id: open.batch.id },
     }
   }
+  if (block === 'payment_provider' && open?.provider_handoff) {
+    return {
+      ok: false,
+      code: 'SI_AUTO_DEBIT_PAYMENT_UNDER_WAY',
+      details: { reason: 'payment_provider', handoff_id: open.provider_handoff.id },
+    }
+  }
   return null
 }
 
@@ -396,6 +403,7 @@ export async function updateSupplierInvoiceHeader(
   await releaseClaim()
 
   // No row matched: re-read, so the caller gets the reason that applies.
+  // read-error-ignored: picks only which refusal to give; the update already matched no row, and unread it answers SI_EDIT_CONFLICT
   const { data: current } = await supabase
     .from('supplier_invoices')
     .select('status, registration_journal_entry_id, invoice_date, supplier_invoice_number, document_id')

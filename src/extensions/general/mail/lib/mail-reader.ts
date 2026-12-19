@@ -1,0 +1,1006 @@
+/**
+ * The mail reader: received mail from a connected Gmail mailbox, read on a
+ * schedule through Accounted Connect's mail family and filed into the
+ * Inkorg through the mailbox door.
+ *
+ * Dark by default, behind three locks. It reads nothing unless the company is
+ * switched on (company feature `mail_reader`: MAIL_READER_COMPANY_IDS, `*`
+ * for every company, or an enabled company_features row), then only a
+ * mailbox whose owner consented to automatic reading (reader_consented_at:
+ * given by connecting a new mailbox, or with the switch on Vägar in) and is
+ * still a member of the live company (mail-reader-state.ts,
+ * consentStillStands), and Connect answers nothing while its own switch
+ * (MAIL_FAMILY_ENABLED) is off.
+ * With no company switched on the cron reads no table beyond the switch and
+ * calls nothing. With every company switched on it reads the consented
+ * mailboxes themselves, in one read (listAllReadableMailboxes), never a
+ * list of companies.
+ *
+ * One run, per consented mailbox of a switched-on company, the one tried
+ * longest ago first (every claim stamps the attempt, so a mailbox the run
+ * did not reach goes first next run, and none waits behind the others for
+ * good):
+ *
+ *   1. Claim the mailbox (mail-reader-state.ts, a lease and the attempt's
+ *      time), so two runs never read it at once. A mailbox whose wait has
+ *      not passed, or whose company is short of Inkorg quota, waits.
+ *   2. A Google access token from the stored grant (connections.ts,
+ *      getAccessToken: the hunt's refresh code), sent to Connect for this
+ *      call only.
+ *   3. `messages` from the stored cursor, or from a day on the first read:
+ *      envelopes only. Connect reads no body for them and copies nothing.
+ *   4. Choose from the envelope alone (envelope-triage.ts,
+ *      isBusinessDocumentMail), and leave out what the mailbox door already
+ *      handled (an arrival records it).
+ *   5. `fetch` the chosen, new mails only, at most MAIL_FETCH_MAX and no
+ *      more than the Inkorg quota leaves room for at a time: Connect copies
+ *      those and no other, and answers per mail a short-lived link or why
+ *      there is none. A mail that is not chosen is never fetched, so its
+ *      body is never read.
+ *   6. Download each copy, from Connect's storage origin only, checked
+ *      against the size and sha256 Connect named, and file it through the
+ *      Inkorg's fileReceivedMail as the mailbox door, while the company
+ *      keeps a reserve of its Inkorg quota for the other doors. A mail that
+ *      fails MAX_ATTEMPTS runs (its fetch, download or filing) is recorded
+ *      as not filed (an arrival the Inkorg shows) and passed, at once when
+ *      Connect says asking again cannot help.
+ *   7. Acknowledge every message of the answer, chosen or not, so Connect
+ *      deletes the copies it made.
+ *   8. Store nextCursor only when every chosen mail was handled. Otherwise
+ *      the next run reads the same answer again and fetches again, and what
+ *      was handled is left out without a fetch.
+ *
+ * Bounds: at most MAX_LISTED_PER_MAILBOX messages per mailbox per run, small
+ * pages, and no step started that could run past the run's deadline. Connect
+ * answers CONNECTOR_RATE_LIMITED both for one mailbox's own budget (a few
+ * calls a minute) and for the whole key: the first waits that mailbox out
+ * and the run goes on; KEY_LIMITED_AFTER refusals in a row, with no call
+ * answered between them, can only be the key's and stop the run.
+ *
+ * Two callers. The cron reads every consented mailbox of the switched-on
+ * companies, or of every company; while push is on (mail-push.ts) it leaves
+ * a mailbox whose announcements demonstrably arrive to them and reads it at
+ * most hourly (pushFallback). A push announcement reads only its own mailboxes
+ * (mailboxIds). While push is on, every claim clears the mailbox's push mark
+ * (push): the read that follows covers each announcement made before it.
+ */
+import { createHash } from 'node:crypto'
+import type { SupabaseClient } from '@supabase/supabase-js'
+import {
+  MAIL_FETCH_MAX,
+  type MailCopy,
+  type MailFetchFailure,
+  type MailFetchFailureCode,
+  type MailFetchResponse,
+  type MailMessage,
+  type MailMessagesRequest,
+  type MailMessagesResponse,
+} from '@accounted/connect-contract'
+import { ConnectorCallError } from '@/lib/connect/instance/connector-fetch'
+import { addDaysIso, stockholmWallTimeToUtc, todayIsoStockholm } from '@/lib/dates/iso'
+import { recordArrival } from '@/lib/intake/arrivals'
+import {
+  FILE_RECEIVED_MAIL_SERVICE,
+  MAILBOX_READER_ACTOR,
+  RECEIVED_MAIL_FROM_EML_SERVICE,
+  receivedMailKeyProblem,
+  type ReceivedMailDoor,
+  type ReceivedMailFromEml,
+  type ReceivedMailServices,
+} from '@/lib/intake/received-mail'
+import type { Logger } from '@/lib/logger'
+import { inboxQuotaLeft } from '@/lib/rate-limits/inbox'
+import { getAccessToken, type MailConnectionRow } from './connections'
+import {
+  MAIL_CONNECT_UNCONFIGURED,
+  MAIL_TIMEOUT_MS,
+  acknowledgeMailMessages,
+  fetchMailCopies,
+  listMailMessages,
+  type MailConnectDeps,
+} from './connect-mail'
+import { isBusinessDocumentMail } from './envelope-triage'
+import {
+  claimMailbox,
+  companyOwnerId,
+  companyOwnerIds,
+  forgetReadPosition,
+  handledMessageIds,
+  listAllReadableMailboxes,
+  listReadableMailboxes,
+  recordReadFailure,
+  recordReadWait,
+  releaseMailbox,
+  saveReadPosition,
+  type ReadableMailbox,
+  type ReaderCompanies,
+} from './mail-reader-state'
+import { canonicalOrigin } from './search-service'
+
+/** The mailbox door, on every row a read mail becomes (lib/intake/received-mail.ts). */
+export const MAILBOX_READER_DOOR: ReceivedMailDoor = {
+  arrivalSource: 'mailbox',
+  fetchedBy: MAILBOX_READER_ACTOR,
+  historyActor: { type: 'system', id: MAILBOX_READER_ACTOR.label },
+}
+
+/** Messages one `messages` call asks for: a page Connect copies quickly. */
+export const PAGE_LIMIT = 25
+/** Messages listed per mailbox per run, chosen or not; the rest wait for the next run. */
+export const MAX_LISTED_PER_MAILBOX = 100
+/** `messages` calls per mailbox per run: the pages, a token refresh's retry and a cursor restart. Bounds a run of empty pages too. */
+const MAX_CALLS_PER_MAILBOX = Math.ceil(MAX_LISTED_PER_MAILBOX / PAGE_LIMIT) + 2
+/** Runs a chosen mail is tried in before it is recorded as not filed and passed. */
+export const MAX_ATTEMPTS = 3
+/** The first read starts this many days back. */
+export const FIRST_READ_LOOKBACK_DAYS = 30
+/** After Connect refused the cursor, the read starts again this many days before the newest mail filed. */
+export const CURSOR_RESTART_MARGIN_DAYS = 2
+/** The wait after a rate limit that named no Retry-After: one cron interval. */
+export const DEFAULT_RATE_LIMIT_WAIT_SECONDS = 15 * 60
+/**
+ * Connect's CONNECTOR_RATE_LIMITED refusals in a row, on as many mailboxes,
+ * with no call answered between them, that stop the run: one mailbox's own
+ * budget never refuses another mailbox, so that is the key's limit, which
+ * every other mailbox would meet too.
+ */
+export const KEY_LIMITED_AFTER = 2
+/** How long a mailbox Connect cannot read for us (another account's token, no mailbox) is left before it is tried again. */
+export const READER_PAUSE_MS = 24 * 60 * 60 * 1000
+/**
+ * The Inkorg quota (lib/rate-limits/inbox.ts: 30 a minute, 500 a day, per
+ * company) is shared with uploads, the intake address and WhatsApp. The reader
+ * leaves at least this much of it to them, and waits otherwise.
+ */
+export const DAY_QUOTA_RESERVE = 150
+export const MINUTE_QUOTA_RESERVE = 10
+/** The largest message downloaded: Gmail's own limit for a received mail. */
+export const MAX_MESSAGE_BYTES = 50 * 1024 * 1024
+/** One download of a message from Connect's copy. */
+export const DOWNLOAD_TIMEOUT_MS = 30_000
+/** Time left that starting one filing needs: its download, and the Inkorg's reading up to the run's model deadline. */
+const FILING_ROOM_MS = DOWNLOAD_TIMEOUT_MS + 30_000
+/** Connect's answer for a mail it did not reach in a `fetch`: not about the mail, so it is no attempt. */
+const NOT_FETCHED: MailFetchFailureCode = 'CONNECTOR_MAIL_NOT_FETCHED'
+
+/**
+ * Connect's answers that mean the family is not open to this installation
+ * at all: switched off at Connect (MAIL_FAMILY_ENABLED), the key lacks the
+ * `mail` scope, or there is no usable key. The run stops at the first one,
+ * reads nothing more and records nothing on the mailbox.
+ */
+const FAMILY_OFF_CODES: ReadonlySet<string> = new Set([
+  'CONNECTOR_UPSTREAM_DISABLED',
+  'CONNECTOR_SCOPE_MISSING',
+  'CONNECTOR_KEY_INVALID',
+  'CONNECTOR_KEY_MISSING',
+  'CONNECTOR_KEY_SUSPENDED',
+  'CONNECTOR_CONTRACT_VERSION_UNSUPPORTED',
+  MAIL_CONNECT_UNCONFIGURED,
+])
+
+/** Connect's refusals that mean it cannot read this mailbox for us; the reader pauses it, the shared status stays. */
+const PAUSE_CODES: ReadonlySet<string> = new Set(['CONNECTOR_MAIL_RECONNECT_REQUIRED', 'CONNECTOR_MAIL_MAILBOX_NOT_FOUND'])
+
+/** The reader's own codes in reader_last_error_code and on a mail it gave up, beside Connect's. */
+export const READER_CODES = {
+  tokenUnavailable: 'MAIL_READER_TOKEN_UNAVAILABLE',
+  downloadFailed: 'MAIL_READER_DOWNLOAD_FAILED',
+  downloadIntegrity: 'MAIL_READER_DOWNLOAD_INTEGRITY',
+  downloadOrigin: 'MAIL_READER_DOWNLOAD_ORIGIN',
+  fetchMissing: 'MAIL_READER_FETCH_MISSING',
+  filingFailed: 'MAIL_READER_FILING_FAILED',
+  unkeyable: 'MAIL_READER_MESSAGE_ID_UNKEYABLE',
+  tooLarge: 'MAIL_READER_MESSAGE_TOO_LARGE',
+  unreadable: 'MAIL_READER_MESSAGE_UNREADABLE',
+} as const
+
+export interface MailReaderSummary {
+  /** Why nothing was read at all; absent when the run read. */
+  skipped?: 'no_company' | 'no_inkorg'
+  companies: number
+  mailboxes: number
+  /** Mailboxes another run held. */
+  held: number
+  /** Mailboxes still inside a wait (Retry-After, pause, or the company's Inkorg quota). */
+  waiting: number
+  /** Mailboxes left to their announcements this run (the cron while push is on, pushFallback). */
+  watched: number
+  listed: number
+  chosen: number
+  /** Chosen mails the mailbox door had already handled: left out without a download. */
+  alreadyHandled: number
+  filed: number
+  /** Chosen mails not filed this run (download, filing, quota or time); read again next run. */
+  notFiled: number
+  /** Chosen mails given up and recorded as not filed (never fileable, or MAX_ATTEMPTS runs failed). */
+  givenUp: number
+  acknowledged: number
+  /** Mailboxes paused because Connect cannot read them for us. */
+  paused: number
+  /** Mailboxes whose read failed on our side (a database read or write); the next run tries again. */
+  errors: number
+  /** The code that stopped the whole run (the family off, the key rate-limited, a download origin); null when none did. */
+  stopped: string | null
+}
+
+export interface MailReaderDeps {
+  now?: () => number
+  connect?: MailConnectDeps
+  /** The storage origin the copies' links must be on; defaults to GNUBOK_CONNECT_MAIL_COPIES_ORIGIN. */
+  mailCopiesOrigin?: string | null
+  /** The download of a message's copy. */
+  fetch?: typeof fetch
+  accessToken?: (
+    service: SupabaseClient,
+    connection: MailConnectionRow,
+    options: { refresh?: boolean },
+  ) => Promise<string | null>
+}
+
+export interface MailReaderRun {
+  service: SupabaseClient
+  /** The companies the mail_reader switch names, in order, or every company (`*`). */
+  companyIds: ReaderCompanies
+  /** The Inkorg's services (the invoice-inbox extension's registry entry); null when the extension is off. */
+  services: Partial<ReceivedMailServices> | null
+  /** Epoch ms no step may still be running past. */
+  deadlineAt: number
+  log: Logger
+  /** Only these mailboxes (connection ids), for a push; every consented mailbox of the companies when absent. */
+  mailboxIds?: ReadonlySet<string>
+  /** Push is on: each claim also clears the mailbox's push mark, the read covering every announcement made before it. */
+  push?: boolean
+  /**
+   * While push is on, the cron's fallback. A mailbox is left to its
+   * announcements, read here only every `intervalMs`, while all of these
+   * hold: a live watch, a verified announcement within `pushSeenWithinMs`
+   * (announcements demonstrably arrive), no announcement waiting uncovered,
+   * and a read that ended well within `intervalMs`. Any of them missing, it
+   * is read every run as before. Null or absent reads every mailbox, and no
+   * push column is read.
+   */
+  pushFallback?: { intervalMs: number; pushSeenWithinMs: number } | null
+}
+
+/** What became of one chosen mail. */
+type Filing =
+  | { kind: 'filed' }
+  /** Can never be filed: give it up now. */
+  | { kind: 'never'; code: string }
+  /** Failed this time: an attempt. */
+  | { kind: 'failed'; code: string }
+  /** The Inkorg's quota: wait, no attempt. */
+  | { kind: 'quota'; retryAfterSec: number }
+  /** The link is not Connect's: stop the run, no attempt. */
+  | { kind: 'origin' }
+
+function emptySummary(): MailReaderSummary {
+  return {
+    companies: 0,
+    mailboxes: 0,
+    held: 0,
+    waiting: 0,
+    watched: 0,
+    listed: 0,
+    chosen: 0,
+    alreadyHandled: 0,
+    filed: 0,
+    notFiled: 0,
+    givenUp: 0,
+    acknowledged: 0,
+    paused: 0,
+    errors: 0,
+    stopped: null,
+  }
+}
+
+/**
+ * The first day a read asks for when it has no cursor: a margin before the
+ * newest mail the reader filed, or before the last good read when it filed
+ * none (Connect refused the cursor, or a restart never finished), else
+ * FIRST_READ_LOOKBACK_DAYS back. A mail read again costs nothing: what the
+ * door handled is left out without a download.
+ */
+export function readSince(anchor: string | null, now: number): string {
+  if (anchor) return addDaysIso(todayIsoStockholm(new Date(anchor)), -CURSOR_RESTART_MARGIN_DAYS)
+  return addDaysIso(todayIsoStockholm(new Date(now)), -FIRST_READ_LOOKBACK_DAYS)
+}
+
+/** The later of two instants, either missing. */
+function later(a: string | null, b: string | null): string | null {
+  if (!a) return b
+  if (!b) return a
+  return Date.parse(b) > Date.parse(a) ? b : a
+}
+
+/**
+ * Where Connect's mail copies are served: its storage's signed-link path for
+ * the private `mail-copies` bucket. Connect signs the links in its own
+ * Supabase Storage (a copy can be tens of megabytes, more than a function
+ * may answer), so the link is on the storage origin, not Connect's.
+ */
+const MAIL_COPIES_PATH_PREFIX = '/storage/v1/object/sign/mail-copies/'
+
+/**
+ * The storage origin Connect's mail copies come from:
+ * GNUBOK_CONNECT_MAIL_COPIES_ORIGIN, https only, origin only. Unset or
+ * malformed answers null, and every download is refused.
+ */
+export function mailCopiesOrigin(raw: string | undefined = process.env.GNUBOK_CONNECT_MAIL_COPIES_ORIGIN): string | null {
+  const value = raw?.trim()
+  if (!value) return null
+  try {
+    const url = new URL(value)
+    if (url.protocol !== 'https:' || url.username || url.password) return null
+    return url.origin
+  } catch {
+    // A value that does not parse configures no origin: every download is refused.
+    return null
+  }
+}
+
+/** Whether a copy's link is on the configured storage origin and the mail-copies signed path, with no credentials in it. */
+export function isMailCopyLink(link: string | null | undefined, allowedOrigin: string | null): boolean {
+  if (!link || !allowedOrigin) return false
+  try {
+    const url = new URL(link)
+    return url.origin === allowedOrigin && !url.username && !url.password && url.pathname.startsWith(MAIL_COPIES_PATH_PREFIX)
+  } catch {
+    // A link that does not parse is not a mail copy's link, so it is refused.
+    return false
+  }
+}
+
+/** The body, read no further than `max` bytes; null when it is longer. */
+async function readCapped(response: Response, max: number): Promise<Uint8Array | null> {
+  if (!response.body) return new Uint8Array(await response.arrayBuffer())
+  const reader = response.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    total += value.byteLength
+    if (total > max) {
+      await reader.cancel()
+      return null
+    }
+    chunks.push(value)
+  }
+  const out = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return out
+}
+
+/**
+ * The message's .eml from Connect's copy, refused unless the link is on the
+ * mail copies' storage origin (`allowedOrigin`) and their signed path
+ * (isMailCopyLink), and the bytes are exactly the `size` whose sha256
+ * Connect named. No redirect is followed and nothing of ours is sent with it.
+ */
+export async function downloadMessage(
+  message: Pick<MailCopy, 'downloadUrl' | 'size' | 'sha256'>,
+  allowedOrigin: string | null,
+  fetchImpl: typeof fetch,
+): Promise<{ ok: true; bytes: ArrayBuffer } | { ok: false; code: string }> {
+  if (!isMailCopyLink(message.downloadUrl, allowedOrigin)) return { ok: false, code: READER_CODES.downloadOrigin }
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), DOWNLOAD_TIMEOUT_MS)
+  try {
+    const response = await fetchImpl(message.downloadUrl, {
+      method: 'GET',
+      redirect: 'error',
+      cache: 'no-store',
+      signal: controller.signal,
+    })
+    if (!response.ok) return { ok: false, code: READER_CODES.downloadFailed }
+    const bytes = await readCapped(response, message.size)
+    if (!bytes || bytes.byteLength !== message.size) return { ok: false, code: READER_CODES.downloadIntegrity }
+    const sha256 = createHash('sha256').update(bytes).digest('hex')
+    if (sha256 !== message.sha256) return { ok: false, code: READER_CODES.downloadIntegrity }
+    const buffer = new ArrayBuffer(bytes.byteLength)
+    new Uint8Array(buffer).set(bytes)
+    return { ok: true, bytes: buffer }
+  } catch {
+    return { ok: false, code: READER_CODES.downloadFailed }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** How long a Gmail watch lasts (users.watch: seven days). */
+export const GMAIL_WATCH_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000
+
+/** A push this soon after a watch began is the watch announcing itself, not new mail. */
+export const WATCH_START_ANNOUNCEMENT_MS = 60_000
+
+/**
+ * Whether the cron may leave this mailbox to its announcements this run
+ * (MailReaderRun.pushFallback): a live watch, a verified announcement within
+ * `pushSeenWithinMs`, none waiting uncovered, and a read that ended well
+ * within `intervalMs`. A wrong push audience or a broken subscription stops
+ * the announcements, so within `pushSeenWithinMs` the mailbox is read every
+ * run again.
+ */
+export function leftToPush(
+  mailbox: Pick<ReadableMailbox, 'watchExpiresAt' | 'lastPushAt' | 'pushPendingAt' | 'lastReadAt'>,
+  fallback: { intervalMs: number; pushSeenWithinMs: number },
+  now: number,
+): boolean {
+  const since = (at: string | null | undefined): number | null => (at ? now - Date.parse(at) : null)
+  if (!mailbox.watchExpiresAt || Date.parse(mailbox.watchExpiresAt) <= now) return false
+  const pushAge = since(mailbox.lastPushAt)
+  if (pushAge === null || pushAge > fallback.pushSeenWithinMs) return false
+  // Gmail announces a watch's own start at once, so a push that came within
+  // a minute of the watch beginning proves nothing about new mail arriving.
+  // A watch lasts GMAIL_WATCH_LIFETIME_MS, so it began that long before it ends.
+  const watchStartedAt = Date.parse(mailbox.watchExpiresAt) - GMAIL_WATCH_LIFETIME_MS
+  if (mailbox.lastPushAt && Date.parse(mailbox.lastPushAt) - watchStartedAt < WATCH_START_ANNOUNCEMENT_MS) return false
+  if (mailbox.pushPendingAt) return false
+  const readAge = since(mailbox.lastReadAt)
+  return readAge !== null && readAge < fallback.intervalMs
+}
+
+/** Run the reader over the switched-on companies' consented mailboxes. */
+export async function runMailReader(run: MailReaderRun, deps: MailReaderDeps = {}): Promise<MailReaderSummary> {
+  const summary = emptySummary()
+  const now = deps.now ?? Date.now
+  const { service, log } = run
+  if (run.companyIds !== 'all' && run.companyIds.length === 0) return { ...summary, skipped: 'no_company' }
+
+  // Without the Inkorg there is nothing to file into, so nothing is read.
+  const fileMail = run.services?.[FILE_RECEIVED_MAIL_SERVICE]
+  const readEml = run.services?.[RECEIVED_MAIL_FROM_EML_SERVICE]
+  if (!fileMail || !readEml) return { ...summary, skipped: 'no_inkorg' }
+
+  const accessToken =
+    deps.accessToken ??
+    ((client: SupabaseClient, connection: MailConnectionRow, options: { refresh?: boolean }) =>
+      getAccessToken(client, connection, canonicalOrigin(), options))
+  // A copy's link must be on the mail copies' storage origin and signed path.
+  const connectOrigin = deps.mailCopiesOrigin !== undefined ? deps.mailCopiesOrigin : mailCopiesOrigin()
+
+  // Every consented mailbox of every switched-on company (or the ones a push
+  // names), the one tried longest ago first, so a stuck mailbox never goes
+  // first every run. The push columns are read only for the cron's fallback.
+  const fallback = run.pushFallback ?? null
+  const queue: Array<{ companyId: string; ownerId: string; mailbox: ReadableMailbox }> = []
+  if (run.companyIds === 'all') {
+    // Every company: the consented mailboxes in one read, their owners in a few more.
+    try {
+      const mailboxes =
+        fallback !== null ? await listAllReadableMailboxes(service, { withWatch: true }) : await listAllReadableMailboxes(service)
+      const owners = await companyOwnerIds(service, mailboxes.map((m) => m.connection.company_id))
+      const skipped = new Set<string>()
+      for (const mailbox of mailboxes) {
+        const companyId = mailbox.connection.company_id
+        const ownerId = owners.get(companyId)
+        if (!ownerId) {
+          skipped.add(companyId)
+          continue
+        }
+        if (run.mailboxIds && !run.mailboxIds.has(mailbox.connection.id)) continue
+        queue.push({ companyId, ownerId, mailbox })
+      }
+      summary.companies = owners.size
+      if (skipped.size > 0) log.warn('mail reader skipped companies without an owner, or archived', { companies: skipped.size })
+    } catch (error) {
+      summary.errors += 1
+      log.error('mail reader could not list the mailboxes', error instanceof Error ? error : new Error(String(error)))
+    }
+  }
+  for (const companyId of run.companyIds === 'all' ? [] : run.companyIds) {
+    try {
+      const ownerId = await companyOwnerId(service, companyId)
+      if (!ownerId) {
+        log.warn('mail reader skipped a company without an owner', { companyId })
+        continue
+      }
+      summary.companies += 1
+      const mailboxes =
+        fallback !== null
+          ? await listReadableMailboxes(service, companyId, { withWatch: true })
+          : await listReadableMailboxes(service, companyId)
+      for (const mailbox of mailboxes) {
+        if (run.mailboxIds && !run.mailboxIds.has(mailbox.connection.id)) continue
+        queue.push({ companyId, ownerId, mailbox })
+      }
+    } catch (error) {
+      summary.errors += 1
+      log.error('mail reader could not list a company\'s mailboxes', error instanceof Error ? error : new Error(String(error)), { companyId })
+    }
+  }
+  queue.sort((a, b) => (a.mailbox.lastAttemptAt ?? '').localeCompare(b.mailbox.lastAttemptAt ?? ''))
+  summary.mailboxes = queue.length
+
+  const timeLeft = (): number => run.deadlineAt - now()
+  // Companies short of Inkorg quota this run: their other mailboxes wait too.
+  const quotaShort = new Set<string>()
+  // Connect's rate-limit refusals since a call was last answered (KEY_LIMITED_AFTER).
+  const pace = { limitedInARow: 0 }
+
+  for (const { companyId, ownerId, mailbox } of queue) {
+    // A page call is the longest step; none is started that could outlive the run.
+    if (timeLeft() < MAIL_TIMEOUT_MS.messages) break
+    if (fallback !== null && leftToPush(mailbox, fallback, now())) {
+      summary.watched += 1
+      continue
+    }
+    if (quotaShort.has(companyId) || (mailbox.nextReadAt && Date.parse(mailbox.nextReadAt) > now())) {
+      summary.waiting += 1
+      continue
+    }
+    const { connection } = mailbox
+    let lease: string | null = null
+    let stop: string | null = null
+    try {
+      lease = run.push ? await claimMailbox(service, connection, now(), { clearPushMark: true }) : await claimMailbox(service, connection, now())
+      if (!lease) {
+        summary.held += 1
+        continue
+      }
+      stop = await readMailbox({
+        ...run,
+        companyId,
+        ownerId,
+        mailbox,
+        summary,
+        timeLeft,
+        now,
+        accessToken,
+        fileMail,
+        readEml,
+        connectOrigin,
+        quotaShort,
+        pace,
+        deps,
+      })
+    } catch (error) {
+      // One mailbox's failure never costs the others their read.
+      summary.errors += 1
+      log.error('mail reader failed on a mailbox', error instanceof Error ? error : new Error(String(error)), {
+        companyId,
+        connectionId: connection.id,
+      })
+    } finally {
+      if (lease) {
+        try {
+          await releaseMailbox(service, connection, lease)
+        } catch (error) {
+          log.warn('mail reader lease not given back; it runs out by itself', {
+            companyId,
+            connectionId: connection.id,
+            reason: error instanceof Error ? error.message : String(error),
+          })
+        }
+      }
+    }
+    if (stop) {
+      // Once per run: what stopped it holds for the whole installation.
+      summary.stopped = stop
+      log.info('mail reader stopped for this run', { code: stop })
+      break
+    }
+  }
+  return summary
+}
+
+interface MailboxRead extends MailReaderRun {
+  companyId: string
+  ownerId: string
+  mailbox: ReadableMailbox
+  summary: MailReaderSummary
+  timeLeft: () => number
+  now: () => number
+  accessToken: NonNullable<MailReaderDeps['accessToken']>
+  fileMail: NonNullable<ReceivedMailServices[typeof FILE_RECEIVED_MAIL_SERVICE]>
+  readEml: NonNullable<ReceivedMailServices[typeof RECEIVED_MAIL_FROM_EML_SERVICE]>
+  connectOrigin: string | null
+  quotaShort: Set<string>
+  /** Connect's CONNECTOR_RATE_LIMITED refusals since a call was last answered, across the run's mailboxes. */
+  pace: { limitedInARow: number }
+  deps: MailReaderDeps
+}
+
+/** The first instant of the next Stockholm day, when the Inkorg's day quota starts again. */
+function nextStockholmDay(now: number): number {
+  return stockholmWallTimeToUtc(addDaysIso(todayIsoStockholm(new Date(now)), 1), '00:00').getTime()
+}
+
+/** One mailbox, while this run holds it. Answers the code that must stop the whole run, or null. */
+async function readMailbox(read: MailboxRead): Promise<string | null> {
+  const { service, companyId, mailbox, summary, log, now } = read
+  const { connection } = mailbox
+  // The running state, written with every record.
+  let failures = { ...mailbox.failures }
+  let newestFiledAt = mailbox.newestFiledAt
+  // The mails of the held answer this reader already filed or gave up: a
+  // mail the hunt met first keeps the hunt's arrival, so this is how a
+  // re-read of the same answer knows not to file it again.
+  let pageFiled = [...mailbox.pageFiled]
+  const fail = (code: string, nextReadAt: number | null = null, onlyForGrant?: string) =>
+    recordReadFailure(service, connection, { code, now: now(), nextReadAt, failures, newestFiledAt, pageFiled, onlyForGrant })
+  const wait = (nextReadAt: number | null) => recordReadWait(service, connection, { nextReadAt, failures, newestFiledAt, pageFiled })
+
+  const firstToken = await read.accessToken(service, connection, {})
+  if (!firstToken) {
+    // A grant Google refused is parked (getAccessToken, the shared status);
+    // a token endpoint that failed is tried again next run.
+    await fail(READER_CODES.tokenUnavailable)
+    return null
+  }
+  let token: string = firstToken
+
+  let cursor = mailbox.cursor
+  let since: string | null = cursor ? null : readSince(newestFiledAt ?? mailbox.lastReadAt, now())
+  let refreshed = false
+  let restarted = false
+  let listed = 0
+  let calls = 0
+  const seen = new Set<string>()
+  /** Whether the Inkorg can key the mail by the provider's id as it is; one it cannot is never fetched, and never filed. */
+  const keyable = (message: MailMessage): boolean => !receivedMailKeyProblem(MAILBOX_READER_DOOR.arrivalSource, message.id)
+
+  /** Connect's copies of these mails, refreshing the token once when Connect says it was refused, as a listing does. */
+  const fetchCopies = async (ids: string[]): Promise<(MailFetchResponse & { ok: true }) | { ok: false; code: string; retryAfterSeconds: number | null }> => {
+    for (;;) {
+      try {
+        const answer = await fetchMailCopies(companyId, token, { mailbox: connection.id, provider: 'gmail', ids }, read.deps.connect)
+        read.pace.limitedInARow = 0
+        return { ok: true, ...answer }
+      } catch (error) {
+        if (!(error instanceof ConnectorCallError)) throw error
+        if (error.code === 'CONNECTOR_MAIL_RECONNECT_REQUIRED' && !refreshed) {
+          refreshed = true
+          const fresh = await read.accessToken(service, connection, { refresh: true })
+          if (!fresh) return { ok: false, code: READER_CODES.tokenUnavailable, retryAfterSeconds: null }
+          token = fresh
+          continue
+        }
+        log.warn('mail reader could not fetch copies', { companyId, connectionId: connection.id, code: error.code, status: error.status })
+        return { ok: false, code: error.code, retryAfterSeconds: error.retryAfterSeconds ?? null }
+      }
+    }
+  }
+
+  while (listed < MAX_LISTED_PER_MAILBOX && calls < MAX_CALLS_PER_MAILBOX && read.timeLeft() >= MAIL_TIMEOUT_MS.messages) {
+    calls += 1
+    const limit = Math.min(PAGE_LIMIT, MAX_LISTED_PER_MAILBOX - listed)
+    const request: MailMessagesRequest = cursor
+      ? { mailbox: connection.id, provider: 'gmail', cursor, limit }
+      : { mailbox: connection.id, provider: 'gmail', since, limit }
+
+    let page: MailMessagesResponse
+    try {
+      page = await listMailMessages(companyId, token, request, read.deps.connect)
+      read.pace.limitedInARow = 0
+    } catch (error) {
+      if (!(error instanceof ConnectorCallError)) throw error
+      const code = error.code
+      if (FAMILY_OFF_CODES.has(code)) return code
+      if (code === 'CONNECTOR_MAIL_RECONNECT_REQUIRED' && !refreshed) {
+        // The contract's order: refresh once and ask again. A grant Google
+        // refuses to refresh is parked by getAccessToken itself.
+        refreshed = true
+        const fresh = await read.accessToken(service, connection, { refresh: true })
+        if (!fresh) {
+          await fail(READER_CODES.tokenUnavailable)
+          return null
+        }
+        token = fresh
+        continue
+      }
+      if (PAUSE_CODES.has(code)) {
+        // Google accepted the grant, Connect cannot read with it (a token for
+        // another account, or no mailbox there): the reader's own pause, never
+        // the shared status the hunt and Hem read. Written only over the grant
+        // this run used, so a mailbox connected again meanwhile is not paused.
+        summary.paused += 1
+        await fail(code, now() + READER_PAUSE_MS, connection.encrypted_refresh_token)
+        return null
+      }
+      if (code === 'CONNECTOR_MAIL_CURSOR_INVALID' && cursor && !restarted) {
+        restarted = true
+        await forgetReadPosition(service, connection)
+        cursor = null
+        since = readSince(newestFiledAt ?? mailbox.lastReadAt, now())
+        continue
+      }
+      if (code === 'CONNECTOR_MAIL_PROVIDER_RATE_LIMITED' || code === 'CONNECTOR_RATE_LIMITED') {
+        const waitSeconds = error.retryAfterSeconds ?? DEFAULT_RATE_LIMIT_WAIT_SECONDS
+        await fail(code, now() + waitSeconds * 1000)
+        // Connect's limit is this mailbox's own budget, or the key's when it
+        // refuses mailbox after mailbox: only then would the others meet it too.
+        return code === 'CONNECTOR_RATE_LIMITED' && keyLimited(read) ? code : null
+      }
+      log.warn('mail reader could not list a mailbox', { companyId, connectionId: connection.id, code, status: error.status })
+      await fail(code)
+      return null
+    }
+
+    listed += page.messages.length
+    summary.listed += page.messages.length
+    // Connect may list a message twice; it is read once per run.
+    const fresh = page.messages.filter((message) => {
+      if (seen.has(message.id)) return false
+      seen.add(message.id)
+      return true
+    })
+    const chosen = fresh.filter((message) => isBusinessDocumentMail(message.envelope, connection.email_address))
+    summary.chosen += chosen.length
+    // What the reader already handled is left out: no download, no second event.
+    const handled = await handledMessageIds(service, companyId, chosen.map((message) => message.id))
+    const filedBefore = new Set(pageFiled)
+    const toFile = chosen.filter((message) => !handled.has(message.id) && !filedBefore.has(message.id))
+    summary.alreadyHandled += chosen.length - toFile.length
+    // Kept for this answer only: what it still holds of the earlier record, and what is filed now.
+    const pageIds = new Set(page.messages.map((message) => message.id))
+    const filedNow = pageFiled.filter((id) => pageIds.has(id))
+
+    // The share of the Inkorg quota this page may use, leaving the reserve.
+    let quotaRoom = Infinity
+    let quotaWait: number | null = null
+    if (toFile.length > 0) {
+      const left = await inboxQuotaLeft(service, companyId, new Date(now()))
+      if (!left) {
+        quotaRoom = 0
+      } else {
+        quotaRoom = Math.max(0, Math.min(left.day - DAY_QUOTA_RESERVE, left.minute - MINUTE_QUOTA_RESERVE))
+        if (left.day - DAY_QUOTA_RESERVE <= 0) quotaWait = nextStockholmDay(now())
+      }
+    }
+
+    const nextFailures: Record<string, number> = {}
+    let error: { code: string; nextReadAt: number | null } | null = null
+    let waitFrom: { nextReadAt: number | null } | null = null
+    let stopRun: string | null = null
+    let pause: string | null = null
+    // What Connect answered per chosen mail: a copy, or why there is none.
+    const fetched = new Map<string, MailCopy | MailFetchFailure>()
+    // A fetch that failed for reasons of its own: the mails after its ids wait for the next run.
+    let fetchBroken = false
+    for (const [index, message] of toFile.entries()) {
+      const carry = () => {
+        // Not tried this run: its attempts so far stand, and the cursor holds.
+        for (const rest of toFile.slice(index)) if (failures[rest.id]) nextFailures[rest.id] = failures[rest.id]
+        summary.notFiled += toFile.length - index
+      }
+      if (quotaRoom <= 0) {
+        read.quotaShort.add(companyId)
+        waitFrom ??= { nextReadAt: quotaWait }
+        carry()
+        break
+      }
+      if (read.timeLeft() < FILING_ROOM_MS) {
+        waitFrom ??= { nextReadAt: null }
+        carry()
+        break
+      }
+      if (!fetched.has(message.id) && keyable(message)) {
+        // The copies of the next chosen mails this page may still file: no other mail is ever copied.
+        if (fetchBroken || read.timeLeft() < MAIL_TIMEOUT_MS.fetch + FILING_ROOM_MS) {
+          waitFrom ??= { nextReadAt: null }
+          carry()
+          break
+        }
+        const ids = toFile.slice(index).filter(keyable).slice(0, Math.min(MAIL_FETCH_MAX, quotaRoom)).map((m) => m.id)
+        const answer = await fetchCopies(ids)
+        if (!answer.ok) {
+          const { code } = answer
+          if (FAMILY_OFF_CODES.has(code)) {
+            stopRun = code
+            waitFrom ??= { nextReadAt: null }
+            carry()
+            break
+          }
+          if (PAUSE_CODES.has(code)) {
+            pause = code
+            carry()
+            break
+          }
+          if (code === READER_CODES.tokenUnavailable || code === 'CONNECTOR_MAIL_PROVIDER_RATE_LIMITED' || code === 'CONNECTOR_RATE_LIMITED') {
+            // Not the mails' fault: no attempt, and the page is read again when the wait is over.
+            const waitSeconds = code === READER_CODES.tokenUnavailable ? null : (answer.retryAfterSeconds ?? DEFAULT_RATE_LIMIT_WAIT_SECONDS)
+            error ??= { code, nextReadAt: null }
+            waitFrom ??= { nextReadAt: waitSeconds === null ? null : now() + waitSeconds * 1000 }
+            // This mailbox's own budget, or the key's when it refuses mailbox after mailbox.
+            if (code === 'CONNECTOR_RATE_LIMITED' && keyLimited(read)) stopRun = code
+            carry()
+            break
+          }
+          // Any other failure is an attempt for each mail it asked for, as a failed download is.
+          for (const id of ids) fetched.set(id, { id, code, retryable: true })
+          fetchBroken = true
+        } else {
+          for (const copy of answer.copies) fetched.set(copy.id, copy)
+          for (const failure of answer.failures) fetched.set(failure.id, failure)
+          // An id Connect answered neither way failed this time.
+          for (const id of ids) if (!fetched.has(id)) fetched.set(id, { id, code: READER_CODES.fetchMissing, retryable: true })
+        }
+      }
+      const outcome = fetched.get(message.id)
+      if (outcome && !('downloadUrl' in outcome) && outcome.code === NOT_FETCHED) {
+        // Connect ended its call before this mail: it and the rest wait for the next run.
+        waitFrom ??= { nextReadAt: null }
+        carry()
+        break
+      }
+      let filing: Filing
+      if (!keyable(message)) {
+        filing = { kind: 'never', code: READER_CODES.unkeyable }
+      } else if (outcome && 'downloadUrl' in outcome) {
+        quotaRoom -= 1
+        filing = await fileMessage(read, message, outcome)
+      } else {
+        // Connect made no copy: an attempt, or given up at once when asking again cannot help.
+        const code = outcome?.code ?? READER_CODES.fetchMissing
+        filing = outcome && !outcome.retryable ? { kind: 'never', code } : { kind: 'failed', code }
+      }
+      if (filing.kind === 'filed') {
+        summary.filed += 1
+        filedNow.push(message.id)
+        newestFiledAt = later(newestFiledAt, message.receivedAt)
+        continue
+      }
+      if (filing.kind === 'quota') {
+        read.quotaShort.add(companyId)
+        waitFrom ??= { nextReadAt: now() + filing.retryAfterSec * 1000 }
+        carry()
+        break
+      }
+      if (filing.kind === 'origin') {
+        error ??= { code: READER_CODES.downloadOrigin, nextReadAt: null }
+        stopRun = READER_CODES.downloadOrigin
+        carry()
+        break
+      }
+      const attempts = filing.kind === 'never' ? MAX_ATTEMPTS : (failures[message.id] ?? 0) + 1
+      if (attempts >= MAX_ATTEMPTS && (await recordNotFiled(read, message, filing.code, attempts))) {
+        // Recorded once (an arrival the Inkorg shows) and passed.
+        summary.givenUp += 1
+        filedNow.push(message.id)
+        continue
+      }
+      nextFailures[message.id] = attempts
+      summary.notFiled += 1
+      error ??= { code: filing.code, nextReadAt: null }
+    }
+    failures = nextFailures
+    pageFiled = filedNow
+
+    // Every message of the answer, fetched or not: Connect deletes the copies it made.
+    await acknowledge(read, page.messages.map((message) => message.id))
+
+    if (pause) {
+      // As for a listing Connect cannot make for us: the reader's own pause, over the grant this run used.
+      summary.paused += 1
+      await fail(pause, now() + READER_PAUSE_MS, connection.encrypted_refresh_token)
+      return null
+    }
+    if (error) {
+      // The cursor stays: the next run reads this answer again and fetches
+      // again, and what was handled now is left out.
+      await fail(error.code, waitFrom?.nextReadAt ?? error.nextReadAt)
+      return stopRun
+    }
+    if (waitFrom) {
+      await wait(waitFrom.nextReadAt)
+      return stopRun
+    }
+    await saveReadPosition(service, connection, { cursor: page.nextCursor, now: now(), newestFiledAt })
+    failures = {}
+    pageFiled = []
+    cursor = page.nextCursor
+    since = null
+    if (!page.more) break
+  }
+  return null
+}
+
+/**
+ * One more CONNECTOR_RATE_LIMITED refusal: whether it is the key's limit,
+ * KEY_LIMITED_AFTER of them in a row with no call answered between them.
+ */
+function keyLimited(read: MailboxRead): boolean {
+  read.pace.limitedInARow += 1
+  return read.pace.limitedInARow >= KEY_LIMITED_AFTER
+}
+
+/** Tell Connect the run is done with these messages. A failed acknowledgement only leaves copies that expire on their own. */
+async function acknowledge(read: MailboxRead, ids: string[]): Promise<void> {
+  const unique = [...new Set(ids)]
+  if (unique.length === 0) return
+  try {
+    await acknowledgeMailMessages(read.companyId, read.mailbox.connection.id, unique, read.deps.connect)
+    read.summary.acknowledged += unique.length
+  } catch (error) {
+    read.log.warn('mail reader could not acknowledge; Connect deletes its copies within a day', {
+      companyId: read.companyId,
+      connectionId: read.mailbox.connection.id,
+      code: error instanceof ConnectorCallError ? error.code : 'unknown',
+    })
+  }
+}
+
+/**
+ * A chosen mail the reader gives up on, recorded once as an arrival of the
+ * mailbox door: the Inkorg shows that it came and was not filed, and the
+ * next read leaves it out (handledMessageIds). Its envelope only; the mail
+ * itself stays in the mailbox. False when the record could not be written,
+ * so the mail is tried again rather than passed silently.
+ */
+async function recordNotFiled(read: MailboxRead, message: MailMessage, code: string, attempts: number): Promise<boolean> {
+  const recorded = await recordArrival(read.service, {
+    companyId: read.companyId,
+    source: MAILBOX_READER_DOOR.arrivalSource,
+    sourceRef: message.id,
+    receivedAt: message.receivedAt,
+    sender: { from: message.envelope.from, to: message.envelope.to, cc: message.envelope.cc },
+    subject: message.envelope.subject,
+    fetchedBy: MAILBOX_READER_DOOR.fetchedBy,
+    sourceMeta: {
+      provider: 'gmail',
+      connection_id: read.mailbox.connection.id,
+      not_filed: code,
+      attempts,
+      attachment_names: message.envelope.attachmentNames,
+      original_missing: 'not_filed',
+    },
+  })
+  if (recorded) read.log.warn('mail reader gave up a message', { companyId: read.companyId, connectionId: read.mailbox.connection.id, code, attempts })
+  return recorded !== null
+}
+
+/** One chosen message: its copy downloaded, checked, read and filed through the mailbox door. */
+async function fileMessage(read: MailboxRead, message: MailMessage, copy: MailCopy): Promise<Filing> {
+  const { service, companyId, ownerId, log, now } = read
+  const connectionId = read.mailbox.connection.id
+  if (copy.size > MAX_MESSAGE_BYTES) return { kind: 'never', code: READER_CODES.tooLarge }
+  // A link past its time is refused by storage; the next fetch brings a fresh one.
+  if (Date.parse(copy.downloadExpiresAt) <= now()) return { kind: 'failed', code: READER_CODES.downloadFailed }
+
+  const download = await downloadMessage(copy, read.connectOrigin, read.deps.fetch ?? globalThis.fetch)
+  if (!download.ok) {
+    log.warn('mail reader refused a download', { companyId, connectionId, code: download.code })
+    return download.code === READER_CODES.downloadOrigin ? { kind: 'origin' } : { kind: 'failed', code: download.code }
+  }
+
+  let received: Awaited<ReturnType<ReceivedMailFromEml>>
+  try {
+    received = await read.readEml(download.bytes, `${message.id}.eml`)
+  } catch {
+    // The bytes are the ones Connect named, so this message will never read.
+    return { kind: 'never', code: READER_CODES.unreadable }
+  }
+
+  try {
+    const filed = await read.fileMail(service, {
+      // The mailbox's own record of the message: Gmail's id and when Gmail received it.
+      mail: { ...received.mail, provider: 'gmail', providerRef: message.id, receivedAt: message.receivedAt },
+      dedupeKey: message.id,
+      door: MAILBOX_READER_DOOR,
+      targets: [{ companyId, userId: ownerId, inboxId: null, tags: [], unknownTagCount: 0, kindHint: null, tagConflict: false }],
+      // The cursor is not moved past a mail handed back, so it is read again.
+      mayHandBack: () => true,
+    })
+    if (filed.handedBack) return { kind: 'quota', retryAfterSec: filed.retryAfterSec }
+    // Over the company's day quota the mail is recorded as dropped and filed
+    // nothing: it waits here instead, and is read again when the quota says.
+    const [filing] = filed.filings
+    if (filing?.reason === 'rate_limited') {
+      return { kind: 'quota', retryAfterSec: filing.retryAfterSec ?? DEFAULT_RATE_LIMIT_WAIT_SECONDS }
+    }
+    return { kind: 'filed' }
+  } catch (error) {
+    log.error('mail reader could not file a message', error instanceof Error ? error : new Error(String(error)), {
+      companyId,
+      connectionId,
+    })
+    return { kind: 'failed', code: READER_CODES.filingFailed }
+  }
+}

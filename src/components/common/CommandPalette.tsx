@@ -15,6 +15,7 @@ import {
   ClipboardDocumentCheckIcon,
   Cog6ToothIcon,
   CubeIcon,
+  DocumentIcon,
   DocumentTextIcon,
   InboxIcon,
   PlusIcon,
@@ -40,6 +41,7 @@ import { getBranding } from '@/lib/branding/service'
 import { ENABLED_EXTENSION_IDS } from '@/lib/extensions/_generated/enabled-extensions'
 import { groupPalettePages, paletteOpensForRole, palettePages, paletteStartPages, type PageAlias } from './palette-pages'
 import { INBOX_SEARCH_KEYWORDS, INKORG_HREF, LEGACY_INBOX_HREF } from '@/lib/inkorg/flag'
+import { menuAddress } from '@/lib/navigation/hem-address'
 import { PALETTE_WORD_ALIASES } from '@/lib/navigation/palette-aliases'
 import { ADD_COMPANY_HREF } from '@/components/settings/company-deletion'
 import { isInvoicerRole } from '@/lib/auth/invoicer-role'
@@ -76,6 +78,7 @@ const RECORD_ICONS: Record<RecordSearchKind, AppIcon> = {
   supplier_invoice: WalletIcon,
   customer: UsersIcon,
   supplier: TruckIcon,
+  document: DocumentIcon,
 }
 
 const ACTION_ENTRIES: Entry[] = [
@@ -227,6 +230,8 @@ export default function CommandPalette({
   const tSwitcher = useTranslations('company_switcher')
   const tNav = useTranslations('nav')
   const t = useTranslations('command_palette')
+  // Where a document is now, in the words the upload's answer uses.
+  const tInkorg = useTranslations('inkorg')
   const addCompanyLabel = isSandbox ? null : tSwitcher('add_company')
   const addCompanyKeywords = tSwitcher('add_company_keywords')
 
@@ -256,7 +261,7 @@ export default function CommandPalette({
   const openHref = useCallback(
     (href: string) => {
       setOpen(false)
-      router.push(href)
+      router.push(menuAddress(href))
     },
     [router],
   )
@@ -376,19 +381,24 @@ export default function CommandPalette({
         .map((hit) => ({
           id: `record:${hit.kind}:${hit.id}`,
           label: hit.title,
-          hint: hit.subtitle ?? undefined,
+          // A document says what it became first: Verifikat A201, Inkorgen, Dokument.
+          hint:
+            [hit.place ? tInkorg(`place_${hit.place.kind}`, { voucher: hit.place.voucher ?? '' }) : null, hit.subtitle]
+              .filter(Boolean)
+              .join(' · ') || undefined,
           icon: RECORD_ICONS[hit.kind],
           href: hit.href,
           record: true,
           group: recordSearchGroup(hit.kind),
         })),
-    [recordKey, records, role],
+    [recordKey, records, role, tInkorg],
   )
   const recordGroupTitles: Record<RecordSearchGroup, string> = {
     vouchers: t('section_vouchers'),
     invoices: t('section_invoices'),
     supplier_invoices: t('section_supplier_invoices'),
     parties: t('section_parties'),
+    documents: t('section_documents'),
   }
   // Typed: the hits under their area. Nothing typed: one row per area.
   const pageGroups = q ? groupPalettePages(filteredPages) : [{ group: t('section_pages'), pages: filteredPages }]

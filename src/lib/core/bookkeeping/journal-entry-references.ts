@@ -1,6 +1,7 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import type { SupabaseDataClient } from '@/lib/supabase/data-client'
 import { fetchAllRows } from '@/lib/supabase/fetch-all'
+import { dbError } from '@/lib/errors/db-error'
 import { ID_READ_CHUNK } from '@/lib/supabase/read-in-slices'
 import { chunk } from '@/lib/utils'
 import { NON_ISSUED_INVOICE_STATUSES_FILTER } from '@/lib/bookkeeping/matchable-statuses'
@@ -106,11 +107,16 @@ function anchoredDocumentId(row: SupplierInvoiceRow): string | undefined {
  *
  * Every query is company-scoped (defense in depth alongside RLS). Results are
  * deduplicated by id, so an invoice reachable via several paths appears once.
+ *
+ * A failed salary read rejects, so a reader can offer a retry. With
+ * `salaryRunBestEffort` (the PDF export) it gives no salary reference instead:
+ * a document already printed with the other references must not stop at it.
  */
 export async function getJournalEntryUnderlagReferences(
   supabase: SupabaseClient,
   companyId: string,
   journalEntryId: string,
+  options: { salaryRunBestEffort?: boolean } = {},
 ): Promise<UnderlagReference[]> {
   // --- Customer invoices ---------------------------------------------------
   const invoices = new Map<string, string>()
@@ -251,21 +257,26 @@ export async function getJournalEntryUnderlagReferences(
   // another company) yields no reference rather than a dead link.
   let salaryRun: UnderlagReference | null = null
 
-  const { data: entryRow } = await supabase
+  // A failed read throws like the reads above: the verifikat page counts
+  // these references as underlag, so a dropped one reads as missing (the
+  // caller then offers a retry); only a read that finds no row means none.
+  const { data: entryRow, error: entryError } = await supabase
     .from('journal_entries')
     .select('source_type, source_id')
     .eq('company_id', companyId)
     .eq('id', journalEntryId)
     .maybeSingle()
+  if (entryError && !options.salaryRunBestEffort) throw dbError(entryError, 'underlag references: verifikat source')
 
   const entrySource = entryRow as { source_type?: string | null; source_id?: string | null } | null
   if (entrySource?.source_type === SALARY_RUN_ENTRY_TYPE && entrySource.source_id) {
-    const { data: runRow } = await supabase
+    const { data: runRow, error: runError } = await supabase
       .from('salary_runs')
       .select('id, period_year, period_month')
       .eq('company_id', companyId)
       .eq('id', entrySource.source_id)
       .maybeSingle()
+    if (runError && !options.salaryRunBestEffort) throw dbError(runError, 'underlag references: salary run')
 
     const run = runRow as { id: string; period_year: number; period_month: number } | null
     if (run) {

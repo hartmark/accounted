@@ -54,6 +54,9 @@ vi.mock('@/lib/bookkeeping/mapping-engine', async (importActual) => ({
   ...(await importActual<typeof import('@/lib/bookkeeping/mapping-engine')>()),
   saveUserMappingRule: saveRule,
 }))
+vi.mock('@/lib/bookkeeping/cancel-orphaned-entry', () => ({
+  reverseOrphanedJournalEntry: vi.fn().mockResolvedValue('reversed'),
+}))
 vi.mock('@/lib/invoices/invoice-match-suggestion', () => ({
   findInvoiceMatchSuggestion: intercept,
 }))
@@ -1252,6 +1255,16 @@ describe('categorizeTransaction: the reverse-charge box at an agent or API door'
     })
     const outcome = await categorizeTransaction(supabase as never, 'user-1', COMPANY_ID, TX_ID, { ...software, inbox_item_id: 'item-1' }, api)
     expect(outcome.ok && outcome.dryRun && outcome.preview.reverse_charge_kind).toBe('eu_services')
+  })
+
+  it('takes no box when the supplier card could not be read: a card unread is not one that says nothing', async () => {
+    const { supabase } = ledger({
+      invoice_inbox_items: { data: { extracted_data: { supplier: { name: 'Acme' } }, matched_supplier_id: 'sup-1' }, error: null },
+      suppliers: { data: null, error: { code: '57014', message: 'canceling statement due to statement timeout' } },
+    })
+    const outcome = await categorizeTransaction(supabase as never, 'user-1', COMPANY_ID, TX_ID, { ...software, inbox_item_id: 'item-1' }, api)
+    expect(outcome).toMatchObject({ ok: false, code: 'INTERNAL_ERROR' })
+    expect(createTxJE).not.toHaveBeenCalled()
   })
 
   it('keeps a box the caller named, and refuses a category that says neither goods nor service', async () => {

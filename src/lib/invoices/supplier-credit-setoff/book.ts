@@ -46,7 +46,7 @@ import {
 } from './plan'
 
 /** How many of the supplier's open invoices the dialog offers, oldest due first. */
-const OFFERED_INVOICES_MAX = 200
+export const OFFERED_INVOICES_MAX = 200
 
 type CreditSetoffRow = Pick<
   SupplierInvoice,
@@ -347,12 +347,14 @@ export async function bookCreditSetoff(
     return { ok: false, code: 'SETOFF_NO_FISCAL_PERIOD', details: { setoff_date: plan.setoffDate } }
   }
 
-  const { data: supplier } = await supabase
+  // The name goes into the text of a verifikat that cannot be changed after it is posted.
+  const { data: supplier, error: supplierError } = await supabase
     .from('suppliers')
     .select('name')
     .eq('company_id', companyId)
     .eq('id', credit.supplier_id)
     .maybeSingle()
+  if (supplierError) return failed(supplierError)
 
   const entryInput = setoffEntryInput(plan, rows, lock.fiscal_period_id, (supplier as { name: string } | null)?.name)
   let entry: JournalEntry
@@ -399,23 +401,16 @@ export async function bookCreditSetoff(
         journalEntryId: entry.id,
         code: linked.code,
       })
-      await reverseOrphanedJournalEntry(
+      const storno = await reverseOrphanedJournalEntry(
         supabase,
         companyId,
         userId,
         entry.id,
         'Kvittningen av en leverantörskreditfaktura kunde inte slutföras',
       )
-      // The compensation never throws and does not say whether it got through.
-      const { data: left } = await supabase
-        .from('journal_entries')
-        .select('status')
-        .eq('company_id', companyId)
-        .eq('id', entry.id)
-        .maybeSingle()
       return {
         ok: false,
-        code: (left as { status: string } | null)?.status === 'reversed' ? 'SI_SETOFF_REVERSED' : 'SI_SETOFF_INCOMPLETE',
+        code: storno === 'reversed' ? 'SI_SETOFF_REVERSED' : 'SI_SETOFF_INCOMPLETE',
         details: { supplier_invoice_id: id, journal_entry_id: entry.id, reason: linked.code },
       }
     }

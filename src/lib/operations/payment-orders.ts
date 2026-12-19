@@ -79,7 +79,7 @@ const STATUS = z
   )
 
 const Payee = z.object({
-  type: z.enum(['bankgiro', 'plusgiro', 'bank_account', 'iban']),
+  type: z.enum(['bankgiro', 'plusgiro', 'bank_account', 'iban', 'own_account']),
   label: z
     .string()
     .describe('Display form, e.g. "BG 5050-1055", "3300 1234567" or the IBAN; an employee\'s account shows its last four digits ("8327-****7890").'),
@@ -87,7 +87,7 @@ const Payee = z.object({
     .string()
     .describe('The payee name as the order carries it (the supplier name, Skatteverket for a skattekonto payment, or the employee for a salary payment).'),
   source: z
-    .enum(['invoice', 'supplier', 'skatteverket', 'employee', 'manual'])
+    .enum(['invoice', 'supplier', 'skatteverket', 'employee', 'manual', 'transfer', 'bank'])
     .describe(
       'Where the account came from: the invoice (as the document states it), the supplier card, skatteverket ' +
         '(a payment in to the skattekonto: bankgiro 5050-1055 with the company\'s OCR number, no supplier invoice), employee ' +
@@ -220,6 +220,8 @@ const ORDER_COLUMNS = `id, supplier_invoice_id, batch_id, status, amount, curren
 
 function payeeLabel(row: OrderSelectRow): string {
   switch (row.payee_type) {
+    case 'own_account':
+      return row.payee_name
     case 'bankgiro':
       return row.payee_bankgiro ? formatPayeeLabel({ type: 'bankgiro', bankgiro: row.payee_bankgiro }) : ''
     case 'plusgiro':
@@ -488,6 +490,7 @@ const SKIP_REASON = z
     'in_bank_payment',
     'in_payment_file',
     'already_in_payment',
+    'at_payment_provider',
     'auto_debit',
     'payee_abroad_incomplete',
     'abroad_over_reporting_limit',
@@ -502,7 +505,8 @@ const SKIP_REASON = z
       '(the supplier card has no valid bankgiro, plusgiro or clearing + account); reference_missing; attest_required (the attest policy requires ' +
       'attest and it has not been given); payee_unconfirmed / payee_rejected (the invoice states bank details the supplier card lacks, not ' +
       'approved or rejected by a person: gnubok_confirm_supplier_payee stages the approval); not_found; in_payment_file (sits in an active ' +
-      'betalfil: cancel it first); already_in_payment (an open bank payment covers the invoice); plusgiro_account_required (Nordea takes ' +
+      'betalfil: cancel it first); already_in_payment (an open bank payment covers the invoice); at_payment_provider (handed over to a connected ' +
+      'payment provider to be paid there: a person takes it back first); plusgiro_account_required (Nordea takes ' +
       'the payment to this bankgiro or plusgiro only from the company\'s PlusGiro account: prepare it again from an account with pays_giro true).',
   )
 
@@ -679,10 +683,12 @@ export const paymentOrdersPrepare = defineOperation({
       'date) and checks (same, differs or missing) for the account and the reference against what would be paid. ' +
       'With skattekonto instead of supplier_invoice_ids it creates one draft payment in to the skattekonto: Skatteverket\'s bankgiro ' +
       '5050-1055 with the company\'s OCR number (set by Accounted, never typed). skattekonto.source names what it pays: next_charge ' +
-      '(default: what the synced skattekonto lacks for its next charge), vat_declaration (ruta 49 of the momsdeklaration as filed, due ' +
+      '(default: a skattekonto that has stood below zero for three banking days, else what it lacks for its next charge, less payments ' +
+      'on their way), vat_declaration (ruta 49 of the momsdeklaration as filed, due ' +
       'on its deadline), agi (avdragen skatt + arbetsgivaravgifter of the arbetsgivardeklaration, due the 12th, 17th in January and ' +
       'August) or due_date (everything declared due on skattekonto.due_date as one payment, its parts in skattekonto.combined); ' +
-      'skattekonto.amount pays another amount instead. The day defaults to the banking day before the due date. The synced ' +
+      'skattekonto.amount pays another amount instead. The day defaults to the banking day before the due date, and for a ' +
+      'skattekonto below zero to the earliest day the bank takes. The synced ' +
       'saldo comes back as information and is never netted. Nothing is booked when the order is made or paid: the bank row to ' +
       'Skatteverket is booked like any other, against the skattekonto account (1630).',
     useWhen:
@@ -1778,7 +1784,7 @@ export const paymentsUsage = defineOperation({
       'sent it to the provider, not the month it was drafted. included_payments is what the month includes (10 unless raised ' +
       'for the company) and cap_payments the hard stop: the same number, or a higher safety ceiling once billed_above_included ' +
       'is true and payments above what is included cost unit_price_ore each, billed in arrears. extra_offered says that charge ' +
-      'is on offer: a person opens it under Settings → Connections → Bank payments (Fler betalningar), at the price stated there; an agent cannot. subscription_required says ' +
+      'is on offer: a person opens it under Settings → Connections → Bank payments (Fler betalningar), at the price stated there; an agent cannot. byra_name is there when a byrå pays for the company, and then only the byrå\'s own people open it. subscription_required says ' +
       'it would be, but the company has no subscription of its own (a trial or a free period) and stops at what is included until a ' +
       'person starts one under Settings → Company → Subscription. subscription_starting says the company has one, started during the trial, and ' +
       'stops at what is included until its first charge at the end of the trial; nothing is to be started. remaining_payments is what the ' +
@@ -1832,6 +1838,7 @@ export const paymentsUsage = defineOperation({
     billed_above_included: z.boolean(),
     subscription_required: z.boolean(),
     subscription_starting: z.boolean(),
+    byra_name: z.string().optional(),
     unit_price_ore: z.number().int(),
     remaining_payments: z.number().int(),
     payments_waiting: z.number().int(),

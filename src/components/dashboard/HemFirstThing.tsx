@@ -5,7 +5,8 @@ import dynamic from 'next/dynamic'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useTranslations } from 'next-intl'
-import { useBankConnectFlow, type BankConnectFlow } from '@/components/bank-feed/use-bank-connect-flow'
+import { BankTiles } from '@/components/bank-feed/BankTiles'
+import { chosenBankOptions, useBankConnectFlow, type BankConnectFlow } from '@/components/bank-feed/use-bank-connect-flow'
 import { useOpenPaymentsAvailability } from '@/components/bank-feed/use-open-payments-availability'
 import { Button } from '@/components/ui/button'
 import { DrawnCheck } from '@/components/ui/done-chip'
@@ -129,7 +130,7 @@ export function HemFirstThing({
   } else if (kind === 'connect_bank') {
     title = t('first_thing_connect_title')
     why = t('first_thing_connect_why')
-    primary = <ConnectBank href={bankHref} label={t('first_thing_connect_action')} />
+    primary = <ConnectBankTiles href={bankHref} />
     second = link(bankFileHref, t('first_thing_connect_file'), 'link')
   } else if (kind === 'import_bank_file') {
     title = t('first_thing_import_title')
@@ -244,25 +245,23 @@ export function HemFirstThing({
 const BankConnectDialog = dynamic(() => import('@/components/bank-feed/BankConnectDialog').then((mod) => mod.BankConnectDialog), { ssr: false })
 
 /**
- * "Koppla banken". Where the company's bank is connected through the BankID
- * dialog, the button opens that dialog right here, and once it closes after a
- * connection the page reads the company again (the first thing is then the
- * next one). Elsewhere, and until that is known, it is the link to where a
- * bank is connected. A bank that signs on its own page comes back to the bank
- * settings, which take the dialog up again.
+ * "Koppla banken" as the banks companies here connect most, one tile each
+ * (POPULAR_BANKS), and "Annan bank" for the rest. Where the company's bank is
+ * connected through the BankID dialog, a tile opens that dialog right here
+ * with its bank already chosen, at its BankID when nothing else is left to
+ * choose (chosenBankOptions; Annan bank opens it at the list), and once it
+ * closes after a connection the page reads the company again (the first thing
+ * is then the next one). Elsewhere, and until that is known, each tile is the
+ * link to where a bank is connected. A bank that signs on its own page comes
+ * back to the bank settings, which take the dialog up again.
  */
-function ConnectBank({ href, label }: { href: string; label: string }) {
+function ConnectBankTiles({ href }: { href: string }) {
+  const t = useTranslations('dashboard')
   const router = useRouter()
   const openPayments = useOpenPaymentsAvailability()
   const bankFlow = useBankConnectFlow('banking')
   const connected = useRef(false)
-  if (openPayments.status !== 'available') {
-    return (
-      <Button asChild size="toolbar">
-        <Link href={href}>{label}</Link>
-      </Button>
-    )
-  }
+  const inPlace = openPayments.status === 'available'
   // The dialog shows its own last step first: the page is read again when it closes.
   const flow: BankConnectFlow = {
     ...bankFlow,
@@ -271,11 +270,17 @@ function ConnectBank({ href, label }: { href: string; label: string }) {
       if (connected.current) router.refresh()
     },
   }
+
   return (
     <>
-      <Button type="button" size="toolbar" onClick={() => bankFlow.open('new')}>
-        {label}
-      </Button>
+      <BankTiles
+        label={t('first_thing_connect_action')}
+        bankLabel={(bank) => t('first_thing_connect_bank', { bank: bank.name })}
+        otherLabel={t('first_thing_connect_other')}
+        onPick={inPlace ? (bank) => (bank ? bankFlow.open('new', chosenBankOptions(bank, openPayments.banks)) : bankFlow.open('new')) : undefined}
+        href={href}
+        className="mb-2 max-w-[520px] grid-cols-2 sm:grid-cols-3"
+      />
       {bankFlow.isOpen ? (
         <BankConnectDialog
           flow={flow}

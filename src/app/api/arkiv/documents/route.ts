@@ -21,8 +21,9 @@ import { chunk } from '@/lib/utils'
  * The Arkiv table: every admitted document with its type, counterparty,
  * amount and what it is tied to. `type` is a doc_type or one of the groups
  * (agreement, authority); `q` searches page text and file names. `folder`
- * pages one folder of the Dokument tree over the whole archive, newest
- * document date first (arkiv_document_page), with `next_offset` for the next page.
+ * pages one folder of Arkiv over the whole archive, newest
+ * added first (arkiv_document_page), with `next_offset` for the next page;
+ * `year` filters it on the document's own date.
  */
 export interface ArkivDocumentRow {
   document_id: string
@@ -62,7 +63,7 @@ const querySchema = z.object({
   offset: z.coerce.number().int().min(0).max(1_000_000).default(0),
 })
 
-/** A folder page is small: the tree shows the first rows and fetches more on request. */
+/** A folder page is small: an opened folder shows the first rows and fetches more on request. */
 const FOLDER_PAGE_MAX = 200
 
 export const GET = withRouteContext('arkiv.documents', async (request, ctx) => {

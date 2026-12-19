@@ -4,6 +4,8 @@ import { uploadViaSignedUrl } from '@/lib/documents/direct-upload'
 import { sendPacedUpload, type PacedUploadOptions } from '@/lib/documents/upload-pacing'
 import { shrinkImageForUpload } from '@/lib/documents/shrink-image'
 import { exceedsHostedUploadLimit, exceedsInboxUploadLimit } from '@/lib/documents/upload-size'
+import { SAVED_MAIL_TYPE } from '@/lib/documents/upload-types'
+import { inboxPlace, readUnderlagPlace, type UnderlagPlace } from '@/lib/inkorg/underlag-place'
 
 const INBOX_URL = '/api/extensions/ext/invoice-inbox'
 
@@ -17,8 +19,13 @@ export interface UploadDuplicate {
   state: 'booked' | 'arkiv' | 'inbox'
 }
 
+/**
+ * `place`: where the item is now and the page that shows it there, as the
+ * route answers it (lib/inkorg/underlag-place.ts): the inbox for a new file,
+ * wherever the earlier item is for a file the company already had.
+ */
 export type UploadOutcome =
-  | { ok: true; itemId: string; duplicateOf?: UploadDuplicate }
+  | { ok: true; itemId: string; place: UnderlagPlace; duplicateOf?: UploadDuplicate }
   | { ok: false; reason: 'too_large'; size: number }
   /**
    * `limited`: still refused by the inbox's upload limit after waiting it out
@@ -26,6 +33,20 @@ export type UploadOutcome =
    * file would meet the same refusal.
    */
   | { ok: false; reason: 'failed'; message: string; limited?: boolean }
+
+/**
+ * A saved mail (.eml) sent through Ladda upp: filed as the mail it is
+ * (its attachments, its body when that is the receipt), so it is counted,
+ * never matched to a purchase. `nothingToFile`: the mail held nothing the
+ * inbox takes, which the Inkorg says as it does for a mailed one.
+ */
+export type SavedMailOutcome =
+  /**
+   * `truncated`: parts the mail's caps left unread (too many in one mail).
+   * `alreadyHad`: everything the mail held was in the company already.
+   */
+  | { ok: true; nothingToFile: boolean; alreadyHad: boolean; truncated: number }
+  | Extract<UploadOutcome, { reason: 'failed' }>
 
 /**
  * Leave a trace when an upload fails, as the Underlag workspace does: a
@@ -44,11 +65,30 @@ function reportUploadFailure(report: { status: number; size: number; type: strin
 
 const DUPLICATE_STATES = new Set<UploadDuplicate['state']>(['booked', 'arkiv', 'inbox'])
 
-/** The earlier copy a content duplicate joined, as the upload route names it; nothing for a new item. */
-function duplicateOf(data: {
+/** The upload route's answer, as far as this door reads it. */
+interface UploadAnswerData {
+  inbox_item_id?: string
   skip_reason?: string | null
   duplicate_of?: { received_at?: string | null; state?: string }
-} | undefined): { duplicateOf?: UploadDuplicate } {
+  place?: unknown
+}
+
+/**
+ * Where the answer says the item is. An answer without a place (a server
+ * from before it carried one) reads as the earlier item's state with no
+ * link, or the inbox with none for a new item: the toast then names the
+ * place and offers no action it cannot keep.
+ */
+function placeOf(data: UploadAnswerData, itemId: string, duplicate: UploadDuplicate | undefined): UnderlagPlace {
+  const read = readUnderlagPlace(data.place)
+  if (read) return read
+  if (duplicate?.state === 'booked') return { kind: 'booked', voucher: null, href: null }
+  if (duplicate?.state === 'arkiv') return { kind: 'document', voucher: null, href: null }
+  return { ...inboxPlace(itemId, { inkorgV2: false, arkivSection: false }), href: null }
+}
+
+/** The earlier copy a content duplicate joined, as the upload route names it; nothing for a new item. */
+function duplicateOf(data: UploadAnswerData | undefined): { duplicateOf?: UploadDuplicate } {
   if (data?.skip_reason !== 'duplicate_content') return {}
   const state = data.duplicate_of?.state
   return {
@@ -90,28 +130,63 @@ export async function uploadToInbox(
       body.append('file', file)
       return fetch(`${INBOX_URL}/upload`, { method: 'POST', body })
     }, pacing)
-    if (!res.ok) {
-      notifySessionExpired(res)
-      reportUploadFailure({ status: res.status, size: file.size, type: file.type || 'unknown', reason: 'route refused' })
-      return {
-        ok: false,
-        reason: 'failed',
-        message: await getResponseErrorMessage(res, undefined, locale),
-        ...(res.status === 429 ? { limited: true } : {}),
-      }
-    }
-    const json = (await res.json()) as {
-      data?: {
-        inbox_item_id?: string
-        skip_reason?: string | null
-        duplicate_of?: { received_at?: string | null; state?: string }
-      }
-    }
+    if (!res.ok) return await refusedUpload(res, file, locale)
+    const json = (await res.json()) as { data?: UploadAnswerData }
     const itemId = json.data?.inbox_item_id
-    if (!itemId) return { ok: false, reason: 'failed', message: getErrorMessage(null, { locale }) }
-    return { ok: true, itemId, ...duplicateOf(json.data) }
+    if (!json.data || !itemId) return { ok: false, reason: 'failed', message: getErrorMessage(null, { locale }) }
+    const duplicate = duplicateOf(json.data)
+    return { ok: true, itemId, place: placeOf(json.data, itemId, duplicate.duplicateOf), ...duplicate }
   } catch {
     // fetch rejected before a response existed: the network, not the route.
+    reportUploadFailure({ status: 0, size: file.size, type: file.type || 'unknown', reason: 'network' })
+    return { ok: false, reason: 'failed', message: getErrorMessage(null, { locale }) }
+  }
+}
+
+/** A refusal from the upload route, reported and worded for the person. */
+async function refusedUpload(res: Response, file: File, locale: ErrorLocale): Promise<Extract<UploadOutcome, { reason: 'failed' }>> {
+  notifySessionExpired(res)
+  reportUploadFailure({ status: res.status, size: file.size, type: file.type || 'unknown', reason: 'route refused' })
+  return {
+    ok: false,
+    reason: 'failed',
+    message: await getResponseErrorMessage(res, undefined, locale),
+    ...(res.status === 429 ? { limited: true } : {}),
+  }
+}
+
+/**
+ * Send a saved mail (.eml) to the inbox upload, which files it as the mail it
+ * is. A mail over the platform's body limit goes straight to Storage through
+ * a signed URL, as a large PDF does, declared as a saved mail so the route
+ * reads it back as the mail it is instead of archiving it as one document;
+ * everything else is a multipart POST /upload. The route's own limit is the
+ * intake address's for a whole mail, named in its refusal.
+ */
+export async function uploadSavedMail(
+  original: File,
+  locale: ErrorLocale,
+  pacing: PacedUploadOptions = {},
+): Promise<SavedMailOutcome> {
+  // An .eml often comes with no type, or only the generic one: both steps of the signed upload carry the declared one.
+  const file = original.type === SAVED_MAIL_TYPE ? original : new File([original], original.name, { type: SAVED_MAIL_TYPE })
+  try {
+    const res = await sendPacedUpload(() => {
+      if (exceedsHostedUploadLimit(file.size)) return uploadViaSignedUrl(file)
+      const body = new FormData()
+      body.append('file', file)
+      return fetch(`${INBOX_URL}/upload`, { method: 'POST', body })
+    }, pacing)
+    if (!res.ok) return await refusedUpload(res, file, locale)
+    const json = (await res.json()) as { data?: { nothing_to_file?: boolean; already_had?: boolean; truncated?: number } }
+    const truncated = json.data?.truncated
+    return {
+      ok: true,
+      nothingToFile: json.data?.nothing_to_file === true,
+      alreadyHad: json.data?.already_had === true,
+      truncated: typeof truncated === 'number' && truncated > 0 ? truncated : 0,
+    }
+  } catch {
     reportUploadFailure({ status: 0, size: file.size, type: file.type || 'unknown', reason: 'network' })
     return { ok: false, reason: 'failed', message: getErrorMessage(null, { locale }) }
   }

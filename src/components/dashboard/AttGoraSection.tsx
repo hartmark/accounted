@@ -26,6 +26,7 @@ import { useBookingScreenEnabled, useCompany } from '@/contexts/CompanyContext'
 import type { AiTaskCategory } from '@/lib/worklist/ai-task'
 import type { DocumentToSignDue, PaymentFailedDue, PaymentsVerificationDue, SuggestedMatch, SupplierPayeeChangeDue } from '@/lib/worklist/types'
 import type { AllocationTransaction } from '@/components/transactions/MatchAllocationDialog'
+import { HEM_HREF } from '@/lib/navigation/hem-address'
 import { PAYMENTS_PAGE_PATH } from '@/lib/payments/orders/page-path'
 import { failedPaymentReasonText, type BankPaymentsTranslator } from '@/lib/payments/orders/failed-payment-reason'
 import type { MissingUnderlagSample } from '@/lib/worklist/missing-underlag'
@@ -708,16 +709,22 @@ export default function AttGoraSection({
       group: 'pay',
       icon: BuildingLibraryIcon,
       label: t('row_skattekonto_payment'),
-      detail: skattekontoPayment.ocr
-        ? t('row_skattekonto_payment_detail', { bankgiro: skattekontoPayment.bankgiro, ocr: skattekontoPayment.ocr, date: formatDate(skattekontoPayment.due) })
-        : t('row_skattekonto_payment_detail_no_ocr', { bankgiro: skattekontoPayment.bankgiro, date: formatDate(skattekontoPayment.due) }),
+      // A saldo below zero is due now: there is no last day to name.
+      detail:
+        skattekontoPayment.kind === 'negative_balance'
+          ? skattekontoPayment.ocr
+            ? t('row_skattekonto_payment_detail_negative', { bankgiro: skattekontoPayment.bankgiro, ocr: skattekontoPayment.ocr })
+            : t('row_skattekonto_payment_detail_negative_no_ocr', { bankgiro: skattekontoPayment.bankgiro })
+          : skattekontoPayment.ocr
+            ? t('row_skattekonto_payment_detail', { bankgiro: skattekontoPayment.bankgiro, ocr: skattekontoPayment.ocr, date: formatDate(skattekontoPayment.due) })
+            : t('row_skattekonto_payment_detail_no_ocr', { bankgiro: skattekontoPayment.bankgiro, date: formatDate(skattekontoPayment.due) }),
       href: '/skattekonto?betala=1',
       due: skattekontoPayment.due,
       amount: { value: skattekontoPayment.amount },
       facts: [
         ...fact('bankgiro', skattekontoPayment.bankgiro),
         ...fact('ocr', skattekontoPayment.ocr),
-        ...fact('due', formatDate(skattekontoPayment.due)),
+        ...fact('due', skattekontoPayment.kind === 'charge' ? formatDate(skattekontoPayment.due) : null),
       ],
     })
   }
@@ -735,6 +742,24 @@ export default function AttGoraSection({
       href: '/expenses',
       amount: { value: p.total_sek },
       facts: [...fact('person', p.claimant_name), ...fact('oldest', formatDate(p.oldest_expense_date))],
+      // The claims themselves, each opening its verifikat (the receipt is its underlag).
+      stepBody: p.claims && p.claims.length > 0 ? (
+        <ul className="border-t-hairline text-[13px]">
+          {p.claims.map((claim) => (
+            <li key={claim.id} className="border-b-hairline">
+              <Link
+                href={claim.journal_entry_id ? `/bookkeeping/${claim.journal_entry_id}` : '/expenses'}
+                className="flex min-h-11 items-center gap-3 py-2 hover:bg-secondary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+              >
+                <span className="min-w-0 flex-1" data-ph-mask="">
+                  <span className="date-figures">{formatDate(claim.expense_date)}</span> · {claim.description}
+                </span>
+                <span className="shrink-0 tabular-nums">{formatCurrency(claim.amount_sek)}</span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      ) : undefined,
     })
   }
 
@@ -890,7 +915,7 @@ export default function AttGoraSection({
       icon: LightBulbIcon,
       label: s.title,
       detail: s.reason ?? undefined,
-      href: '/#decide',
+      href: `${HEM_HREF}#decide`,
       embed: (
         <ViewerLock>
           <SuggestionCards
@@ -918,7 +943,7 @@ export default function AttGoraSection({
       group: 'review',
       icon: ShieldCheckIcon,
       label: t('band_grant_postings'),
-      href: '/#review',
+      href: `${HEM_HREF}#review`,
       count: grantReview.postings.length,
       embed: (
         <div>

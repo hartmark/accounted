@@ -112,12 +112,16 @@ export const ENGINE_HELPERS = {
   'lib/bookkeeping/engine': {
     validateBalance: 'a pure check of debit against credit, no I/O',
     assertLinesWellFormed: 'a pure check of line sides and amounts, no I/O',
+    assertEntryLinesPostable: 'reads the dimension rules and registry to refuse lines the engine would refuse; writes nothing',
     peekNextVoucherNumber: 'reads voucher_sequences without advancing it',
     findFiscalPeriod: 'reads the fiscal period of a date',
     updateDraftEntry:
       'edits a draft in place: no number is drawn and nothing is posted; the draft was made through ' +
       'draftJournalEntry, which linked its event, and its commit goes through commitJournalEntry',
     cancelDraftEntry: 'cancels a draft, which holds no number: nothing is posted or numbered',
+    detachDraftFromSource:
+      "clears a draft's source_id when the draft no longer books its record: a draft only, " +
+      'nothing is posted or numbered',
     cancelOrphanedEntry:
       "compensation of a verifikat the same request just created, through the database-gated " +
       'cancel_orphaned_entry RPC: nothing is posted or numbered (the cancelled header keeps its number), ' +

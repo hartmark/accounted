@@ -62,6 +62,8 @@ function mapSelfBilledFailure(failure: SelfBilledSaleFailure, log: Logger, reque
       return errorResponseFromCode('SELF_BILLED_INVOICE_DUPLICATE', log, { requestId })
     case 'review_changed':
       return errorResponseFromCode('SELF_BILLED_INVOICE_REVIEW_CHANGED', log, { requestId })
+    case 'kept_unread':
+      return errorResponseFromCode('SELF_BILLED_INVOICE_KEPT_UNREAD', log, { requestId, details: { invoice_id: failure.invoiceId } })
     case 'insert_failed':
       return errorResponseFromCode('INVOICE_CREATE_INSERT_FAILED', log, {
         requestId,
@@ -90,6 +92,7 @@ export const POST = withRouteContext(
     try {
       rawBody = await request.json()
     } catch {
+      // A body that cannot be read as JSON is the caller's error: answered as a 400.
       return NextResponse.json(
         { error: 'Invalid JSON in request body', type: 'validation_error' },
         { status: 400 },

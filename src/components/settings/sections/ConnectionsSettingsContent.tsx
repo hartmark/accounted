@@ -32,6 +32,7 @@ import { usesPersonnummerAsOrgNumber } from '@/lib/company/entity-type'
 import { BANK_FILE_IMPORT_PATH, SWITCH_DEEP_LINK_PARAM } from '@/lib/bank-feed/switch-link'
 import { bankCoveredByOpenPayments } from '@/lib/bank-feed/bank-coverage'
 import { useFormat } from '@/lib/hooks/use-format'
+import { useFeedConnector } from '@/lib/hooks/use-feed-connector'
 import { bankLogoUrl } from '@/lib/cash-accounts/bank-logos'
 import { PaymentProviderMark } from '@/components/payment-feeds/PaymentProviderMark'
 import { ImgLogo, LogoTile } from '@/components/settings/ConnectionLogo'
@@ -47,6 +48,7 @@ import {
 } from '@/components/inkorg/AddMailboxDialog'
 import {
   fetchMailConnections,
+  readsAutomatically,
   summarizeMailboxes,
   MAIL_SETTINGS_HREF,
   type MailboxSummary,
@@ -157,6 +159,8 @@ interface Status {
   peppol: 'receiving' | 'sending' | 'off'
   /** Null when the mailboxes could not be read (the row then shows no state). */
   mail: MailboxSummary | null
+  /** The company's mailboxes can be read automatically (mail-connections.ts, readsAutomatically): the row's help says so. */
+  mailReadsAutomatically: boolean
   /** The connected POS venue(s); null when none. */
   pos: { label: string; attention: boolean } | null
   /** The connected spend platform(s); null when none, 'unknown' when they could not be read. */
@@ -265,6 +269,9 @@ export function ConnectionsSettingsContent() {
   const hasShopify = ENABLED_EXTENSION_IDS.has('shopify')
   const hasWooCommerce = ENABLED_EXTENSION_IDS.has('woocommerce')
   const hasZettle = ENABLED_EXTENSION_IDS.has('zettle')
+  // Enabled on every hosted build but dormant without its key: the row shows
+  // once the status says this installation can connect a store.
+  const nyehandel = useFeedConnector('nyehandel', !isSandbox)
 
   useEffect(() => {
     if (!companyId) return
@@ -324,6 +331,7 @@ export function ConnectionsSettingsContent() {
         skv: skv.status === 'fulfilled' ? skv.value : 'unknown',
         peppol: peppolConnectionState(peppolData?.access, peppolData?.registration?.status),
         mail: mail.status === 'fulfilled' && mail.value ? summarizeMailboxes(mail.value) : null,
+        mailReadsAutomatically: mail.status === 'fulfilled' && readsAutomatically(mail.value),
         pos: (() => {
           const venues = pos.status === 'fulfilled' ? ((pos.value.data ?? []) as Array<{ venue_name: string; provider_name: string; health: string }>) : []
           if (venues.length === 0) return null
@@ -364,8 +372,8 @@ export function ConnectionsSettingsContent() {
   // the sources chip on the inbox page, so a person setting up a forwarding
   // rule from their own kvitto@ mailbox looked here and found nothing.
   // undefined while loading, null when the company has none yet (404), and
-  // the row stays out when the address cannot be read at all (no inbound
-  // domain on this install, or a failed read).
+  // the row stays out when the install receives no email (configured: false)
+  // or the address read failed.
   const [inboxAddress, setInboxAddress] = useState<string | null | undefined>(undefined)
   const [inboxAddressReadable, setInboxAddressReadable] = useState(true)
   useEffect(() => {
@@ -375,8 +383,10 @@ export function ConnectionsSettingsContent() {
       .then(async (res) => {
         if (cancelled) return
         if (res.ok) {
-          const body = (await res.json()) as { data?: { address?: string } }
-          if (!cancelled) setInboxAddress(body.data?.address ?? null)
+          const body = (await res.json()) as { data?: { address?: string | null; configured?: boolean } }
+          if (cancelled) return
+          if (body.data?.configured === false) setInboxAddressReadable(false)
+          else setInboxAddress(body.data?.address ?? null)
           return
         }
         if (res.status === 404) setInboxAddress(null)
@@ -730,7 +740,8 @@ export function ConnectionsSettingsContent() {
             })}
           {bankPayments === 'on' &&
             row({
-              logo: <BuildingLibraryIcon className="h-4 w-4 text-foreground" aria-hidden="true" />,
+              // Payments go from the connected bank: its logo where it has one.
+              logo: bankLogo ? <ImgLogo src={bankLogo} /> : bankLandmark,
               name: t('bank_payments'),
               help: t('bank_payments_help'),
               href: '/settings/bank-payments',
@@ -743,7 +754,8 @@ export function ConnectionsSettingsContent() {
               row opens once payments are on. */}
           {bankPayments === 'subscription' &&
             row({
-              logo: <BuildingLibraryIcon className="h-4 w-4 text-foreground" aria-hidden="true" />,
+              // Payments go from the connected bank: its logo where it has one.
+              logo: bankLogo ? <ImgLogo src={bankLogo} /> : bankLandmark,
               name: t('bank_payments'),
               help: firstSentence(t('bank_payments_help')).first,
               state: t('bank_payments_requires_subscription'),
@@ -812,7 +824,7 @@ export function ConnectionsSettingsContent() {
             })
           ))}
         {row({
-          logo: <span className="text-xs font-semibold text-foreground">P</span>,
+          logo: <ImgLogo src="/logos/peppol.png" />,
           name: t('peppol'),
           help: t('peppol_help'),
           state: status ? { receiving: t('peppol_on'), sending: t('peppol_sending'), off }[status.peppol] : null,
@@ -831,18 +843,18 @@ export function ConnectionsSettingsContent() {
           row({
             logo: <GoogleMark className="h-4 w-4" />,
             name: t('gmail'),
-            help: t('gmail_help'),
+            help: t(status?.mailReadsAutomatically ? 'gmail_help_auto' : 'gmail_help'),
             state: mailState,
             href: MAIL_SETTINGS_HREF,
             connected: mail ? mail.active.length + mail.needsReconnect.length > 0 : null,
             attention: (mail?.needsReconnect.length ?? 0) > 0,
           })}
         {/* Connected here, in the row: Kivra and Billo have no settings page of their own. */}
-        {offersBillo && <BilloRow {...digitalMailboxes.rowProps('billo')} Row={DigitalMailboxConnectionRow} connectVariant="outline" />}
-        {offersKivra && <KivraRow {...digitalMailboxes.rowProps('kivra')} Row={DigitalMailboxConnectionRow} connectVariant="outline" refusalInRow />}
+        {offersBillo && <BilloRow {...digitalMailboxes.rowProps('billo')} Row={DigitalMailboxConnectionRow} connectVariant="outline" explained />}
+        {offersKivra && <KivraRow {...digitalMailboxes.rowProps('kivra')} Row={DigitalMailboxConnectionRow} connectVariant="outline" refusalInRow explained />}
       </SettingsGroup>
 
-      {!isSandbox || hasStripe || hasShopify || hasWooCommerce || hasZettle || showCollections ? (
+      {!isSandbox || hasStripe || hasShopify || hasWooCommerce || nyehandel.configured || hasZettle || showCollections ? (
         <SettingsGroup label={t('group_payments_shop')}>
           {/* Kassasystem: core, not an extension (provider code runs in the Connect service). */}
           {!isSandbox &&
@@ -941,6 +953,14 @@ export function ConnectionsSettingsContent() {
               help: t('shop_help'),
               href: '/import?mode=woocommerce',
               connected: null,
+            })}
+          {nyehandel.configured &&
+            row({
+              logo: <ImgLogo src="/logos/nyehandel.png" />,
+              name: t('nyehandel'),
+              help: t('shop_help'),
+              href: '/import?mode=nyehandel',
+              connected: nyehandel.connected,
             })}
           {hasZettle &&
             row({

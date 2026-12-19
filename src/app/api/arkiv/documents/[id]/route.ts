@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server'
 import { documentTitle, underlagPayload } from '@/lib/arkiv/documents/title'
 import { withRouteContext } from '@/lib/api/with-route-context'
 import { isArkivBrainEnabled } from '@/lib/arkiv/flag'
+import { folderFor, type FolderKey } from '@/lib/arkiv/folders'
 import type { FactRow } from '@/lib/arkiv/facts/store'
 import { predicateDef } from '@/lib/arkiv/facts/predicates'
 import type { Payload } from '@/lib/documents/extract/fields'
@@ -13,7 +14,7 @@ import { needsReadOnDemand, readLaneFor, type ReadLane } from '@/lib/documents/r
 import { hasStoredPages, isBookedRow } from '@/lib/documents/locked-period'
 import { canDeleteDocument, offersDocumentDelete, readDocumentDeletePins, type DocumentDeletePins } from '@/lib/documents/deletion'
 import { whereInboxItemOpen } from '@/lib/documents/inbox-item-state'
-import { INKORG_FOCUS_QUERY, INKORG_HREF, LEGACY_INBOX_HREF, isInkorgV2Enabled } from '@/lib/inkorg/flag'
+import { inboxItemHref, isInkorgV2Enabled } from '@/lib/inkorg/flag'
 
 /**
  * GET /api/arkiv/documents/[id]
@@ -30,6 +31,8 @@ export interface DocumentRecordView {
   created_at: string
   page_count: number | null
   doc_type: string | null
+  /** The Arkiv folder it lies in. */
+  folder: FolderKey
   admission_state: string
   /** How far the reading got (phase 9f): history the lanes left for a question says so. */
   read: { state: 'read' | 'partial' | 'unread' | 'skipped'; lane: ReadLane }
@@ -170,6 +173,7 @@ export const GET = withRouteContext('arkiv.document', async (_request, ctx, { pa
     created_at: d.created_at,
     page_count: d.page_count,
     doc_type: docType,
+    folder: folderFor(docType, isBookedRow(d)),
     admission_state: d.admission_state,
     read: {
       state: !d.pages_read_at ? (storedPages ? 'read' : 'unread') : d.read_error?.startsWith('partial:') ? 'partial' : d.read_error ? (needsReadOnDemand(d) ? 'unread' : 'skipped') : 'read',
@@ -177,11 +181,7 @@ export const GET = withRouteContext('arkiv.document', async (_request, ctx, { pa
     },
     journal_entry: e ? { id: e.id, voucher: formatVoucher(e) } : null,
     supplier_invoice: invoiceRow,
-    inbox_href: inboxItemId
-      ? isInkorgV2Enabled(ctx.companyId)
-        ? `${INKORG_HREF}?${INKORG_FOCUS_QUERY}=${inboxItemId}`
-        : LEGACY_INBOX_HREF
-      : null,
+    inbox_href: inboxItemId ? inboxItemHref(inboxItemId, isInkorgV2Enabled(ctx.companyId)) : null,
     deletable: pins != null && offersDocumentDelete(d, pins),
     classification: classification.data ? (classification.data as DocumentRecordView['classification']) : null,
     line_items: (d.extracted_data?.lineItems ?? [])

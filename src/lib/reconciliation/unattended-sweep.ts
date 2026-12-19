@@ -28,6 +28,8 @@ export interface SweepAccountResult {
   candidates: number
   /** Total matches the matcher proposed for this account. */
   proposed: number
+  /** The run threw: the matcher never saw this account's rows. */
+  failed?: true
 }
 
 export interface UnattendedSweepResult {
@@ -38,6 +40,14 @@ export interface UnattendedSweepResult {
   suggested: number
   /** Candidate transactions the sweep left neither linked nor suggested. */
   unmatched: number
+  /**
+   * Every transaction the matcher found a verifikat for, whether its link or
+   * proposal was written or not: a write that failed leaves the row pointer
+   * free, and only this list still says a verifikat fits it.
+   */
+  matchedTransactionIds: string[]
+  /** Accounts whose run threw: their rows were never matched at all. */
+  failedAccounts: number
 }
 
 export interface UnattendedSweepOptions {
@@ -67,6 +77,11 @@ export interface UnattendedSweepOptions {
    * it just posted.
    */
   journalEntryIds?: readonly string[]
+  /**
+   * Leave out the pairs a person has turned down (runReconciliation's
+   * skipRejectedPairs). Off unless asked for.
+   */
+  skipRejectedPairs?: boolean
 }
 
 /**
@@ -188,6 +203,7 @@ export async function runUnattendedReconciliationSweep(
         ]
 
   const accounts: SweepAccountResult[] = []
+  const matchedTransactionIds: string[] = []
 
   for (const scope of scopes) {
     const runOptions: ReconciliationOptions = {
@@ -200,9 +216,11 @@ export async function runUnattendedReconciliationSweep(
       confidenceThreshold,
       persistSuggestions,
       ...(options.journalEntryIds ? { onlyJournalEntryIds: options.journalEntryIds } : {}),
+      ...(options.skipRejectedPairs ? { skipRejectedPairs: true } : {}),
     }
     try {
       const result = await runReconciliation(supabase, companyId, userId, runOptions)
+      for (const match of result.matches) matchedTransactionIds.push(match.transaction.id)
       accounts.push({
         cashAccountId: scope.cashAccountId,
         accountNumber: scope.accountNumber,
@@ -234,6 +252,7 @@ export async function runUnattendedReconciliationSweep(
         suggested: 0,
         candidates: 0,
         proposed: 0,
+        failed: true,
       })
     }
   }
@@ -249,5 +268,7 @@ export async function runUnattendedReconciliationSweep(
     skippedBelowThreshold: accounts.reduce((sum, a) => sum + a.skippedBelowThreshold, 0),
     suggested,
     unmatched: Math.max(0, candidates - applied - suggested),
+    matchedTransactionIds,
+    failedAccounts: accounts.filter((a) => a.failed).length,
   }
 }

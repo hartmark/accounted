@@ -67,6 +67,17 @@ describe('chartAwareDefaultAccounts', () => {
     })
   })
 
+  it('skips an earlier row stored with one account for both and takes the next distinct one', async () => {
+    const shared = { bas_asset_account: '1250', bas_accumulated_account: '1250', bas_expense_account: '7835' }
+    mock.enqueue({ data: [shared, LEGACY] }) // newest first
+    mock.enqueue({ data: chartRows(['1229', '7832', '1250', '1259', '7835']) })
+    await expect(chartAwareDefaultAccounts(supabase, COMPANY, 'computer', COMPUTER)).resolves.toEqual({
+      asset: '1250',
+      accumulated: '1259',
+      expense: '7835',
+    })
+  })
+
   it('falls back to the default when no earlier asset sits on active accounts', async () => {
     mock.enqueue({ data: [LEGACY] })
     mock.enqueue({ data: chartRows(['1229', '7832', '1250', '1259'], ['7835']) })
@@ -95,7 +106,7 @@ describe('ensureAssetAccountsInChart', () => {
     mock.enqueue({ data: [] }) // backfill: nothing exists yet
     mock.enqueue({ data: null }) // backfill insert
     await ensureAssetAccountsInChart(supabase, COMPANY, USER, ['1224', '1229', '7832'])
-    const insert = mock.findCalls('chart_of_accounts', 'insert')
+    const insert = mock.findCalls('chart_of_accounts', 'upsert')
     expect(insert).toHaveLength(1)
     expect((insert[0][0] as Array<{ account_number: string }>).map((row) => row.account_number)).toEqual(['1224'])
   })
@@ -105,7 +116,7 @@ describe('ensureAssetAccountsInChart', () => {
     await expect(
       ensureAssetAccountsInChart(supabase, COMPANY, USER, ['1290', '1299', '7839']),
     ).rejects.toBeInstanceOf(AccountsNotInChartError)
-    expect(mock.findCalls('chart_of_accounts', 'insert')).toHaveLength(0)
+    expect(mock.findCalls('chart_of_accounts', 'upsert')).toHaveLength(0)
   })
 
   it('refuses a missing number that is not a BAS account', async () => {
@@ -167,7 +178,7 @@ describe('createAsset against the company chart (crm#1452)', () => {
     await createAsset(supabase, COMPANY, USER, input)
     const [row] = mock.findCall('assets', 'insert') as [Record<string, unknown>]
     expect(row).toMatchObject(LEGACY)
-    expect(mock.findCalls('chart_of_accounts', 'insert')).toHaveLength(0)
+    expect(mock.findCalls('chart_of_accounts', 'upsert')).toHaveLength(0)
   })
 
   it('adds 1224 to the chart before registering the first computer', async () => {
@@ -178,7 +189,7 @@ describe('createAsset against the company chart (crm#1452)', () => {
     mock.enqueue({ data: null }) // backfill insert
     mock.enqueue({ data: { id: 'asset-1' } }) // asset insert
     await createAsset(supabase, COMPANY, USER, input)
-    const [seeded] = mock.findCall('chart_of_accounts', 'insert') as [Array<{ account_number: string }>]
+    const [seeded] = mock.findCall('chart_of_accounts', 'upsert') as [Array<{ account_number: string }>]
     expect(seeded.map((row) => row.account_number)).toEqual(['1224'])
     const [row] = mock.findCall('assets', 'insert') as [Record<string, unknown>]
     expect(row).toMatchObject({ bas_asset_account: '1224', bas_accumulated_account: '1229', bas_expense_account: '7832' })
@@ -251,7 +262,7 @@ describe('updateAsset against the company chart (crm#1452)', () => {
     mock.enqueue({ data: null }) // backfill insert
     mock.enqueue({ data: { ...equipment, bas_asset_account: '1221' } }) // update
     await updateAsset(supabase, COMPANY, 'asset-1', { bas_asset_account: '1221' })
-    const [seeded] = mock.findCall('chart_of_accounts', 'insert') as [Array<{ account_number: string }>]
+    const [seeded] = mock.findCall('chart_of_accounts', 'upsert') as [Array<{ account_number: string }>]
     expect(seeded.map((row) => row.account_number)).toEqual(['1221'])
     expect(mock.findCalls('assets', 'update')).toHaveLength(1)
   })
@@ -274,6 +285,17 @@ describe('checkCreateAssetGates: ACCOUNTS_NOT_IN_CHART', () => {
     mock.enqueue({ data: chartRows(['1224', '1229'], ['7832']) }) // unusable check
     const gate = await checkCreateAssetGates(supabase, COMPANY, body)
     expect(gate).toMatchObject({ code: 'ACCOUNTS_NOT_IN_CHART', status: 422, details: { account_numbers: ['7832'] } })
+  })
+
+  it('refuses at staging an asset account that is the default accumulated account', async () => {
+    mock.enqueue({ data: { accounting_framework: 'k2', entity_type: 'aktiebolag' } }) // gate framework
+    mock.enqueue({ data: { accounting_framework: 'k2', entity_type: 'aktiebolag' } }) // resolveCreateAccounts
+    mock.enqueue({ data: [] }) // earlier computers
+    mock.enqueue({ data: chartRows(['1224', '1229', '7832']) }) // default resolution
+    mock.enqueue({ data: chartRows(['1229', '7832']) }) // unusable check
+    const gate = await checkCreateAssetGates(supabase, COMPANY, { ...body, bas_asset_account: '1229' })
+    expect(gate).toMatchObject({ code: 'ASSET_ACCOUNTS_NOT_DISTINCT', status: 400 })
+    expect(gate?.message_sv).toMatch(/samma konto/)
   })
 
   // F1: the v1 and MCP gates judge the year the asset is acquired in. A

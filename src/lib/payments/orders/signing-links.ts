@@ -33,6 +33,7 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { describeInvite, generateInviteToken, hashInviteToken, isValidInviteTokenFormat } from '@/lib/bank-feed/invites'
 import { getCompanyRole } from '@/lib/auth/require-write'
 import { getBaseUrlForCompany } from '@/lib/email/brand-sender'
+import { dbError } from '@/lib/errors/db-error'
 import { sendPaymentSigningRequestMail } from '@/lib/email/send-payment-signing-request'
 import { createLogger } from '@/lib/logger'
 import { sumOre } from '@/lib/money'
@@ -565,6 +566,8 @@ export interface SigningLinkPageData {
  */
 function payeeLabelOf(order: LinkOrderRow): string {
   switch (order.payee_type) {
+    case 'own_account':
+      return order.payee_name
     case 'bankgiro':
       return order.payee_bankgiro ? formatPayeeLabel({ type: 'bankgiro', bankgiro: order.payee_bankgiro }) : ''
     case 'plusgiro':
@@ -590,6 +593,7 @@ export async function describeSender(
 ): Promise<{ companyName: string; requester: string }> {
   const described = await describeInvite(service, { company_id: link.company_id, created_by: link.created_by, replace_connection_id: null })
   if (described.requester !== described.companyName) return { companyName: described.companyName, requester: described.requester }
+  // read-error-ignored: the sender's name on the page and in the mail only; unread, the company's name stands in
   const { data } = await service.from('profiles').select('full_name').eq('id', link.created_by).maybeSingle()
   const name = (data as { full_name?: string | null } | null)?.full_name?.trim()
   return { companyName: described.companyName, requester: name || described.companyName }
@@ -603,7 +607,9 @@ export async function loadSigningLinkBasket(
   const orders = await loadLinkOrders(service, link.company_id, link.order_ids)
   let batch: Pick<PaymentOrderBatchRow, 'id' | 'status'> | null = null
   if (link.batch_id) {
-    const { data } = await service.from('payment_order_batches').select('id, status').eq('id', link.batch_id).eq('company_id', link.company_id).maybeSingle()
+    const { data, error } = await service.from('payment_order_batches').select('id, status').eq('id', link.batch_id).eq('company_id', link.company_id).maybeSingle()
+    // Unread, the signing would read as gone and the link as changed.
+    if (error) throw dbError(error)
     batch = (data as Pick<PaymentOrderBatchRow, 'id' | 'status'> | null) ?? null
   }
   return { orders, batch, state: linkState(link, orders, batch) }

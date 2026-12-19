@@ -28,6 +28,8 @@ function decodeOffsetCursor(cursor: string | null | undefined): number | null {
     const parsed = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')) as { o?: unknown }
     return typeof parsed.o === 'number' && parsed.o >= 0 ? Math.floor(parsed.o) : null
   } catch {
+    // A cursor that does not decode: null makes the route answer
+    // VALIDATION_ERROR (400) instead of paging from a made-up offset.
     return null
   }
 }
@@ -77,7 +79,7 @@ registerEndpoint({
   doNotUseFor:
     'The totals: those are on GET /reconciliation/accounts/{accountKey}.',
   pitfalls: [
-    'An item in bucket proposed is NOT linked: it carries a proposal to link. Apply it with POST .../links { use_proposals: true } or explicit pairs.',
+    'An item in bucket proposed is NOT linked: it carries a proposal to link. Apply it with POST .../links { use_proposals: true } or explicit pairs. On a bank account use_proposals leaves a proposal under 0.75 confidence unless the call names a lower confidence_threshold.',
     'actions lists what the row allows right now; an action not listed returns a structured error rather than silently doing nothing.',
     'Ledger items are one per verifikat: several 1630/1930 lines of the same entry are netted, because a link settles the whole entry.',
     'Pagination is ?limit (max 200) + ?cursor; next_cursor is null on the last page.',

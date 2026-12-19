@@ -61,6 +61,7 @@ function sessionBackend(): BankConnectBackend {
           const verification = await fetchCompanyVerification()
           return { offered: verification.status !== 'valid', verification }
         } catch {
+          // no verification read: verification is offered, the server checks it again
           return { offered: true, verification: null }
         }
       },
@@ -83,7 +84,7 @@ function sessionBackend(): BankConnectBackend {
         .then((availability) => {
           if (!cancelled && !overviewAnswered) onAnswer(availability.signer_known)
         })
-        .catch(() => {})
+        .catch(() => {}) // no answer from either read: signer_known stays as the dialog started
       return () => {
         cancelled = true
       }
@@ -101,11 +102,13 @@ function BankConnectDialogInner({ session, onClose, onConnected }: { session: Ba
   const backend = useMemo(() => sessionBackend(), [])
   const banks = availability.banks
   const banksFailed = availability.status === 'unavailable'
+  const soleTrader = company ? usesPersonnummerAsOrgNumber(company.entity_type) : false
   const controller = useBankConnectController({
     session,
     backend,
     banks,
     banksFailed,
+    soleTrader,
     onConnected: (connection, sync) => {
       // The connection is live: tell the surfaces that show bank state, once.
       notifyBankSyncUpdated()
@@ -114,7 +117,6 @@ function BankConnectDialogInner({ session, onClose, onConnected }: { session: Ba
     },
   })
   const { state } = controller
-  const soleTrader = company ? usesPersonnummerAsOrgNumber(company.entity_type) : false
 
   function sendToSignatory() {
     void controller.openVerification('mail', (url) => {

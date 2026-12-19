@@ -125,7 +125,7 @@ import {
   type PriorYearDeductions,
 } from '@/lib/bookkeeping/rot-rut-rules'
 import { UNDECRYPTABLE_PERSONAL_NUMBER_MASK } from '@/lib/customers/mask-personal-number'
-import { ORE_ROUNDING_ACCOUNT, roundOre } from '@/lib/money'
+import { multiplyOre, ORE_ROUNDING_ACCOUNT, roundOre } from '@/lib/money'
 import { oreRoundingAccountOff } from '@/lib/bookkeeping/ledger-carried-sek'
 import { selfBilledSaleAmounts } from '@/lib/invoices/self-billed-amounts'
 import { selfBilledDocumentVoucherId } from '@/lib/invoices/self-billed-document'
@@ -166,7 +166,7 @@ import {
   selfBilledQuantityRefusals,
 } from '@/lib/invoices/editor-payload'
 import { InvoiceEditorShell, type EditorPane } from '@/components/invoices/editor/InvoiceEditorShell'
-import { EditorTopBar, type TopBarMenuEntry } from '@/components/invoices/editor/EditorTopBar'
+import { EditorTopBar, channelMark, type TopBarMenuEntry } from '@/components/invoices/editor/EditorTopBar'
 import { EditorPreviewPane } from '@/components/invoices/editor/EditorPreviewPane'
 import { EditorEmailPreview, type EmailTextOverride } from '@/components/invoices/editor/EditorEmailPreview'
 import { EditorStatusLine } from '@/components/invoices/editor/EditorStatusLine'
@@ -456,7 +456,9 @@ export default function InvoiceEditor(props: InvoiceEditorProps = { mode: 'creat
   const isCopyMode = props.mode === 'copy'
   const initial = props.mode === 'edit' ? props.initial : null
   const copyInitial = props.mode === 'copy' ? props.initial : null
-  const initialOreRounding = initial?.ore_rounding ?? copyInitial?.ore_rounding
+  // Only a draft being edited keeps a choice of its own; a copy starts from
+  // the company setting like any new invoice (lib/invoices/copy-invoice.ts).
+  const initialOreRounding = initial?.ore_rounding
   const router = useRouter()
   const pathname = usePathname()
   const { toast } = useToast()
@@ -519,7 +521,7 @@ export default function InvoiceEditor(props: InvoiceEditorProps = { mode: 'creat
       .then((data) => {
         if (!cancelled && data?.connection?.status === 'active') setStripeConnected(true)
       })
-      .catch(() => {})
+      .catch(() => {}) // no status read: the automatic payment link toggle stays hidden, as without Stripe
     return () => {
       cancelled = true
     }
@@ -538,7 +540,7 @@ export default function InvoiceEditor(props: InvoiceEditorProps = { mode: 'creat
       .then((payload: { data?: { deduction_personnummer_masked?: string | null } } | null) => {
         if (!cancelled) setStoredPersonnummerMasked(payload?.data?.deduction_personnummer_masked ?? null)
       })
-      .catch(() => {})
+      .catch(() => {}) // no mask read: the hint shows without the number, never the digits
     return () => {
       cancelled = true
     }
@@ -710,6 +712,7 @@ export default function InvoiceEditor(props: InvoiceEditorProps = { mode: 'creat
             try {
               return new URL(v).protocol === 'https:'
             } catch {
+              // not a URL: refused like any link that is not https
               return false
             }
           },
@@ -2578,7 +2581,7 @@ export default function InvoiceEditor(props: InvoiceEditorProps = { mode: 'creat
   }
   // (x + 0 is exact, so a ROT/RUT-only form sums exactly as before.)
   const deductionTotal =
-    Math.round((deductionByKind.rot + deductionByKind.rut + deductionByKind.gron_teknik) * 100) / 100
+    roundOre(deductionByKind.rot + deductionByKind.rut + deductionByKind.gron_teknik)
   // Same helper as the server validator (validateInvoice → deductionCapWarnings):
   // per-kind and shared yearly ceilings, on top of what this customer already
   // has this year. Statutory Swedish text (Skatteverket wording, stays Swedish
@@ -3830,6 +3833,7 @@ export default function InvoiceEditor(props: InvoiceEditorProps = { mode: 'creat
     try {
       return new URL(url).protocol === 'https:' ? url : null
     } catch {
+      // not a URL: no link is printed, and the form refuses it on save
       return null
     }
   })()
@@ -4319,6 +4323,7 @@ export default function InvoiceEditor(props: InvoiceEditorProps = { mode: 'creat
         channels: editorMenu.channels.map((entry) => ({
           key: entry.channel,
           label: tShell(entry.label),
+          mark: channelMark(entry.channel),
           selected: entry.selected,
           disabled: !entry.available || !canWrite,
           // A mailbox says where the faktura lands ("Till kundens Kivra").
@@ -5569,7 +5574,7 @@ export default function InvoiceEditor(props: InvoiceEditorProps = { mode: 'creat
                                   {hasLineDiscount(item?.discount_percent) && (
                                     <span className="text-xs tabular-nums text-muted-foreground">
                                       &minus;{formatCurrency(
-                                        roundOre((item?.quantity || 0) * (item?.unit_price || 0)) - lineTotal,
+                                        multiplyOre(item?.quantity || 0, item?.unit_price || 0) - lineTotal,
                                         watchCurrency,
                                       )}
                                     </span>

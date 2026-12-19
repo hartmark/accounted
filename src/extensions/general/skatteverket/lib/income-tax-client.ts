@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { isIsoDateShaped } from '@/lib/invariants'
 import { createLogger } from '@/lib/logger'
 import { getRelease } from '@/lib/observability/sink'
-import { INCOME_TAX_SCOPE, incomeTaxApiBaseUrl } from '@/lib/skatteverket/income-tax-api'
+import { INCOME_TAX_SCOPE, incomeTaxApiBaseUrl, incomeTaxApiEnvironment } from '@/lib/skatteverket/income-tax-api'
 import { SkatteverketAuthError, skvRequestWithAuth, type SkvAuth } from './api-client'
 import type { SkvAuditActor } from './audit'
 import { getStoredScope } from './token-store'
@@ -56,9 +56,6 @@ export const INCOME_TAX_AUDIT_ENDPOINTS = {
  */
 const PRODUCTION_TIMEOUT_MS = 35_000
 const TEST_TIMEOUT_MS = 50_000
-
-/** The test service's host (TB 5.1). */
-const TEST_HOST = 'api.test.skatteverket.se'
 
 /** "Format OrgNr: 16NNNNNNNNNN" (TB 4.1), the only identity this API files under. */
 const ID_PERS = /^16\d{10}$/
@@ -193,14 +190,8 @@ function baseUrl(): string {
   return url
 }
 
-function timeoutFor(url: string): number {
-  try {
-    return new URL(url).host === TEST_HOST ? TEST_TIMEOUT_MS : PRODUCTION_TIMEOUT_MS
-  } catch {
-    // A base URL that is no URL: the transport refuses it with its own
-    // message (requireHttpsUrl) before anything is sent.
-    return PRODUCTION_TIMEOUT_MS
-  }
+function answerTimeoutMs(): number {
+  return incomeTaxApiEnvironment() === 'test' ? TEST_TIMEOUT_MS : PRODUCTION_TIMEOUT_MS
 }
 
 /** external_client_software: "Namn eller ID på programvara och version" (TB 5.6). */
@@ -221,7 +212,7 @@ async function requireIncomeTaxScope(auth: SkvAuth): Promise<void> {
   const scope = await getStoredScope(auth.userId, auth.companyId)
   if (scope === null) return
   if (scope.split(/\s+/).includes(INCOME_TAX_SCOPE)) return
-  throw new SkatteverketAuthError(INCOME_TAX_SCOPE_MISSING_SV, 'ACCESS_DENIED')
+  throw new SkatteverketAuthError(INCOME_TAX_SCOPE_MISSING_SV, 'ACCESS_DENIED', 'SCOPE_NOT_GRANTED')
 }
 
 /**
@@ -267,7 +258,7 @@ export async function uploadIncomeTaxUnderlag(
       `/${input.idPers}/perioder/${input.raTom}/deklarationsunderlag`,
       { endpoint: INCOME_TAX_AUDIT_ENDPOINTS.upload, agRegistreradId: input.idPers, expectJson: true, ...actor },
       body,
-      { baseUrl: url, accept: 'application/json', timeoutMs: timeoutFor(url), clientSoftware: clientSoftware() },
+      { baseUrl: url, accept: 'application/json', timeoutMs: answerTimeoutMs(), clientSoftware: clientSoftware() },
     )
   } catch (err) {
     if (err instanceof SkatteverketAuthError && err.detail === 'FORBIDDEN_UNEXPLAINED') {
@@ -412,11 +403,13 @@ async function readUploadRefusal(response: Response, raTom: string): Promise<Inc
  *
  * A 403 here means the person has no role for the company (see the module
  * comment), and is thrown as BEHORIGHET_SAKNAS with the roles named.
+ * `timeoutMs` is for a caller that can do without the answer.
  */
 export async function getIncomeTaxStatuses(
   auth: SkvAuth,
   idPers: string,
   actor: SkvAuditActor,
+  options: { timeoutMs?: number } = {},
 ): Promise<IncomeTaxStatusOutcome> {
   if (!ID_PERS.test(idPers)) throw new Error('income tax status read needs a 16NNNNNNNNNN identity')
   await requireIncomeTaxScope(auth)
@@ -430,7 +423,7 @@ export async function getIncomeTaxStatuses(
       `/${idPers}/perioder`,
       { endpoint: INCOME_TAX_AUDIT_ENDPOINTS.status, agRegistreradId: idPers, expectJson: true, ...actor },
       undefined,
-      { baseUrl: url, accept: 'application/json', timeoutMs: timeoutFor(url) },
+      { baseUrl: url, accept: 'application/json', timeoutMs: options.timeoutMs ?? answerTimeoutMs() },
     )
   } catch (err) {
     if (err instanceof SkatteverketAuthError && err.detail === 'FORBIDDEN_UNEXPLAINED') {

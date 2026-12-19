@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { createServiceClientNoCookies } from '@/lib/auth/api-keys'
 import { checkPeriodLock } from '@/lib/api/v1/check-period-lock'
+import { loadBookableAccounts } from '@/lib/bookkeeping/bookable-accounts'
 import { fetchChartVatTreatments } from '@/lib/bookkeeping/chart-vat-treatments'
 import { resolveSekAmountOrNull } from '@/lib/bookkeeping/currency-utils'
 import { findFiscalPeriod } from '@/lib/bookkeeping/engine'
@@ -28,7 +29,7 @@ import {
 import { loadSpendCompanyContext } from './master-data'
 import { sameDayRepresentation } from './representation-occasion'
 import { resolveSpendSettings } from './settings'
-import { evaluationContextFor, loadBookableAccounts } from './sync'
+import { evaluationContextFor } from './sync'
 import { SPEND_ITEM_SUMMARY_COLUMNS, normalizeItemSummary, type SpendConnectionRow, type SpendItemRow } from './types'
 
 /**
@@ -409,7 +410,11 @@ export async function bookSpendItem(
     }
     await cancelDraft()
     // Booked by someone else, or replaced by a newer export, since our read.
-    const { data: now } = await admin.from('spend_items').select('journal_entry_id, raw_sha256').eq('id', item.id).maybeSingle()
+    const { data: now, error: nowError } = await admin.from('spend_items').select('journal_entry_id, raw_sha256').eq('id', item.id).maybeSingle()
+    if (nowError) {
+      log.error('spend item re-read after a lost claim failed', nowError, { itemId: item.id })
+      return { ok: false, code: 'SPEND_ITEM_BOOKING_FAILED' }
+    }
     const current = now as { journal_entry_id: string | null; raw_sha256: string } | null
     if (current?.journal_entry_id) return { ok: false, code: 'SPEND_ITEM_ALREADY_BOOKED', details: { journal_entry_id: current.journal_entry_id } }
     return { ok: false, code: 'SPEND_ITEM_CHANGED', details: { raw_sha256: current?.raw_sha256 ?? null } }

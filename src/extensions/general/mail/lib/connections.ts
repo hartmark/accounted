@@ -16,6 +16,7 @@ import {
   revokeGoogleToken,
   type GoogleRevocationOutcome,
 } from './google-oauth'
+import { gmailPushEnabled } from './push-switch'
 
 const log = createLogger('mail-connections')
 
@@ -26,7 +27,8 @@ const log = createLogger('mail-connections')
  */
 export const SCOPE_MISSING = 'scope_missing'
 
-function grantLacksMailScope(row: { provider: string; scopes?: string[] | null }): boolean {
+/** A Gmail grant without the Gmail scope: it can never be read, only connected again. */
+export function grantLacksMailScope(row: { provider: string; scopes?: string[] | null }): boolean {
   return row.provider === 'gmail' && lacksGmailScope(row.scopes)
 }
 
@@ -51,19 +53,50 @@ export interface MailConnectionSummary {
   status: 'active' | 'needs_reconsent' | 'revoked'
   lastSearchedAt: string | null
   lastErrorCode: string | null
+  /** When the mailbox last refused to answer (the error that parked it). */
+  lastErrorAt: string | null
+  /** The person asking connected this mailbox. */
+  ownedByYou: boolean
+  /** The name of the person who connected it; null when unknown or their account is erased. */
+  ownerName: string | null
+}
+
+/**
+ * The names of the people who connected mailboxes, by user id. A failed read
+ * names nobody: the rows are listed either way.
+ */
+async function ownerNames(supabase: SupabaseClient, ids: string[]): Promise<Map<string, string>> {
+  const names = new Map<string, string>()
+  if (ids.length === 0) return names
+  const { data, error } = await supabase.from('profiles').select('id, full_name').in('id', ids)
+  if (error) {
+    log.warn('could not read the names of mailbox owners', { error: error.message })
+    return names
+  }
+  for (const row of (data ?? []) as Array<{ id: string; full_name: string | null }>) {
+    const name = row.full_name?.trim()
+    if (name) names.set(row.id, name)
+  }
+  return names
 }
 
 export async function listConnections(
   supabase: SupabaseClient,
   companyId: string,
+  /** The person asking: their own mailboxes are marked as theirs. */
+  viewerId: string | null = null,
 ): Promise<MailConnectionSummary[]> {
   const { data } = await supabase
     .from('mail_connections')
-    .select('id, provider, email_address, scope_label, status, scopes, last_searched_at, last_error_code')
+    .select('id, provider, email_address, scope_label, status, scopes, last_searched_at, last_error_code, last_error_at, connected_by')
     .eq('company_id', companyId)
     .order('created_at', { ascending: true })
 
-  return ((data ?? []) as Array<Record<string, unknown>>).map((row) => {
+  const rows = (data ?? []) as Array<Record<string, unknown>>
+  const owners = [...new Set(rows.map((row) => row.connected_by).filter((id): id is string => typeof id === 'string'))]
+  const names = await ownerNames(supabase, owners)
+
+  return rows.map((row) => {
     // A grant without the Gmail scope is shown as what it is, needing a
     // reconnect, even before a search has parked it. Derived here and never
     // written: a GET changes nothing, and the next search makes the row say
@@ -79,6 +112,9 @@ export async function listConnections(
       status: scopeMissing ? 'needs_reconsent' : (row.status as MailConnectionSummary['status']),
       lastSearchedAt: (row.last_searched_at as string | null) ?? null,
       lastErrorCode: scopeMissing ? SCOPE_MISSING : ((row.last_error_code as string | null) ?? null),
+      lastErrorAt: scopeMissing ? null : ((row.last_error_at as string | null) ?? null),
+      ownedByYou: viewerId !== null && row.connected_by === viewerId,
+      ownerName: typeof row.connected_by === 'string' ? (names.get(row.connected_by) ?? null) : null,
     }
   })
 }
@@ -116,10 +152,27 @@ export async function listActiveConnections(
       usable.push(row)
       continue
     }
-    await markNeedsReconsent(supabase, row.id, SCOPE_MISSING, row.updated_at)
+    await markNeedsReconsent(supabase, row, SCOPE_MISSING, { updatedAt: row.updated_at })
     log.info('parked a mailbox whose grant cannot read Gmail', { connectionId: row.id, companyId })
   }
   return usable
+}
+
+/**
+ * What a save found: `alreadyActive` when the mailbox was already connected
+ * and working before this grant, so the grant connected nothing new. A person
+ * who meant to add another mailbox and got the same one back from Google is
+ * told so instead of being thanked for a new one.
+ */
+export interface SavedConnection {
+  id: string
+  alreadyActive: boolean
+  /**
+   * No row for the mailbox was there before: a mailbox new to the company.
+   * A reconnect of one that stopped working keeps its row, and with it every
+   * choice made about it (the consent to automatic reading among them).
+   */
+  created: boolean
 }
 
 /**
@@ -143,10 +196,26 @@ export async function saveConnection(
     expiresAt: Date
     scopes: string[]
   },
-): Promise<void> {
+): Promise<SavedConnection> {
   // Lowercased here rather than by an expression index, so the upsert's
   // ON CONFLICT target matches the index exactly (Postgres 42P10 otherwise).
   const emailAddress = params.emailAddress.trim().toLowerCase()
+  // Read before the upsert overwrites it. A row that needed a new consent is
+  // a reconnect, not a mailbox that was already there; so is one whose grant
+  // lacked the Gmail scope (listConnections shows it as needing a reconnect).
+  // A failed read is taken as nothing there: the grant is saved either way,
+  // but it is not taken as a mailbox new to the company (`created`).
+  const { data: before, error: beforeError } = await supabase
+    .from('mail_connections')
+    .select('status, scopes')
+    .eq('company_id', params.companyId)
+    .eq('provider', params.provider)
+    .eq('email_address', emailAddress)
+    .maybeSingle()
+  const previous = before as { status: string; scopes: string[] | null } | null
+  const alreadyActive =
+    previous?.status === 'active' && !grantLacksMailScope({ provider: params.provider, scopes: previous.scopes })
+
   const { data, error } = await supabase
     .from('mail_connections')
     .upsert(
@@ -168,6 +237,16 @@ export async function saveConnection(
     .select('id')
     .single()
   if (error) throw new Error(`Failed to save mail connection: ${error.message}`)
+  // A grant saved again holds no watch the reader made: the cron makes one
+  // for it (mail-push.ts). Written only while push is on, the column's
+  // migration then being in place; best effort, like the renewal it causes.
+  if (gmailPushEnabled()) {
+    await supabase
+      .from('mail_connections')
+      .update({ reader_watch_expires_at: null })
+      .eq('id', (data as { id: string }).id)
+      .eq('company_id', params.companyId)
+  }
 
   const { error: auditError } = await supabase.from('audit_log').insert({
     user_id: params.userId,
@@ -187,20 +266,42 @@ export async function saveConnection(
       error: auditError.message,
     })
   }
+  return { id: (data as { id: string }).id, alreadyActive, created: !beforeError && previous === null }
 }
 
-async function markNeedsReconsent(
+/**
+ * Park a mailbox until a person connects it again: the state the Vägar in
+ * page and the Hem notice (mail_connection_broken) read as stopped.
+ */
+export async function markNeedsReconsent(
   supabase: SupabaseClient,
-  connectionId: string,
+  connection: Pick<MailConnectionRow, 'id' | 'company_id'>,
   code: string,
-  /** Only park the row if it has not changed since it was read. */
-  readAt?: string,
+  /**
+   * Only park the row as it was read: unchanged since `updatedAt`, or still
+   * holding the grant `encryptedRefreshToken` was read from. A person who
+   * connected the mailbox again meanwhile is never parked by a stale read.
+   */
+  guard: { updatedAt?: string; encryptedRefreshToken?: string } = {},
 ): Promise<void> {
-  const update = supabase
+  let update = supabase
     .from('mail_connections')
     .update({ status: 'needs_reconsent', last_error_code: code, last_error_at: new Date().toISOString() })
-    .eq('id', connectionId)
-  await (readAt ? update.eq('updated_at', readAt) : update)
+    .eq('id', connection.id)
+    .eq('company_id', connection.company_id)
+  if (guard.updatedAt) update = update.eq('updated_at', guard.updatedAt)
+  if (guard.encryptedRefreshToken) update = update.eq('encrypted_refresh_token', guard.encryptedRefreshToken)
+  await update
+  // A parked grant renews no watch: the reader no longer counts on one.
+  // Only while push is on, and only over a row that is parked now.
+  if (gmailPushEnabled()) {
+    await supabase
+      .from('mail_connections')
+      .update({ reader_watch_expires_at: null })
+      .eq('id', connection.id)
+      .eq('company_id', connection.company_id)
+      .eq('status', 'needs_reconsent')
+  }
 }
 
 /**
@@ -208,17 +309,23 @@ async function markNeedsReconsent(
  *
  * Returns null rather than throwing when the grant is dead: one revoked
  * mailbox must shrink the hunt, never abort it.
+ *
+ * `refresh` skips the stored token and asks Google for a new one: for a
+ * caller the provider refused the stored token for while it still looked
+ * valid (Connect's CONNECTOR_MAIL_RECONNECT_REQUIRED), which refreshes once
+ * before it asks a person to connect the mailbox again.
  */
 export async function getAccessToken(
   supabase: SupabaseClient,
   connection: MailConnectionRow,
   origin: string,
+  options: { refresh?: boolean } = {},
 ): Promise<string | null> {
   const expiresAt = connection.access_token_expires_at
     ? new Date(connection.access_token_expires_at)
     : null
   // 60s of slack so a token cannot expire mid-request.
-  if (connection.encrypted_access_token && expiresAt && expiresAt.getTime() - 60_000 > Date.now()) {
+  if (!options.refresh && connection.encrypted_access_token && expiresAt && expiresAt.getTime() - 60_000 > Date.now()) {
     try {
       return decryptToken(connection.encrypted_access_token)
     } catch {
@@ -242,7 +349,11 @@ export async function getAccessToken(
     return refreshed.accessToken
   } catch (error) {
     if (error instanceof MailTokenRefreshError && error.permanent) {
-      await markNeedsReconsent(supabase, connection.id, 'invalid_grant')
+      // Google itself refused the grant. Only the grant this refresh used is
+      // parked: a mailbox connected again meanwhile holds a new one.
+      await markNeedsReconsent(supabase, connection, 'invalid_grant', {
+        encryptedRefreshToken: connection.encrypted_refresh_token,
+      })
     }
     if (error instanceof MailTokenKeyError) {
       // A configuration error, not a dead grant: the row is left as it is so

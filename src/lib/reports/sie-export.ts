@@ -12,6 +12,7 @@ import { resolvePreviousFiscalPeriod } from '@/lib/core/bookkeeping/period-servi
 import { isAretsResultatAccount, isResultatkonto } from '@/lib/bookkeeping/bas-data/result-accounts'
 import type { SIEExportOptions, JournalEntry, JournalEntryLine, BASAccount } from '@/types'
 import { todayIsoStockholm } from '@/lib/dates/iso'
+import { requireFiscalPeriod } from '@/lib/bookkeeping/fiscal-period-row'
 
 const log = createLogger('reports:sie-export')
 
@@ -68,16 +69,13 @@ export async function generateSIEExport(
 async function generateSIEExportSnapshot(supabase: SupabaseClient,companyId: string,options: SIEExportOptions): Promise<string> {
 
   // Fetch fiscal period
-  const { data: period } = await supabase
+  const periodRead = await supabase
     .from('fiscal_periods')
     .select('*')
     .eq('id', options.fiscal_period_id)
     .eq('company_id', companyId)
     .single()
-
-  if (!period) {
-    throw new Error('Fiscal period not found')
-  }
+  const period = requireFiscalPeriod(periodRead)
 
   // Part of the year (chosen dates or series) is a transaction file, SIE 4I:
   // verifikat alone, which another bookkeeping program adds to a ledger of
@@ -347,7 +345,7 @@ async function buildBalanceRecords(
   const lines: string[] = []
   const openingBalancesByAccount = new Map<string, number>()
   for (const [accountNumber, { debit, credit }] of obBalances) {
-    const amount = Math.round(((Number(debit) || 0) - (Number(credit) || 0)) * 100) / 100
+    const amount = roundOre((Number(debit) || 0) - (Number(credit) || 0))
     if (amount === 0) continue
     lines.push(`#IB 0 ${accountNumber} ${formatAmount(amount)}`)
     openingBalancesByAccount.set(accountNumber, amount)
@@ -395,7 +393,7 @@ async function buildBalanceRecords(
 
     if (accountClass <= 2) {
       // Balance sheet: UB = IB + movements during period
-      const ub = Math.round((ib + movement) * 100) / 100
+      const ub = roundOre(ib + movement)
       closingRecords.push(`#UB 0 ${accountNumber} ${formatAmount(ub)}`)
     } else {
       // Income statement: RES = movements only (IB should be zero), less the
@@ -417,7 +415,7 @@ async function buildBalanceRecords(
       if (accountClass <= 2) {
         const ib = priorYear.openingBalances.get(accountNumber) || 0
         const movement = priorYear.movements.get(accountNumber) || 0
-        priorClosingRecords.push(`#UB -1 ${accountNumber} ${formatAmount(Math.round((ib + movement) * 100) / 100)}`)
+        priorClosingRecords.push(`#UB -1 ${accountNumber} ${formatAmount(roundOre(ib + movement))}`)
       } else {
         const result = priorYear.resultMovements.get(accountNumber) || 0
         priorResultRecords.push(`#RES -1 ${accountNumber} ${formatAmount(result)}`)
@@ -479,7 +477,7 @@ async function computePriorYearBalances(
   ])
   const openingBalances = new Map<string, number>()
   for (const [accountNumber, { debit, credit }] of balances) {
-    const amount = Math.round(((Number(debit) || 0) - (Number(credit) || 0)) * 100) / 100
+    const amount = roundOre((Number(debit) || 0) - (Number(credit) || 0))
     if (amount === 0) continue
     openingBalances.set(accountNumber, amount)
   }
@@ -624,7 +622,7 @@ function dateStringToSIE(dateStr: string): string {
  * Format amount for SIE (no thousands separator, . as decimal)
  */
 function formatAmount(amount: number): string {
-  const rounded = Math.round(amount * 100) / 100
+  const rounded = roundOre(amount)
   return rounded.toFixed(2)
 }
 
@@ -869,7 +867,7 @@ function calculateBalances(
     for (const line of lines) {
       const current = balances.get(line.account_number) || 0
       const netAmount = (Number(line.debit_amount) || 0) - (Number(line.credit_amount) || 0)
-      balances.set(line.account_number, Math.round((current + netAmount) * 100) / 100)
+      balances.set(line.account_number, roundOre(current + netAmount))
     }
   }
 

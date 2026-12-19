@@ -1,8 +1,10 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { roundOre } from '@/lib/money'
 import { generateVacationLiability, type VacationLiabilityRow } from '@/lib/reports/vacation-liability'
 import { generateTrialBalance } from '@/lib/reports/trial-balance'
 import { splitVacationLiabilityChange } from '@/lib/salary/account-mapping'
 import type { AccrualProposal, AccrualsProposal, VacationProposalEmployee } from './types'
+import { requireFiscalPeriod } from '@/lib/bookkeeping/fiscal-period-row'
 
 /** Sociala avgifter on accrued salary/vacation (K3 BFNAR 2012:1 ch.19,
  *  K2 BFNAR 2016:10 ch.16). Same rate as the regular AGI calculation. */
@@ -81,7 +83,7 @@ export async function assessVacationLiability(
   // mid-year accruals / reversals that have already touched 2920.
   const row2920 = tb.rows.find((r) => r.account_number === '2920')
   const currentLiability = row2920
-    ? Math.round((row2920.closing_credit - row2920.closing_debit) * 100) / 100
+    ? roundOre(row2920.closing_credit - row2920.closing_debit)
     : 0
 
   // Rule 3: a liability with nobody behind it in Accounted came from
@@ -531,13 +533,13 @@ export async function buildAccrualsProposal(
   fiscalPeriodId: string,
   options: { employeeDetail?: boolean } = {},
 ): Promise<AccrualsProposal> {
-  const { data: period, error } = await supabase
+  const periodRead = await supabase
     .from('fiscal_periods')
     .select('id, name, period_start, period_end')
     .eq('id', fiscalPeriodId)
     .eq('company_id', companyId)
     .single()
-  if (error || !period) throw new Error('Fiscal period not found')
+  const period = requireFiscalPeriod(periodRead)
 
   const proposals: AccrualProposal[] = []
   const notices: string[] = []

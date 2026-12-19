@@ -21,6 +21,7 @@ import {
   ExclamationCircleIcon,
   SpinnerIcon,
 } from '@/components/icons'
+import { bankLogoUrl } from '@/lib/cash-accounts/bank-logos'
 import type { BankFileFormatId } from '@/lib/import/bank-file/types'
 
 const FORMAT_NAMES: Record<string, string> = {
@@ -41,6 +42,7 @@ const FORMAT_NAMES: Record<string, string> = {
   pleo: 'Pleo',
   generic_csv: 'CSV (manuell mappning)',
   camt053: 'ISO 20022 camt.053',
+  bokio: 'Bokio (PDF)',
 }
 
 /**
@@ -64,10 +66,12 @@ const EXPORT_PATH_KEYS: Partial<Record<BankFileFormatId, string>> = {
 }
 
 interface BankFileUploadStepProps {
-  onFileSelect: (file: File, formatOverride?: BankFileFormatId) => void
+  onFileSelect: (file: File, formatOverride?: BankFileFormatId, origin?: { fetched?: boolean }) => void
   isLoading: boolean
   error: string | null
   errorTitle?: string | null
+  /** A neutral note shown above the bank fetches (a fetch that brought nothing new). */
+  info?: string | null
   detectedFormat?: string | null
   detectedFormatName?: string | null
   /** The uploaded file was recognized as a Skatteverket skattekontoutdrag. */
@@ -79,6 +83,7 @@ export default function BankFileUploadStep({
   isLoading,
   error,
   errorTitle,
+  info,
   detectedFormat,
   detectedFormatName,
   skattekontoDetected,
@@ -87,18 +92,37 @@ export default function BankFileUploadStep({
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
   const [formatOverride, setFormatOverride] = useState<BankFileFormatId | undefined>(undefined)
 
+  // A format named for a bank or a card platform shows its logo (bankLogoUrl), in
+  // the list and on the found file's badge; the rest show their name alone, so
+  // the closed picker never starts with an empty slot.
+  const formatItem = (value: string, label: string, logoName: string = label) => {
+    const logo = bankLogoUrl(logoName)
+    return (
+      <SelectItem key={value} value={value}>
+        <span className="inline-flex items-center gap-2">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          {logo && <img src={logo} alt="" className="h-4 w-4 shrink-0 rounded-sm bg-white object-contain" />}
+          {label}
+        </span>
+      </SelectItem>
+    )
+  }
+  const detectedLogo = detectedFormat
+    ? bankLogoUrl(detectedFormatName, FORMAT_NAMES[detectedFormat], detectedFormat)
+    : null
+
   // A BG Max file (Bankgirot's deposit specification, crm#1170) comes as
   // .txt, .bgm, .dat or with no extension at all: the content decides what it is.
   // Excel (.xls/.xlsx): some banks give account history only as a workbook,
   // Länsförsäkringar's kontoutdrag one file per month (crm#1236).
-  const acceptedExtensions = '.csv,.txt,.xml,.bgm,.bgmax,.dat,.xls,.xlsx'
+  const acceptedExtensions = '.csv,.txt,.xml,.bgm,.bgmax,.dat,.xls,.xlsx,.pdf'
 
   // One rule for a dropped and a picked file: the picker's accept filter can
   // be switched to "all files", and a dropped file never had it.
   const handleFile = useCallback((file: File) => {
     const name = file.name.toLowerCase()
     const extension = name.includes('.') ? name.slice(name.lastIndexOf('.')) : ''
-    if (!['.csv', '.txt', '.xml', '.bgm', '.bgmax', '.dat', '.xls', '.xlsx', ''].includes(extension)) return
+    if (!['.csv', '.txt', '.xml', '.bgm', '.bgmax', '.dat', '.xls', '.xlsx', '.pdf', ''].includes(extension)) return
     setSelectedFile(file)
     onFileSelect(file, formatOverride)
   }, [onFileSelect, formatOverride])
@@ -115,6 +139,10 @@ export default function BankFileUploadStep({
 
   return (
     <div className="space-y-6">
+      {info && (
+        <p role="status" className="rounded-lg border bg-muted/40 p-4 text-sm">{info}</p>
+      )}
+      {/* Avanza and Northmill are synced per account (Synka on Transaktioner and Konton), not here. */}
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
@@ -136,25 +164,25 @@ export default function BankFileUploadStep({
                   <SelectValue placeholder={t('bank_format_auto')} />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="auto">{t('bank_format_auto')}</SelectItem>
-                  <SelectItem value="nordea">Nordea</SelectItem>
-                  <SelectItem value="nordea_business">Nordea Företag</SelectItem>
-                  <SelectItem value="seb">SEB</SelectItem>
-                  <SelectItem value="swedbank">Swedbank</SelectItem>
-                  <SelectItem value="handelsbanken">Handelsbanken</SelectItem>
-                  <SelectItem value="lansforsakringar">Länsförsäkringar</SelectItem>
-                  <SelectItem value="ica_banken">ICA Banken</SelectItem>
-                  <SelectItem value="skandia">Skandia</SelectItem>
-                  <SelectItem value="lunar">Lunar</SelectItem>
-                  <SelectItem value="northmill">Northmill</SelectItem>
-                  <SelectItem value="avanza">Avanza</SelectItem>
-                  <SelectItem value="wise">Wise</SelectItem>
-                  <SelectItem value="wise_statement">{t('bank_format_wise_statement')}</SelectItem>
-                  <SelectItem value="mynt">Mynt</SelectItem>
-                  <SelectItem value="paypal">PayPal</SelectItem>
-                  <SelectItem value="pleo">Pleo</SelectItem>
-                  <SelectItem value="camt053">ISO 20022 camt.053 (XML)</SelectItem>
-                  <SelectItem value="generic_csv">{t('bank_format_generic_csv')}</SelectItem>
+                  {formatItem('auto', t('bank_format_auto'))}
+                  {formatItem('nordea', 'Nordea')}
+                  {formatItem('nordea_business', 'Nordea Företag')}
+                  {formatItem('seb', 'SEB')}
+                  {formatItem('swedbank', 'Swedbank')}
+                  {formatItem('handelsbanken', 'Handelsbanken')}
+                  {formatItem('lansforsakringar', 'Länsförsäkringar')}
+                  {formatItem('ica_banken', 'ICA Banken')}
+                  {formatItem('skandia', 'Skandia')}
+                  {formatItem('lunar', 'Lunar')}
+                  {formatItem('northmill', 'Northmill')}
+                  {formatItem('avanza', 'Avanza')}
+                  {formatItem('wise', 'Wise')}
+                  {formatItem('wise_statement', t('bank_format_wise_statement'), 'Wise')}
+                  {formatItem('mynt', 'Mynt')}
+                  {formatItem('paypal', 'PayPal')}
+                  {formatItem('pleo', 'Pleo')}
+                  {formatItem('camt053', 'ISO 20022 camt.053 (XML)')}
+                  {formatItem('generic_csv', t('bank_format_generic_csv'))}
                 </SelectContent>
               </Select>
             </div>
@@ -188,7 +216,12 @@ export default function BankFileUploadStep({
                     {(selectedFile.size / 1024).toFixed(1)} KB
                   </p>
                   <Badge variant="secondary" className="mt-2">
-                    <BuildingLibraryIcon className="mr-1 h-3 w-3" />
+                    {detectedLogo ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={detectedLogo} alt="" className="mr-1 h-3.5 w-3.5 rounded-sm bg-white object-contain" />
+                    ) : (
+                      <BuildingLibraryIcon className="mr-1 h-3 w-3" />
+                    )}
                     {detectedFormat === 'wise_statement'
                       ? t('bank_format_wise_statement')
                       : detectedFormatName || FORMAT_NAMES[detectedFormat] || detectedFormat}

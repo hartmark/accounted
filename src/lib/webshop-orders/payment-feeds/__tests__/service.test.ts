@@ -193,6 +193,7 @@ describe('connecting', () => {
                 { ref: 'acc-eur', cash_account_id: null, sync_from: null },
               ],
               payouts_from: null,
+              payouts_account: null,
             },
           },
         ],
@@ -323,6 +324,46 @@ describe('disconnecting', () => {
     expect(h.db.tables.payment_feed_connections[0].ended_at).toEqual(expect.any(String))
   })
 
+  it('is refused while the provider holds supplier invoices to pay, unless it can no longer be told', async () => {
+    const openHandoff = { id: 'handoff-1', company_id: connectionRow().company_id, connection_id: 'conn-1', status: 'sent', end_reason: null, ended_at: null }
+    h.db.tables.payment_feed_connections.push(connectionRow())
+    h.db.tables.supplier_invoice_provider_handoffs = [openHandoff]
+    const fetchImpl = connectFetch(() => json({ disconnected: true }))
+    expect(await disconnectPaymentFeedConnection(ctx(), { connection_id: 'conn-1' })).toMatchObject({ ok: false, code: 'PAYMENT_FEED_HOLDS_INVOICES', details: { count: 1 } })
+    expect(fetchImpl).not.toHaveBeenCalled()
+    expect(h.db.tables.payment_feed_connections[0].status).toBe('active')
+
+    h.db.tables.payment_feed_connections[0].status = 'reconnect_required'
+    expect(await disconnectPaymentFeedConnection(ctx(), { connection_id: 'conn-1' })).toMatchObject({
+      ok: true,
+      warnings: [{ code: 'PAYMENT_FEED_INVOICES_LEFT_AT_PROVIDER', message_sv: expect.stringContaining('en leverantörsfaktura') }],
+    })
+    expect(h.db.tables.supplier_invoice_provider_handoffs[0]).toMatchObject({ status: 'ended', end_reason: 'disconnected' })
+  })
+
+  it('a repeated disconnect makes a clean-up the first one could not make', async () => {
+    h.db.tables.payment_feed_connections.push(connectionRow({ status: 'disconnected', ended_at: '2026-12-15T10:00:00.000Z', connection_handle: null }))
+    h.db.tables.supplier_invoice_provider_handoffs = [
+      { id: 'left', company_id: connectionRow().company_id, connection_id: 'conn-1', status: 'sent', end_reason: null, ended_at: null },
+    ]
+    expect(await disconnectPaymentFeedConnection(ctx(), { connection_id: 'conn-1' })).toMatchObject({ ok: true, warnings: [{ code: 'PAYMENT_FEED_INVOICES_LEFT_AT_PROVIDER' }] })
+    expect(h.db.tables.supplier_invoice_provider_handoffs[0]).toMatchObject({ status: 'ended', end_reason: 'disconnected' })
+  })
+
+  it('ends, with a warning, an invoice handed over while Connect was being told', async () => {
+    h.db.tables.payment_feed_connections.push(connectionRow())
+    h.db.tables.supplier_invoice_provider_handoffs = []
+    connectFetch(() => {
+      h.db.tables.supplier_invoice_provider_handoffs.push({ id: 'late', company_id: connectionRow().company_id, connection_id: 'conn-1', status: 'sending', end_reason: null, ended_at: null })
+      return json({ disconnected: true })
+    })
+    expect(await disconnectPaymentFeedConnection(ctx(), { connection_id: 'conn-1' })).toMatchObject({
+      ok: true,
+      warnings: [{ code: 'PAYMENT_FEED_INVOICES_LEFT_AT_PROVIDER' }],
+    })
+    expect(h.db.tables.supplier_invoice_provider_handoffs[0]).toMatchObject({ status: 'ended', end_reason: 'disconnected' })
+  })
+
   it('ends the row with a warning when Connect cannot be reached, and keeps the handle so the end there is made again', async () => {
     h.db.tables.payment_feed_connections.push(connectionRow())
     connectFetch(() => json({ error: 'down', code: 'CONNECTOR_PAYMENT_FEEDS_PROVIDER_ERROR', retryable: true }, 502))
@@ -381,6 +422,7 @@ describe('settings', () => {
         { ref: 'acc-eur', cash_account_id: null, sync_from: null },
       ],
       payouts_from: '2026-11-15',
+      payouts_account: null,
     }
     expect(outcome).toEqual({ ok: true, data: { connection_id: 'conn-1', settings: expected } })
     expect(h.db.tables.payment_feed_connections[0].settings).toEqual(expected)
@@ -407,6 +449,30 @@ describe('settings', () => {
       ok: true,
       data: { settings: { accounts: [{ ref: 'acc-sek', cash_account_id: null, sync_from: '2026-11-01' }, { ref: 'acc-eur' }] } },
     })
+  })
+
+  it('stores the account payouts clear: one of the chart, or a standard one the chart does not hold yet, and lets it go again', async () => {
+    h.db.tables.chart_of_accounts = [{ company_id: COMPANY, account_number: '1678', is_active: true }]
+    expect(await save({ payouts_account: '1678' })).toMatchObject({ ok: true, data: { settings: { payouts_account: '1678', payouts_from: null } } })
+    expect(await save({ payouts_account: '1680' })).toMatchObject({ ok: true, data: { settings: { payouts_account: '1680' } } })
+    // A change of something else keeps it.
+    expect(await save({ payouts_from: '2026-11-15' })).toMatchObject({ ok: true, data: { settings: { payouts_account: '1680' } } })
+    expect(await save({ payouts_account: null })).toMatchObject({ ok: true, data: { settings: { payouts_account: null } } })
+  })
+
+  it('refuses an account payouts cannot clear, a deactivated one and one that does not exist', async () => {
+    h.db.tables.chart_of_accounts = [
+      { company_id: COMPANY, account_number: '1680', is_active: false },
+      { company_id: 'company-2', account_number: '1678', is_active: true },
+    ]
+    for (const account of ['1930', '3001', '6570']) {
+      expect(await save({ payouts_account: account })).toMatchObject({ ok: false, code: 'PAYMENT_FEED_PAYOUTS_ACCOUNT_KIND' })
+    }
+    for (const account of ['1680', '1678']) {
+      expect(await save({ payouts_account: account })).toMatchObject({ ok: false, code: 'PAYMENT_FEED_PAYOUTS_ACCOUNT_UNKNOWN' })
+    }
+    expect(await save({ payouts_account: '16' })).toMatchObject({ ok: false, code: 'VALIDATION_ERROR' })
+    expect(h.db.tables.payment_feed_connections[0].settings).toEqual({})
   })
 
   it("refuses another company's cash account, and one that does not exist", async () => {

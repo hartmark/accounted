@@ -39,6 +39,7 @@ import { bookDirectDocumentCurrency, bookDirectFxRefusal } from '@/lib/bookkeepi
 import { refuseImportVatWithoutBase } from '@/lib/bookkeeping/import-vat-base'
 import { recordVoucherWarningsAcknowledged, runVoucherWarningsGuard } from '@/lib/bookkeeping/voucher-warnings-guard'
 import { foreignSellerVoucherWarnings } from '@/lib/vat/voucher-foreign-seller-warning'
+import { ownInvoiceTwinWarnings } from '@/lib/inkorg/own-sale-twin'
 import { reverseOrphanedJournalEntry } from '@/lib/bookkeeping/cancel-orphaned-entry'
 import { isCashAccountBusy, retryWhileCashAccountBusy } from '@/lib/bookkeeping/cash-account-busy'
 import { bookkeepingErrorResponse } from '@/lib/bookkeeping/errors'
@@ -213,9 +214,12 @@ export async function bookInboxItemDirectly(
   const foreignSeller = reading
     ? await foreignSellerVoucherWarnings(ctx.supabase, ctx.companyId, body.lines, [reading], ctx.log)
     : []
+  // The company's own invoice, already in Försäljning: its sale is booked there (lib/inkorg/own-sale-twin.ts).
+  const ownInvoiceTwin = reading ? await ownInvoiceTwinWarnings(ctx.supabase, ctx.companyId, reading, ctx.log) : []
+  const extra = [...foreignSeller, ...ownInvoiceTwin]
   const voucherGuard = await runVoucherWarningsGuard(ctx.supabase, ctx.companyId, body, ctx.log, {
     acknowledged: body.acknowledged_warnings,
-    ...(foreignSeller.length > 0 ? { extra: foreignSeller } : {}),
+    ...(extra.length > 0 ? { extra } : {}),
   })
   if (!voucherGuard.ok) {
     return refused(errorResponseFromCode(voucherGuard.code, ctx.log, { requestId: ctx.requestId, details: voucherGuard.details }))
@@ -340,6 +344,15 @@ export async function bookInboxItemDirectly(
   // links keep the rule that proposed the pair as evidence.
   const proposalEvidence = bankMatchLinkEvidence(item as BankMatchItemRow, bookedTransactionId)
 
+  // A verifikat that could not be tied to the item or the bank row and still
+  // stands: said so, never answered as a plain race, which reads as nothing
+  // booked and invites a second verifikat.
+  const entryStandsResponse = () =>
+    errorResponseFromCode('VOUCHER_POSTED_NOT_LINKED', ctx.log, {
+      requestId: ctx.requestId,
+      details: { journal_entry_id: journalEntry.id, inbox_item_id: id },
+    })
+
   if (transaction) {
     // CAS on the pointer value read above (NULL, or a stale pointer at a
     // reversed verifikat), like the manual book route: a concurrent
@@ -375,7 +388,7 @@ export async function bookInboxItemDirectly(
     )
 
     if (txUpdateError || !linkedRows || linkedRows.length === 0) {
-      await reverseOrphanedJournalEntry(
+      const storno = await reverseOrphanedJournalEntry(
         ctx.supabase,
         ctx.companyId,
         ctx.userId,
@@ -385,6 +398,7 @@ export async function bookInboxItemDirectly(
         // (no one chose it), dated the day, while POSTING_EVENTS is on.
         () => ownRowsStornoBusinessEvent(stornoSubject, todayIsoStockholm(), linkBasisColumns('system_derived')),
       )
+      if (storno === 'stands') return refused(entryStandsResponse())
       if (txUpdateError) return refused(errorResponse(txUpdateError, ctx.log, { requestId: ctx.requestId }))
       return refused(errorResponseFromCode('TX_CATEGORIZE_RACE', ctx.log, { requestId: ctx.requestId }))
     }
@@ -417,13 +431,14 @@ export async function bookInboxItemDirectly(
       stornoEvent: () => ownRowsStornoBusinessEvent(stornoSubject, todayIsoStockholm(), linkBasisColumns('system_derived')),
     },
   )
+  if (claim.status !== 'claimed' && claim.entryStands) return refused(entryStandsResponse())
   if (claim.status === 'taken') {
     return refused(errorResponseFromCode('INBOX_ITEM_ALREADY_BOOKED', ctx.log, {
       requestId: ctx.requestId,
       details: { inbox_item_id: id },
     }))
   }
-  if (claim.status === 'failed') {
+  if (claim.status !== 'claimed') {
     return refused(errorResponse(claim.error, ctx.log, { requestId: ctx.requestId }))
   }
 

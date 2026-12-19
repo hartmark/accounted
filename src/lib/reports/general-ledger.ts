@@ -2,8 +2,10 @@ import type { SupabaseClient } from '@supabase/supabase-js'
 import { fetchAllRows } from '@/lib/supabase/fetch-all'
 import { equalOre, roundOre } from '@/lib/money'
 import { dbError } from '@/lib/errors/db-error'
+import { isActiveLedgerAccount } from './general-ledger-activity'
 import { getOpeningBalances } from './opening-balances'
 import { arrangeLedgerRows, type LedgerRowSort } from './general-ledger-rows'
+import { requireFiscalPeriod } from '@/lib/bookkeeping/fiscal-period-row'
 
 export interface GeneralLedgerLine {
   date: string
@@ -112,6 +114,9 @@ export async function generateGeneralLedger(
     toDate?: string
     /** Defaults to LEDGER_READ_LIMITS; a test lowers them to compare the two reads. */
     readLimits?: LedgerReadLimits
+    /** Also retain ledger accounts with zero balances and no lines in the
+     * selected range, including accounts used elsewhere in the fiscal year. */
+    includeInactive?: boolean
   }
 ): Promise<GeneralLedgerReport> {
   const dimensionFilter =
@@ -120,16 +125,7 @@ export async function generateGeneralLedger(
       : undefined
 
   // Get fiscal period dates and opening_balance_entry_id
-  const { data: period } = await supabase
-    .from('fiscal_periods')
-    .select('period_start, period_end, opening_balance_entry_id')
-    .eq('id', periodId)
-    .eq('company_id', companyId)
-    .single()
-
-  if (!period) {
-    return { accounts: [], period: { start: '', end: '' } }
-  }
+  const period = await fetchLedgerPeriod(supabase, companyId, periodId)
 
   // ── Opening balances (IB) ──────────────────────────────────────
   const { balances: openingByAccount, obEntryId } = await getOpeningBalances(
@@ -157,7 +153,8 @@ export async function generateGeneralLedger(
     dimensions: dimensionFilter,
   }, options?.readLimits ?? LEDGER_READ_LIMITS)
 
-  if (rawLines.length === 0 && openingBalances.size === 0) {
+  // Inactive accounts asked for: the chart's accounts are listed even with nothing to show.
+  if (rawLines.length === 0 && openingBalances.size === 0 && !options?.includeInactive) {
     return {
       accounts: [],
       period: {
@@ -182,16 +179,20 @@ export async function generateGeneralLedger(
     accountNameMap.set(acc.account_number, acc.account_name)
   }
 
+  // Inactive accounts too: every chart account, as the overview lists them (the range applies below).
+  const accountLines = new Map<string, GeneralLedgerLine[]>()
+  if (options?.includeInactive) for (const acc of accounts) accountLines.set(acc.account_number, [])
+
   // Group lines by account. Lines before fromDate accumulate per account so
   // they can roll into the opening balance below; lines after toDate drop.
   const fromDate = options?.fromDate
   const toDate = options?.toDate
-  const accountLines = new Map<string, GeneralLedgerLine[]>()
   const preRangeMovements = new Map<string, number>()
 
   for (const line of rawLines) {
     const accNum = line.account_number
 
+    if (options?.includeInactive && !accountLines.has(accNum)) accountLines.set(accNum, [])
     if (toDate && line.entry_date > toDate) continue
     if (fromDate && line.entry_date < fromDate) {
       preRangeMovements.set(accNum, (preRangeMovements.get(accNum) || 0) + lineDebit(line) - lineCredit(line))
@@ -215,7 +216,8 @@ export async function generateGeneralLedger(
 
   // Include accounts that carry a balance into the range but have no lines in it
   for (const [accNum, balance] of effectiveOpening) {
-    if (!accountLines.has(accNum) && Math.abs(balance) > 0.005) {
+    const carriesBalance = isActiveLedgerAccount({ closing_balance: roundOre(balance), lines: [] })
+    if (!accountLines.has(accNum) && (options?.includeInactive || carriesBalance)) {
       accountLines.set(accNum, [])
     }
   }
@@ -234,12 +236,12 @@ export async function generateGeneralLedger(
       return a.voucher_number - b.voucher_number
     })
 
-    const opening = Math.round((effectiveOpening.get(accNum) || 0) * 100) / 100
+    const opening = roundOre(effectiveOpening.get(accNum) || 0)
     let runningBalance = opening
 
     for (const line of accLines) {
       runningBalance += line.debit - line.credit
-      line.balance = Math.round(runningBalance * 100) / 100
+      line.balance = roundOre(runningBalance)
     }
 
     const totalDebit = accLines.reduce((sum, l) => sum + l.debit, 0)
@@ -250,9 +252,9 @@ export async function generateGeneralLedger(
       account_name: accountNameMap.get(accNum) || `Konto ${accNum}`,
       opening_balance: opening,
       lines: accLines,
-      closing_balance: Math.round((opening + totalDebit - totalCredit) * 100) / 100,
-      total_debit: Math.round(totalDebit * 100) / 100,
-      total_credit: Math.round(totalCredit * 100) / 100,
+      closing_balance: roundOre(opening + totalDebit - totalCredit),
+      total_debit: roundOre(totalDebit),
+      total_credit: roundOre(totalCredit),
     })
   }
 
@@ -661,6 +663,7 @@ export interface GeneralLedgerAccountPage {
 }
 
 interface LedgerScopeOptions {
+  includeInactive?: boolean
   dimensions?: Record<string, string>
   fromDate?: string
   toDate?: string
@@ -670,14 +673,14 @@ async function fetchLedgerPeriod(
   supabase: SupabaseClient,
   companyId: string,
   periodId: string,
-): Promise<{ period_start: string; period_end: string; opening_balance_entry_id: string | null } | null> {
-  const { data } = await supabase
+): Promise<{ period_start: string; period_end: string; opening_balance_entry_id: string | null }> {
+  const periodRead = await supabase
     .from('fiscal_periods')
     .select('period_start, period_end, opening_balance_entry_id')
     .eq('id', periodId)
     .eq('company_id', companyId)
     .single()
-  return data ?? null
+  return requireFiscalPeriod(periodRead)
 }
 
 function dimensionScope(options?: LedgerScopeOptions): Record<string, string> | undefined {
@@ -704,9 +707,6 @@ export async function generateGeneralLedgerOverview(
 ): Promise<GeneralLedgerOverview> {
   const dimensionFilter = dimensionScope(options)
   const period = await fetchLedgerPeriod(supabase, companyId, periodId)
-  if (!period) {
-    return { accounts: [], period: { start: '', end: '' }, lines_included: true }
-  }
   const window = { start: options?.fromDate ?? period.period_start, end: options?.toDate ?? period.period_end }
 
   const { balances: openingByAccount, obEntryId } = await getOpeningBalances(
@@ -773,6 +773,7 @@ export async function generateGeneralLedgerOverview(
 
   // The accounts with lines in the window, and those carrying a balance into it.
   const accountNumbers = new Set<string>(lineCount.keys())
+  if (options?.includeInactive) for (const account of names) accountNumbers.add(account.account_number)
   for (const [accNum, balance] of opening) {
     if (Math.abs(balance) > 0.005) accountNumbers.add(accNum)
   }
@@ -851,7 +852,6 @@ export async function generateGeneralLedgerAccountPage(
 ): Promise<GeneralLedgerAccountPage> {
   const dimensionFilter = dimensionScope(options)
   const period = await fetchLedgerPeriod(supabase, companyId, periodId)
-  if (!period) return { lines: [], next: null }
 
   const { balances: openingByAccount, obEntryId } = await getOpeningBalances(
     supabase, companyId, period, { dimensions: dimensionFilter }

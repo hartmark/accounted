@@ -21,9 +21,11 @@ import {
 import { lookupCompanyByOrgNumber, lookupCompanyOutcome, searchCompaniesForLookup } from './lib/lookup'
 import { buildCompanyProfile } from './lib/profile'
 import { fetchOwnershipTreeOutcome } from './lib/ownership-tree'
+import { fetchRegisterFactsOutcome } from './lib/register-facts'
 import { toTicCallPurpose } from '@/lib/tic-budget/budget'
 import { COMPANY_SEARCH_MIN_CHARS, LOOKUP_COMPANY_SERVICE } from '@/lib/company-lookup/types'
 import { OWNERSHIP_TREE_SERVICE, type OwnershipTreeRequest } from '@/lib/commitments/ownership-tree'
+import { REGISTER_FACTS_SERVICE } from '@/lib/company-lookup/register-facts'
 import type { EnrichmentCompanyRole, RegistryHint } from '@/lib/company-lookup/types'
 import { createScbClient } from '@/lib/parties/scb/client'
 import { isScbConfigured, scbConfigFromEnv } from '@/lib/parties/scb/config'
@@ -41,6 +43,7 @@ import { hashPersonalNumber, encryptPersonalNumberForStorage } from '@/lib/auth/
 import { generateAuthPassword } from '@/lib/auth/generated-password'
 import { openBankIdResult, sealBankIdResult } from './lib/bankid-flow-result'
 import { bankIdSigningServices } from './lib/bankid-signing'
+import { bankIdIdentificationServices } from './lib/bankid-identification'
 import type { BankIdFlowResult, BankIdFlowState } from './lib/bankid-flow-cookie'
 import type { BankIdUser, CompanyRole } from './lib/bankid-types'
 import {
@@ -599,6 +602,7 @@ async function orgNumberFromBody(request: Request): Promise<string | null> {
     const value = body && typeof body === 'object' ? body.org_number : null
     return typeof value === 'string' && value.trim() !== '' ? value : null
   } catch {
+    // Not JSON: no org number, which the routes answer as a missing one.
     return null
   }
 }
@@ -627,7 +631,13 @@ export const ticExtension: Extension = {
     // The group map's public ownership tree (lib/commitments/ownership-tree.ts).
     [OWNERSHIP_TREE_SERVICE]: (request: OwnershipTreeRequest, charge?: { purpose?: unknown; subject?: unknown }) =>
       fetchOwnershipTreeOutcome(request, charge),
+    // A byrå's register check of a client for its kundkännedom (lib/clients/register-check.ts).
+    [REGISTER_FACTS_SERVICE]: (orgNumber: string, charge?: { purpose?: unknown }) =>
+      fetchRegisterFactsOutcome(orgNumber, charge),
     ...bankIdSigningServices,
+    // A BankID identification without an account, with the person's register
+    // roles (lib/auth/bankid-identification.ts): the client connect link.
+    ...bankIdIdentificationServices,
   },
 
   apiRoutes: [
@@ -1402,7 +1412,7 @@ export const ticExtension: Extension = {
       handler: async (request: Request) => {
         // A malformed cookie must still be clearable rather than turning
         // Avbryt into a 500.
-        const flow = await readBankIdFlow(request).catch(() => null)
+        const flow = await readBankIdFlow(request).catch(() => null) // see above: cleared all the same
 
         if (flow && request.headers.get(BANKID_FLOW_ID_HEADER) !== flow.flowId) {
           // A newer tab replaced the shared cookie. This caller may settle its

@@ -103,8 +103,10 @@ const RETAINED = new Set([
   'inventory_counts.user_id', // Who made an inventeringslista (LIV 1955:257); räkenskapsinformation the company keeps.
   'bank_file_imports.user_id',
   'bank_connect_invites.created_by', // Who sent the firmatecknare a signatory link; the company keeps the record.
+  'client_connect_links.created_by', // Who sent a byrå's client the connect link; the byrå keeps the record.
   'whatsapp_phone_links.created_by', // Who linked a customer's number to the company; the link stops filing once that member is gone.
   'payment_signing_links.created_by', // Who asked the firmatecknare to sign a basket of payments; the company keeps the record.
+  'payment_order_native_bindings.user_id', // Who opened the bank session that signs a payment order; no authentication data, expires and goes with the order.
   'signing_requests.created_by', // Who sent a document for BankID signing; the company keeps the record with the signatures.
   'share_register_events.created_by', // Who entered an aktiebok entry; the aktiebok is kept 10 years after dissolution (ABL 5:3).
   'share_register_settings.setup_completed_by', // Who said every share was entered and took the aktiebok into use; kept with the register.
@@ -155,6 +157,7 @@ const RETAINED = new Set([
   'vat_momsredovisning_marks.actor', // Who marked a verifikat as a correction, not a momsredovisning, or withdrew it; it decides what the declaration read, the company keeps it.
   'cash_forecast_rows.created_by', // Who added a row to the liquidity forecast; company planning data, the company keeps it.
   'company_portals.created_by', // Who added a supplier portal link; company configuration, the company keeps it.
+  'transfer_recipients.created_by', // Who saved a payment recipient; company payment configuration, the company keeps it.
   'bank_payment_allowance_requests.requested_by', // Who asked for more included bank payments a month; the company keeps the request.
   'company_bank_payment_allowances.granted_by', // The operator who set a company's monthly bank payment allowance; the company keeps the record.
   'bokslut_checklist_items.done_by',
@@ -197,6 +200,7 @@ const RETAINED = new Set([
   'invoice_completion_work.user_id', // Company invoice recovery, no personal payloads.
   'bokio_supplier_completion_work.user_id', // Company supplier recovery and attribution.
   'migration_source_records.user_id', // Stable provider identities.
+  'historical_receivable_references.user_id', // Who reviewed company-owned historical payment provenance.
   'sie_import_chunks.user_id', // Import provenance and resumable accounting work.
   'sie_duplicate_repair_items.user_id', // Reviewed corrections and their immutable receipts.
   'skattekonto_file_imports.user_id',
@@ -209,6 +213,7 @@ const RETAINED = new Set([
   'articles.user_id',
   'customers.user_id',
   'invoice_deliveries.user_id',
+  'invoice_inbox_items.handled_by', // Who marked a letter the inflow sorter made a task Klar; kept with the item.
   'invoice_inbox_items.user_id',
   'invoice_payments.user_id',
   'invoice_reminders.user_id',
@@ -218,6 +223,7 @@ const RETAINED = new Set([
   'payment_order_events.actor_user_id',
   'payment_orders.approved_by',
   'payment_orders.cancelled_by',
+  'payment_orders.archived_by', // Who moved a cancelled payment out of the payment list; the payment's own record.
   'payment_orders.expense_claims_released_by', // Who let an executed utlägg payment's claims go: the payment's own record.
   'payment_orders.submitted_by',
   'payment_orders.user_id',
@@ -303,6 +309,8 @@ const RETAINED = new Set([
   // of its due diligence, kept five years after the relationship ends (Lag
   // 2017:630 5 kap. 3 §); an erased author shows as a deleted account.
   'byra_client_kyc.created_by',
+  // Who read the registers for that record: the same documentation, kept as long.
+  'byra_client_register_checks.checked_by',
   'agent_profiles.verified_by_user_id',
   'company_skills.created_by',
   'community_feedback.user_id', // An upvote on a shared item: one count among others, no personal content.
@@ -407,6 +415,9 @@ const RETAINED = new Set([
   'spend_connections.ended_by',
   'payment_feed_connections.created_by',
   'payment_feed_connections.ended_by',
+  'nyehandel_connections.user_id',
+  // Who handed a supplier invoice over to be paid: the company's record of a payment instruction.
+  'supplier_invoice_provider_handoffs.created_by',
   'shopify_connections.user_id',
   'skatteverket_company_connections.created_by',
   'stripe_connections.user_id',

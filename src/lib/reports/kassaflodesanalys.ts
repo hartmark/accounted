@@ -11,7 +11,7 @@ import {
 import type { CashFlowK3TransitionRef } from './cash-flow-k3-transition'
 import { CASH_FLOW_K3_TRANSITION } from '@/lib/composition/cash-flow-k3-transition'
 import type { TrialBalanceRow } from '@/types'
-import { isAccumulatedContraAccount } from '@/lib/bookkeeping/bas-data/accumulated-contra-accounts'
+import { isAccumulatedContraAccount } from '@/lib/bookkeeping/accumulated-contra-accounts'
 import { isAretsResultatAccount } from '@/lib/bookkeeping/bas-data/result-accounts'
 import { createLogger } from '@/lib/logger'
 import { roundOre } from '@/lib/money'
@@ -28,6 +28,7 @@ import {
   type LikvidaMedelDefinition,
   type VoucherMovements,
 } from '@/lib/reports/kassaflodesanalys-statement'
+import { requireFiscalPeriod } from '@/lib/bookkeeping/fiscal-period-row'
 
 const log = createLogger('reports/kassaflodesanalys')
 
@@ -490,15 +491,13 @@ export async function generateKassaflodesanalysWithStatement(
   options: KassaflodesanalysOptions = {},
 ): Promise<KassaflodesanalysFullReport> {
   // Fetch period info for the report header.
-  const { data: periodRow, error: periodError } = await supabase
+  const periodRead = await supabase
     .from('fiscal_periods')
     .select('period_start, period_end, opening_balance_entry_id')
     .eq('id', fiscalPeriodId)
     .eq('company_id', companyId)
     .single()
-
-  if (periodError) throw new Error(periodError.message)
-  if (!periodRow) throw new Error('Fiscal period not found')
+  const periodRow = requireFiscalPeriod(periodRead)
   const period: CashFlowPeriod = { ...periodRow, id: fiscalPeriodId }
 
   // The company's transition to K3 (it has one at most), read beside the

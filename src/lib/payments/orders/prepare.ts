@@ -17,6 +17,7 @@
 import { randomUUID } from 'node:crypto'
 import type { OperationContext, OperationOutcome } from '@/lib/operations/types'
 import { evaluateForeignInvoiceForBank, evaluateInvoiceForBatch, type BatchExclusionReason } from '@/lib/payments/batch-eligibility'
+import { loadOpenProviderHandoffs } from '../provider-handoffs'
 import { holdFor, loadPayeeHolds } from '@/lib/payments/payee-alerts'
 import { openPaymentsDoor } from './switched-on'
 import { executionDateFor } from '@/lib/payments/bank-days'
@@ -28,6 +29,8 @@ import { roundOre } from '@/lib/money'
 import { isSandboxCompany } from '@/lib/sandbox/guard'
 import { createServiceClient } from '@/lib/supabase/server'
 import { PAYMENT_ATTEST_GATE } from '@/lib/composition/payment-attest-gate'
+import { northmillPaymentsEnabled } from '@/lib/payments/northmill/provider'
+import { loadNorthmillDebtor } from '@/lib/payments/northmill/debtor'
 import { loadDebtor } from './debtor'
 import { resolveOrderPayee } from './payee'
 import { plusgiroAccountRequired } from './payment-accounts'
@@ -52,7 +55,7 @@ export interface PreparePaymentOrdersInput {
   dryRun?: boolean
 }
 
-export type PrepareSkipReason = BatchExclusionReason | 'not_found' | 'in_payment_file' | 'already_in_payment' | 'plusgiro_account_required'
+export type PrepareSkipReason = BatchExclusionReason | 'not_found' | 'in_payment_file' | 'already_in_payment' | 'at_payment_provider' | 'plusgiro_account_required'
 
 export interface PreparedOrderWarning {
   supplier_invoice_id: string
@@ -141,8 +144,8 @@ export async function preparePaymentOrders(
   const { supabase, companyId, userId, log } = ctx
   const ids = [...new Set(input.supplierInvoiceIds)]
   if (ids.length === 0) return { ok: false, code: 'PAYMENT_ORDERS_EMPTY_SELECTION' }
-  const door = await openPaymentsDoor(ctx)
-  if (!door.ok) return { ok: false, code: 'PAYMENTS_UNAVAILABLE', details: { reason: door.reason } }
+  let door = await openPaymentsDoor(ctx)
+  if (!door.ok && !northmillPaymentsEnabled(companyId)) return { ok: false, code: 'PAYMENTS_UNAVAILABLE', details: { reason: door.reason } }
   // Never from the sandbox: a demo visitor must not reach a real bank, and the
   // sandbox teardown relies on no payment order ever existing there.
   if (await isSandboxCompany(supabase, companyId)) {
@@ -152,7 +155,10 @@ export async function preparePaymentOrders(
     return { ok: false, code: 'VALIDATION_ERROR', details: { field: 'execution_date', reason: 'in_the_past' } }
   }
 
-  const debtor = await loadDebtor(supabase, companyId, input.cashAccountId)
+  const native = northmillPaymentsEnabled(companyId) ? await loadNorthmillDebtor(supabase, companyId, input.cashAccountId) : null
+  const debtor = native ?? await loadDebtor(supabase, companyId, input.cashAccountId)
+  if (native?.ok) door = await openPaymentsDoor(ctx, 'northmill')
+  if (!door.ok) return { ok: false, code: 'PAYMENTS_UNAVAILABLE', details: { reason: door.reason } }
   if (!debtor.ok) return { ok: false, code: 'PAYMENT_ORDERS_ACCOUNT_NOT_PAYABLE', details: { reason: debtor.reason } }
 
   const { data: invoiceData, error: invoiceError } = await supabase
@@ -180,22 +186,25 @@ export async function preparePaymentOrders(
   const payeeHolds = await loadPayeeHolds(supabase, companyId, invoices, suppliers)
 
   // Open file batches and open orders are refused by the database too; reading
-  // them here turns a whole-call refusal into a per-invoice skip.
-  const { data: batchItems } = await supabase
+  // them here turns a whole-call refusal into a per-invoice skip. A dry run
+  // never reaches the database's check, so an unread answer stops here.
+  const { data: batchItems, error: batchItemsError } = await supabase
     .from('supplier_payment_batch_items')
     .select('supplier_invoice_id, batch:supplier_payment_batches!inner(status)')
     .eq('company_id', companyId)
     .in('supplier_invoice_id', ids)
+  if (batchItemsError) throw batchItemsError
   const inOpenFile = new Set(
     ((batchItems ?? []) as unknown as Array<{ supplier_invoice_id: string; batch: { status: string } | null }>)
       .filter((i) => i.batch?.status === 'created')
       .map((i) => i.supplier_invoice_id),
   )
-  const { data: openOrders } = await supabase
+  const { data: openOrders, error: openOrdersError } = await supabase
     .from('payment_orders')
     .select('id, supplier_invoice_id, status, supplier_invoice_payment_id')
     .eq('company_id', companyId)
     .in('supplier_invoice_id', ids)
+  if (openOrdersError) throw openOrdersError
   const openRows = (openOrders ?? []) as Array<{ id: string; supplier_invoice_id: string; status: string; supplier_invoice_payment_id: string | null }>
   // An order the bank may have, or a person already approved, blocks the
   // invoice. A draft nobody approved does not: it is replaced below, so a
@@ -211,9 +220,10 @@ export async function preparePaymentOrders(
   // (the unattested warning; a company without an attest step has none,
   // crm#1141): the same
   // reads the payment file makes, the second only when an invoice lacks attest.
-  const [attestBlocked, companyAttests] = await Promise.all([
+  const [attestBlocked, companyAttests, atProvider] = await Promise.all([
     PAYMENT_ATTEST_GATE.blockedInvoiceIds(supabase, companyId, ids),
     invoices.some((invoice) => !invoice.approved_at) ? PAYMENT_ATTEST_GATE.attestsSupplierInvoices(supabase, companyId) : true,
+    loadOpenProviderHandoffs(supabase, companyId, ids),
   ])
   const useStated = new Set(input.useStatedPayeeFor ?? [])
   // Payments abroad: an invoice in another currency is paid from the SEK
@@ -242,6 +252,10 @@ export async function preparePaymentOrders(
     }
     if (inOpenOrder.has(id)) {
       skipped.push({ supplier_invoice_id: id, reason: 'already_in_payment' })
+      continue
+    }
+    if (atProvider.has(id)) {
+      skipped.push({ supplier_invoice_id: id, reason: 'at_payment_provider' })
       continue
     }
     if (crossBorder && !isKronorCurrency(invoice.currency)) {
@@ -321,7 +335,7 @@ export async function preparePaymentOrders(
     // holiday or today itself is refused, so the date moves to the first day
     // it will take.
     const wantedDate = input.executionDate ?? evaluation.defaults.payment_date
-    const executionDate = executionDateFor(wantedDate, input.today)
+    const executionDate = debtor.debtor.northmill ? wantedDate : executionDateFor(wantedDate, input.today)
     if (executionDate !== wantedDate) warnings.push({ supplier_invoice_id: id, code: 'date_moved', from: wantedDate, to: executionDate })
     payloads.push({
       supplier_invoice_id: id,

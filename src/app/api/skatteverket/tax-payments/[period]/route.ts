@@ -62,23 +62,28 @@ export const GET = withRouteContext<{ params: Promise<{ period: string }> }>(
   const periodYear = parseInt(periodMatch[1], 10)
   const periodMonth = parseInt(periodMatch[2], 10)
 
-  const { data: agi } = await supabase
+  const { data: agi, error: agiError } = await supabase
     .from('agi_declarations')
     .select('total_tax, total_avgifter, tax_payment_file_generated_at, tax_payment_file_format, tax_paid_at, status, salary_run_id')
     .eq('company_id', companyId)
     .eq('period_year', periodYear)
     .eq('period_month', periodMonth)
-    .single()
+    .maybeSingle()
+  // Thrown, not read as "no AGI for the period", like the settings read below.
+  if (agiError) throw agiError
 
   if (!agi) {
     return NextResponse.json({ data: null })
   }
 
-  const { data: settings } = await supabase
+  const { data: settings, error: settingsError } = await supabase
     .from('company_settings')
     .select('vat_registered, vat_taxable_base_over_40m')
     .eq('company_id', companyId)
     .maybeSingle()
+  // Thrown, not read as "a small company": above 40 MSEK the due day differs, and
+  // a payment already made towards it would not be found (as in the payment file).
+  if (settingsError) throw settingsError
   const paymentDueDate = getAgiPaymentDueDate(periodYear, periodMonth, {
     vat_registered: settings?.vat_registered === true,
     vat_taxable_base_over_40m: settings?.vat_taxable_base_over_40m === true,

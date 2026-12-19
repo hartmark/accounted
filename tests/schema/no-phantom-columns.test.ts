@@ -381,7 +381,31 @@ const KNOWN_STALE_ON_CONFLICT: Record<string, string> = {}
 // buildInvoiceWriteData's invoiceFields and its row insert spreads the
 // builder's items, exactly as POST /api/invoices does, so each copy writes
 // the columns the shared builder writes for a new invoice.
-const UNRESOLVED_CEILING = 473
+// 474 (2026-12-16): +1 for the agent's list of counterparty templates
+// (extensions/general/mcp-server/server.ts gnubok_get_counterparty_templates):
+// it selects reverse_charge_kind, and reads the list without it on a database
+// migration 20261216161000 has not reached. Both arms are literal strings.
+// 475 (2026-12-16): +1 for the walk over a payment provider's booked rows
+// (lib/webshop-orders/payment-feeds/booked-marks.ts): rows after (updated_at,
+// id), where the two values are the stored cursor's. Rows booked in one
+// transaction share their updated_at, so the time alone could not page them.
+// Both columns are literals in that one filter.
+// 476 (2026-12-16): +1 for the ombud appointments of several companies in one
+// read (extensions/general/skatteverket/lib/connection-store.ts
+// getConnectionsOrThrow), for the byrå client list's Kopplat column: it selects
+// the file's CONNECTION_COLUMNS, the same constant as the one-company read
+// beside it, which the scanner does not resolve either.
+// 477 (2026-12-17): +1 for the bank rows that may pay Skatteverket
+// (lib/payments/orders/skattekonto-underway.ts readSkattekontoBankRows): its
+// .or() is MAY_PAY_SKATTEVERKET, kept beside isSkatteverketPayment so the two
+// are tested against each other. Its four columns are literals in the select of
+// the same query, which the scanner does read.
+// 480 (2026-12-11): +2 for the payout recipients route
+// (app/api/payments/northmill/recipients/route.ts): one account object both
+// looks the recipient up and is stored with it, so the two cannot differ; +1
+// for the Northmill sync (lib/payments/northmill/sync.ts), which stores the
+// bank payment as the instruction it read.
+const UNRESOLVED_CEILING = 480
 
 /**
  * Floor on statically resolved column references. Guards the guard: if a change

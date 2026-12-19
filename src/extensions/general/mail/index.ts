@@ -25,9 +25,13 @@ import {
 } from './lib/connections'
 import { resolveCallbackOrigin } from '@/lib/auth/callback-origin'
 import { isMailConnectEnabled } from './lib/connect-gate'
+import { readerStatusOf, setReaderConsent } from './lib/mail-reader-state'
+import { afterConsentChange, gmailPushEnabled, stopWatch } from './lib/mail-push'
+import { companyFeatureOn } from '@/lib/company-features/rollout'
 import { requireFlowInitiator } from '@/lib/auth/oauth-flow-binding'
 import { resolveRequestAppOrigin } from '@/lib/domains/trusted-app-origin'
 import { createClient } from '@/lib/supabase/server'
+import { WAYS_IN_HREF } from '@/lib/navigation/settings-sections'
 
 // Registered as soon as the extension loads, so the receipt hunt can search
 // mail without core ever importing from @/extensions.
@@ -66,7 +70,42 @@ async function mayStillConnect(userId: string, companyId: string): Promise<boole
   return writer.ok
 }
 
+/**
+ * Connecting a mailbox new to the company is the consent to read its new
+ * receipts and invoices automatically, while the company has the reader
+ * (its mail_reader switch): the text beside "Koppla Gmail" says so before
+ * Google is opened. Set as the switch on Vägar in sets it, by the person who
+ * connected it, with its audit entry and the watch after it; the switch
+ * stays, to turn it off. A mailbox connected again keeps the choice it had.
+ * A failure never undoes the connection: the switch is still there.
+ */
+async function consentToReading(
+  service: ReturnType<typeof createServiceClientNoCookies>,
+  companyId: string,
+  connectionId: string,
+  userId: string,
+): Promise<void> {
+  if (!companyFeatureOn('mail_reader', companyId)) return
+  try {
+    const result = await setReaderConsent(service, { companyId, connectionId, userId, on: true, now: Date.now() })
+    if (result !== 'ok') {
+      log.warn('a new mailbox was connected without automatic reading', { companyId, connectionId, result })
+      return
+    }
+    afterConsentChange(service, { companyId, connectionId, on: true })
+  } catch (err) {
+    log.warn('a new mailbox was connected without automatic reading', {
+      companyId,
+      connectionId,
+      reason: err instanceof Error ? err.message : String(err),
+    })
+  }
+}
+
 const ConnectionId = z.string().uuid()
+
+/** PUT /connections/reader: the consent to scheduled reading of one mailbox, on or off. */
+const ReaderConsentBody = z.object({ id: z.string().uuid(), on: z.boolean() })
 
 export const mailExtension: Extension = {
   id: 'mail',
@@ -118,8 +157,9 @@ export const mailExtension: Extension = {
         const verified = state ? verifyOAuthState(state) : null
         // Google redirects to the canonical host, which carries no session
         // for someone who started on a brand domain: every outcome lands on
-        // the origin sealed in the state (the app or that brand domain).
-        const settingsUrl = `${verified?.origin ?? resolveCallbackOrigin(url.origin)}/settings/mail`
+        // the origin sealed in the state (the app or that brand domain), on
+        // Vägar in, where the company's mailboxes are listed.
+        const settingsUrl = `${verified?.origin ?? resolveCallbackOrigin(url.origin)}${WAYS_IN_HREF}`
 
         // The user declining is a normal outcome, not an error to shout about.
         if (error) return NextResponse.redirect(`${settingsUrl}?mail=denied`)
@@ -187,7 +227,8 @@ export const mailExtension: Extension = {
             return NextResponse.redirect(`${settingsUrl}?mail=no_address`)
           }
 
-          await saveConnection(createServiceClientNoCookies(), {
+          const service = createServiceClientNoCookies()
+          const saved = await saveConnection(service, {
             companyId: verified.companyId,
             userId: verified.userId,
             provider: 'gmail',
@@ -197,8 +238,18 @@ export const mailExtension: Extension = {
             expiresAt: tokens.expiresAt,
             scopes: tokens.scopes,
           })
+          // Google answered with a mailbox this company already reads: the
+          // grant is refreshed, but nothing new was connected, and the page
+          // says which one it was. The id, not the address, goes in the URL:
+          // the page names the mailbox from its own list.
+          if (saved.alreadyActive) {
+            return NextResponse.redirect(`${settingsUrl}?mail=already_connected&connection=${encodeURIComponent(saved.id)}`)
+          }
+          if (saved.created) await consentToReading(service, verified.companyId, saved.id, verified.userId)
           return NextResponse.redirect(`${settingsUrl}?mail=connected`)
-        } catch {
+        } catch (error) {
+          // The page says the connection failed; the log says why.
+          log.warn('mail connect callback failed', { companyId: verified.companyId, error: error instanceof Error ? error.message : String(error) })
           return NextResponse.redirect(`${settingsUrl}?mail=failed`)
         }
       },
@@ -209,16 +260,60 @@ export const mailExtension: Extension = {
       method: 'GET',
       path: '/connections',
       handler: async (_request, ctx) => {
-        const connections = await listConnections(createServiceClientNoCookies(), ctx.companyId)
+        const service = createServiceClientNoCookies()
+        const connections = await listConnections(service, ctx.companyId, ctx.userId)
+        const data = {
+          connections,
+          configured: isGoogleMailConfigured(),
+          // Whether this company may start a NEW consent right now. Listing
+          // and disconnecting existing mailboxes never depend on it.
+          connectEnabled: isMailConnectEnabled(ctx.companyId),
+        }
+        // The scheduled reader (lib/mail-reader.ts) exists for this company
+        // only while its mail_reader switch is on; off, the answer is exactly
+        // what it was before the reader, and its columns are not read.
+        if (!companyFeatureOn('mail_reader', ctx.companyId)) return NextResponse.json({ data })
+        const status = await readerStatusOf(service, ctx.companyId, connections.map((c) => c.id))
         return NextResponse.json({
           data: {
-            connections,
-            configured: isGoogleMailConfigured(),
-            // Whether this company may start a NEW consent right now. Listing
-            // and disconnecting existing mailboxes never depend on it.
-            connectEnabled: isMailConnectEnabled(ctx.companyId),
+            ...data,
+            readerAvailable: true,
+            connections: connections.map((c) => ({ ...c, reader: status.get(c.id) ?? null })),
           },
         })
+      },
+    },
+
+    // The consent to scheduled reading of one mailbox: given or taken back
+    // by the person who connected it, and nobody else. Only while the
+    // company's mail_reader switch is on. Taking it back is open to that
+    // person whatever their role now; giving it needs a writing role.
+    {
+      method: 'PUT',
+      path: '/connections/reader',
+      viewerMay: true,
+      handler: async (request, ctx) => {
+        const parsed = ReaderConsentBody.safeParse(await request.json().catch(() => null))
+        if (!parsed.success) return jsonError('invalid_body', 400)
+        if (!companyFeatureOn('mail_reader', ctx.companyId)) return jsonError('reader_disabled', 403)
+        if (parsed.data.on) {
+          const refused = await refuseViewer(ctx)
+          if (refused) return refused
+        }
+        const service = createServiceClientNoCookies()
+        const result = await setReaderConsent(service, {
+          companyId: ctx.companyId,
+          connectionId: parsed.data.id,
+          userId: ctx.userId,
+          on: parsed.data.on,
+          now: Date.now(),
+        })
+        if (result === 'not_found') return jsonError('not_found', 404)
+        if (result === 'not_owner') return jsonError('not_owner', 403)
+        // Mail push (lib/mail-push.ts): the watch follows the consent, after
+        // the answer. Nothing while GMAIL_PUSH_ENABLED is off.
+        afterConsentChange(service, { companyId: ctx.companyId, connectionId: parsed.data.id, on: parsed.data.on })
+        return NextResponse.json({ data: { consented: parsed.data.on } })
       },
     },
 
@@ -243,6 +338,19 @@ export const mailExtension: Extension = {
         // to cut off.
         if (connection.connectedBy !== ctx.userId && !(await isCompanyAdmin(ctx.supabase, ctx.companyId))) {
           return jsonError('disconnect_not_allowed', 403)
+        }
+        // Mail push: the watch is stopped while the grant can still ask for
+        // it; disconnect revokes the grant. A failure never keeps anyone
+        // from disconnecting, and a watch left behind ends by itself.
+        if (gmailPushEnabled()) {
+          try {
+            await stopWatch(supabase, { companyId: ctx.companyId, connectionId: id })
+          } catch (err) {
+            ctx.log.warn('mail watch not stopped before disconnect', {
+              connectionId: id,
+              reason: err instanceof Error ? err.message : String(err),
+            })
+          }
         }
         await disconnect(supabase, ctx.companyId, id, ctx.userId)
         return NextResponse.json({ data: { disconnected: true } })

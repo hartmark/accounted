@@ -441,7 +441,7 @@ describe('POST /salary-runs/:id/send-payslips', () => {
         ok: false,
         code: 'USAGE_LIMIT_REACHED',
         details: { kind: 'kivra_send', period: '2026-11', used: 0, included: 0, requested: 2, unit_price_ore: 300 },
-        messageSv: 'Utskick till Kivra kostar 3,00 kr st. En ägare eller administratör öppnar det under Inställningar, Abonnemang, Användning.',
+        messageSv: 'Utskick till Kivra kostar 3,00 kr st. En ägare eller administratör kan slå på det under Inställningar, Abonnemang, Användning.',
       })
       const c = client()
       mockServiceClient.mockReturnValue(c)
@@ -668,7 +668,7 @@ describe('POST /salary-runs/:id/unapprove', () => {
 
   it('404 SALARY_RUN_NOT_FOUND', async () => {
     mockServiceClient.mockReturnValue(
-      makeClient({ company_members: MEMBER, salary_runs: { data: null, error: { code: 'PGRST116', message: 'no rows' } } }),
+      makeClient({ company_members: MEMBER, salary_runs: { data: null, error: null } }),
     )
     const res = await post()
     expect(res.status).toBe(404)

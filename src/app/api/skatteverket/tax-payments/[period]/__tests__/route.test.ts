@@ -68,6 +68,13 @@ describe('GET /api/skatteverket/tax-payments/[period]', () => {
     expect(response.status).toBe(400)
   })
 
+  it('fails instead of answering null when the AGI cannot be read', async () => {
+    enqueue({ data: null, error: { message: 'canceling statement due to statement timeout', code: '57014' } }) // agi_declarations
+
+    const response = await get('2026-09')
+    expect(response.status).toBeGreaterThanOrEqual(500)
+  })
+
   it('answers null when the period has no AGI declaration', async () => {
     enqueue({ data: null }) // agi_declarations
 
@@ -93,6 +100,13 @@ describe('GET /api/skatteverket/tax-payments/[period]', () => {
       ['period_year', 2026],
       ['period_month', 8],
     ])
+  })
+
+  it('answers an error, not the small company\'s due date, when the settings cannot be read', async () => {
+    enqueue({ data: AGI })
+    enqueue({ error: { message: 'canceling statement due to statement timeout', code: '57014' } })
+
+    expect((await get('2026-07')).status).toBeGreaterThanOrEqual(500)
   })
 
   it('gives a company up to the SEK 40M base the 17th in August', async () => {

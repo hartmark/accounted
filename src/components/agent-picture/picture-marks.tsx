@@ -23,6 +23,7 @@ import type { PictureSourceKey } from '@/lib/agent-context/agent-picture'
 
 /** A source's logo file, where the app ships one. Banks bring their own (the loader picks it by the bank's name). */
 const SOURCE_LOGO: Partial<Record<PictureSourceKey, string>> = {
+  skatteverket: '/logos/skatteverket_color.svg',
   bolagsverket: '/logos/bolagsverket.jpg',
   kivra: '/logos/kivra.png',
   billo: '/logos/billo.png',
@@ -30,6 +31,7 @@ const SOURCE_LOGO: Partial<Record<PictureSourceKey, string>> = {
   shopify: '/logos/shopify.svg',
   woocommerce: '/logos/woocommerce.svg',
   zettle: '/logos/zettle.svg',
+  nyehandel: '/logos/nyehandel.png',
 }
 
 const CLIENT_LOGO: Partial<Record<ConnectionKind, string>> = {

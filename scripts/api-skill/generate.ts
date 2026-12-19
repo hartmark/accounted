@@ -186,7 +186,7 @@ const GROUPS: Array<{ file: string; title: string; members: string[]; blurb: str
       'Payments bank feed (reachable banks, connections, the switch from Enable Banking, the signatory link), ' +
       'bank reconciliation runs, file imports (SIE, bank statements), the point-of-sale ' +
       'business days a connected POS system delivers, booked as daily takings vouchers, the ' +
-      'webshop orders the Shopify, WooCommerce and Zettle syncs deliver, booked one by one with your own lines, and the ' +
+      'webshop orders the Shopify, WooCommerce, Nyehandel and Zettle syncs deliver, booked one by one with your own lines, and the ' +
       'card expenses a connected spend platform delivers with their receipts, booked one verifikat each.',
   },
   {
@@ -280,6 +280,16 @@ const GROUPS: Array<{ file: string; title: string; members: string[]; blurb: str
       "the clients the key's user reaches in their byrå team (GET /byra/tasks), and creating, " +
       'changing, removing and ticking a task on one client company. Planning, not bookkeeping: ' +
       'the writes commit directly under tasks:write, with no approval.',
+  },
+  {
+    file: 'client-links.md',
+    title: 'Client links',
+    members: ['client-links'],
+    blurb:
+      "An accounting firm's link to a client company's representative, as Skicka länk on Klienter: " +
+      'one link where the person, without an Accounted account, identifies with BankID, answers the ' +
+      "firm's question about politically exposed positions and connects the bank, Skatteverket and " +
+      "Kivra. For the firm's own portal or system; the email cannot be taken back.",
   },
 ]
 
