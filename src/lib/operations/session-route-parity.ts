@@ -1504,3 +1504,12 @@ export const SESSION_ROUTE_PARITY: Record<string, ParityEntry> = {
  * and disconnecting that number (POST .../whatsapp-inbox/company-link/start
  * and .../revoke), dashboard first like the inbox address's rotate.
  * 180 -> 181: Markera som bokförd for several selected webshop orders, a gap
+ * like the single mark and the bulk booking beside it.
+ * 181 -> 182: taking a wrong opening balance mark off a verifikat (#5524), a
+ * gap like setting the mark.
+ * 182 -> 183: Avvisa förslaget for a supplier invoice suggested for a bank row,
+ * a person's answer in the match dialog.
+ * 183 -> 188: Bokio migration review's five in-person operations.
+ * 188 -> 189: registering Hallon receipts fetched through a BankID login.
+ */
+export const GAP_CEILING = 189

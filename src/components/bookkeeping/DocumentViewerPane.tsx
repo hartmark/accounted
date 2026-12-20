@@ -14,6 +14,7 @@ import {
   WindowIcon,
 } from '@/components/icons'
 import { DocumentPreview } from '@/components/bookkeeping/DocumentPreview'
+import { EInvoicePreview, EInvoiceXmlOnly } from '@/components/inkorg/EInvoicePreview'
 import type { DrawnPage } from '@/components/invoices/PdfCanvasPreview'
 import { Button } from '@/components/ui/button'
 import { Kbd } from '@/components/ui/count-tile'
@@ -93,6 +94,13 @@ interface ViewState {
 }
 
 const noSubscribe = () => () => {}
+
+const XML_FILE_NAME = /\.xml$/i
+
+function isXmlDocument(mime: string | null, fileName: string | null): boolean {
+  const type = mime?.toLowerCase()
+  return type === 'application/xml' || type === 'text/xml' || type?.endsWith('+xml') === true || XML_FILE_NAME.test(fileName ?? '')
+}
 
 /** Whether the browser lets an element take the whole screen (not on an iPhone). False on the server. */
 function useCanFullscreen(): boolean {
@@ -209,6 +217,7 @@ export default function DocumentViewerPane({
   const loadingMeta = !!documentId && !mimeProp && !fetchedForThis
   const kind = documentPreviewKind(mime, fileName)
   const viewable = !loadingMeta && (kind === 'pdf' || kind === 'image')
+  const eInvoiceXml = !loadingMeta && isXmlDocument(mime, fileName)
 
   const toggleFullscreen = () => {
     const element = root.current
@@ -384,6 +393,15 @@ export default function DocumentViewerPane({
           <LateReveal className="p-3">
             <Skeleton className="h-full min-h-[40vh] w-full" />
           </LateReveal>
+        ) : eInvoiceXml ? (
+          // A received e-invoice is the invoice drawn from the archived XML;
+          // the raw file is folded under it instead of being framed in the pane.
+          <EInvoicePreview
+            documentId={documentId}
+            fileUrl={inlineSrc}
+            fallback={<EInvoiceXmlOnly fileUrl={inlineSrc} className="h-full overflow-y-auto bg-card" />}
+            className="h-full"
+          />
         ) : viewable ? (
           // PDFs are drawn by the page and images turned in place, so the
           // tools and the marks work alike on every browser.

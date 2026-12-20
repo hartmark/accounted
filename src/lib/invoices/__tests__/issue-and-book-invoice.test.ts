@@ -1216,3 +1216,119 @@ describe('an invoice date without an open fiscal period', () => {
     companyId: 'company-1',
     userId: 'user-1',
     invoice: invoice as never,
+    settings,
+    log,
+    printedDefaultPayee: pinned,
+  })
+
+  it('issues with the printed default pinned (account and details in the status flip)', async () => {
+    enqueue({ data: [{ id: 'inv-1' }], error: null }) // CAS flip
+    mockCreateInvoiceJournalEntry.mockResolvedValue({ id: 'je-1' })
+    enqueue({ data: null, error: null }) // journal link
+
+    const invoice = makeDraft()
+    await issuePinned(invoice)
+
+    expect(invoice).toMatchObject({ payment_cash_account_id: pinned.cashAccountId, payment_details: pinned.payee })
+
+    expect(findCalls('invoices', 'update')[0]).toEqual([
+      { status: 'sent', payment_cash_account_id: 'acct-default', payment_details: { bankgiro: '123-4567' } },
+    ])
+  })
+
+  it('answers INVOICE_PAYEE_CHANGED when the default changed after the render, and books nothing', async () => {
+    enqueue({ data: null, error: { message: 'INVOICE_PAYEE_CHANGED', code: 'P0001' } }) // trigger refusal
+
+    const result = await issuePinned()
+
+    expect(result).toEqual({ ok: false, errorCode: 'INVOICE_PAYEE_CHANGED' })
+    expect(mockCreateInvoiceJournalEntry).not.toHaveBeenCalled()
+  })
+
+  it('unpins the printed default when the issue is undone back to a draft', async () => {
+    enqueue({ data: [{ id: 'inv-1' }], error: null }) // CAS flip
+    mockCreateInvoiceJournalEntry.mockRejectedValue(new Error('Period locked'))
+    enqueue({ data: [], error: null }) // no standing sale
+    enqueue({ data: [{ id: 'inv-1' }], error: null }) // restore to draft
+
+    service.reset()
+    service.enqueue({ data: [], error: null }) // verify there is no posted journal entry
+
+    await issuePinned()
+
+    expect(service.findCalls('invoices', 'update')).toEqual([])
+
+    expect(findCalls('invoices', 'update')[1]).toEqual([
+      { status: 'draft', payment_cash_account_id: null, payment_details: null },
+    ])
+  })
+
+  it('gives every door of the issue step the same refusal (markInvoiceSentAndBook)', async () => {
+    enqueue({ data: [{ id: 'inv-1' }], error: null }) // CAS flip
+    enqueue({ data: [{ id: 'inv-1' }], error: null }) // restore to draft
+
+    const result = await markInvoiceSentAndBook({
+      supabase: mockSupabase as never,
+      companyId: 'company-1',
+      userId: 'user-1',
+      invoice: nextYear() as never,
+      settings,
+      log,
+    })
+
+    expect(result).toMatchObject({
+      ok: false,
+      errorCode: 'INVOICE_BOOK_NO_FISCAL_PERIOD',
+      details: { invoiceDate: '2027-01-07' },
+      messageSv: expect.stringContaining('2027-01-07'),
+      messageEn: expect.stringContaining('2027-01-07'),
+    })
+  })
+})
+
+describe('archiveIssuedInvoicePdf', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    reset()
+    mockRenderToBuffer.mockResolvedValue(Buffer.from('fake-pdf'))
+    mockUploadDocument.mockResolvedValue({ id: 'doc-1' })
+  })
+
+  function archive(invoice: ReturnType<typeof makeDraft>) {
+    return archiveIssuedInvoicePdf({
+      supabase: mockSupabase as never,
+      companyId: 'company-1',
+      userId: 'user-1',
+      invoice: invoice as never,
+      settings,
+      journalEntryId: 'je-1',
+      log,
+    })
+  }
+
+  it('archives the payment-link QR with the "Markera som skickad" PDF, like the send route', async () => {
+    // The fixture's bankgiro has a wrong check digit and there is no Swish,
+    // so auto reaches the payment link.
+    const result = await archive(makeDraft({ payment_link_url: 'https://pay.example.test/inv-1' }))
+
+    expect(result).toBeNull()
+    expect(InvoicePDF).toHaveBeenCalledTimes(1)
+    expect(InvoicePDF).toHaveBeenCalledWith(
+      expect.objectContaining({
+        // Rendered as sent (the stale draft row would stamp UTKAST).
+        invoice: expect.objectContaining({ status: 'sent' }),
+        paymentQr: expect.objectContaining({
+          kind: 'payment_link',
+          imageDataUrl: expect.stringMatching(/^data:image\/png;base64,/),
+        }),
+      }),
+    )
+    expect(mockUploadDocument).toHaveBeenCalledTimes(1)
+  })
+
+  it('passes no QR when nothing on the invoice can carry one', async () => {
+    await archive(makeDraft())
+
+    expect(InvoicePDF).toHaveBeenCalledWith(expect.objectContaining({ paymentQr: null }))
+  })
+})

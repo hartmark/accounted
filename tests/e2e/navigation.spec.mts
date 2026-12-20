@@ -107,3 +107,128 @@ test.describe('server-seeded voucher details', () => {
     'Requires the separate voucher-detail performance contribution')
 
   test('journal entry details render and save notes without a duplicate detail read', async ({ page }, info) => {
+    const response = await page.request.get('/api/bookkeeping/journal-entries?status=posted&limit=1&include_related=false')
+    expect(response.ok()).toBe(true)
+    const entry = (await response.json()).data[0]
+    expect(entry.id).toBeTruthy()
+    const detailRequests: string[] = []
+    page.on('request', request => {
+      const path = new URL(request.url()).pathname
+      if (path.startsWith(`/api/bookkeeping/journal-entries/${entry.id}/`)) detailRequests.push(path)
+    })
+    const note = `E2E note before refresh ${info.project.name}`
+    await page.route(`**/api/bookkeeping/journal-entries/${entry.id}/notes`, route => route.fulfill({ json: { data: {} } }))
+    await measured(info, 'Open journal entry details', BUDGET.navigation, async () => {
+      await page.goto(`/bookkeeping/${entry.id}`)
+      await page.getByRole('heading', { name: 'Kontorader', exact: true }).waitFor({ state: 'visible' })
+    })
+    // Editing immediately works from the server-rendered seed without a duplicate JSON read.
+    await page.getByRole('button', { name: /^(?:Redigera|Lägg till) anteckning$/ }).click()
+    await page.getByPlaceholder('Intern anteckning...').fill(note)
+    const saveNote = page.getByRole('button', { name: 'Spara', exact: true })
+    await saveNote.evaluate(element => element.scrollIntoView({ block: 'center', behavior: 'instant' }))
+    await measured(info, 'Save note from server seed', BUDGET.interaction, async () => {
+      await saveNote.click()
+      await expect(page.getByText(note, { exact: true })).toBeVisible()
+    })
+    await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    await expect(page.getByText(note, { exact: true })).toBeVisible()
+    expect(detailRequests.filter(path => path.endsWith('/detail'))).toHaveLength(0)
+    expect(detailRequests.filter(path => /\/(chain|references|retag-log|rattelse-log)$/.test(path))).toHaveLength(0)
+  })
+
+  test('voucher rows exist in server HTML without executing client JavaScript', async ({ page, browser }, info) => {
+    const response = await page.request.get('/api/bookkeeping/journal-entries?status=posted&limit=1&include_related=false')
+    expect(response.ok()).toBe(true)
+    const entry = (await response.json()).data[0]
+    const noJavaScript = await browser.newContext({ storageState: await page.context().storageState(), javaScriptEnabled: false, viewport: page.viewportSize() })
+    try {
+      const document = await noJavaScript.newPage()
+      await measured(info, 'Server-render voucher rows', BUDGET.navigation, async () => {
+        await document.goto(new URL(`/bookkeeping/${entry.id}`, response.url()).href)
+        await expect(document.locator('table tbody tr').first()).toBeAttached()
+      })
+    } finally { await noJavaScript.close() }
+  })
+
+  test('failed reference reads recover both voucher links and referenced attachments', async ({ page }, info) => {
+    const entries = await page.request.get('/api/bookkeeping/journal-entries?status=posted&limit=1&include_related=false')
+    expect(entries.ok()).toBe(true)
+    const entry = (await entries.json()).data[0]
+    const suppliers = await page.request.get('/api/supplier-invoices?limit=1')
+    expect(suppliers.ok()).toBe(true)
+    const invoice = (await suppliers.json()).data[0]
+    const documentId = 'edbe895e-cbc5-4b85-8f52-9c698d1b83e0'
+    let retries = 0
+    let documentReads = 0
+    let releaseFirstRead!: () => void
+    const firstReadHeld = new Promise<void>(resolve => { releaseFirstRead = resolve })
+    let firstReadStarted!: () => void
+    const firstReadRequested = new Promise<void>(resolve => { firstReadStarted = resolve })
+    await page.route(`**/api/bookkeeping/journal-entries/${entry.id}/detail`, async route => {
+      const response = await route.fetch()
+      const body = await response.json()
+      body.data.references = null
+      await route.fulfill({ response, json: body })
+    })
+    await page.route(`**/api/bookkeeping/journal-entries/${entry.id}/references`, async route => {
+      retries++
+      await firstReadRequested
+      if (retries === 1) {
+        await route.fulfill({ status: 503, headers: { 'X-Accounted-E2E-Fault': 'reference-read' }, json: { error: 'REFERENCE_READ_FAILED' } })
+        return
+      }
+      await route.fulfill({ json: { data: { references: [{ type: 'supplier_invoice', id: invoice.id, number: 'E2E-RECOVERED', document_id: documentId }] } } })
+    })
+    await page.route(`**/api/documents?journal_entry_id=${entry.id}&current_only=true`, async route => {
+      const read = ++documentReads
+      if (read === 1) { firstReadStarted(); await firstReadHeld }
+      await route.fulfill({ json: { data: [] }, headers: { 'X-E2E-Document-Read': String(read) } })
+    })
+    await page.route(`**/api/documents/${documentId}`, route => route.fulfill({ json: { data: {
+      id: documentId, file_name: 'recovered-source-document.pdf', file_size_bytes: 128,
+      mime_type: 'application/pdf', storage_path: 'synthetic/recovered.pdf', created_at: '2026-01-01T00:00:00Z',
+    } } }))
+    await measured(info, 'Recover optional voucher references', BUDGET.navigation, async () => {
+      await page.goto(`/bookkeeping/${entry.id}`)
+      await page.getByRole('heading', { name: 'Kontorader', exact: true }).waitFor({ state: 'visible' })
+      // A reconnect is a real refresh after the server seed, rather than a duplicate mount read.
+      // This child effect proves the hydrated parent has installed its SWR reconnect listener.
+      await firstReadRequested
+      const failedReferences = page.waitForResponse(response => new URL(response.url()).pathname.endsWith(`/${entry.id}/references`) && response.status() === 503)
+      await page.evaluate(() => window.dispatchEvent(new Event('online')))
+      await failedReferences
+      const retry = page.getByRole('alert').filter({ has: page.getByRole('heading', { name: 'Kunde inte hämta underlagen', exact: true }) }).getByRole('button', { name: 'Försök igen', exact: true })
+      await retry.waitFor({ state: 'visible' })
+      await retry.evaluate(element => element.scrollIntoView({ block: 'center', behavior: 'instant' }))
+      await retry.click()
+      await page.locator(`a[href="/supplier-invoices/${invoice.id}"]`).filter({ hasText: 'E2E-RECOVERED' }).waitFor({ state: 'visible' })
+      await page.getByRole('button', { name: 'recovered-source-document.pdf', exact: true }).waitFor({ state: 'visible' })
+      const olderRead = page.waitForResponse(response => response.headers()['x-e2e-document-read'] === '1')
+      releaseFirstRead()
+      await olderRead
+      // Allow the late fetch and React update to settle before checking that
+      // an earlier empty read cannot erase the recovered source document.
+      await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+      await expect(page.getByRole('button', { name: 'recovered-source-document.pdf', exact: true })).toBeVisible()
+    })
+    expect(retries).toBeGreaterThan(1)
+  })
+})
+
+test.describe('password login', () => {
+  test.use({ storageState: { cookies: [], origins: [] } })
+
+  test('opens the seeded company within budget', async ({ page }, info) => {
+    const fixture = JSON.parse(readFileSync(path.join(runtimeDir, 'fixture.json'), 'utf8'))
+    await page.goto('/login')
+    await page.getByLabel(/E-post/i).fill(fixture.email)
+    await page.getByLabel('Lösenord', { exact: true }).fill(fixture.password)
+    await measured(info, 'Password login', BUDGET.navigation, async () => {
+      await page.getByRole('button', { name: 'Logga in', exact: true }).click()
+      await expect(page).not.toHaveURL(/\/login/)
+      await expect(page.getByRole('main')).toBeVisible()
+      await expect(page.locator('body')).toContainText('E2E Ten Year Consulting AB')
+    })
+  })
+})

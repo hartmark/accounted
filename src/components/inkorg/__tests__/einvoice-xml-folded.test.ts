@@ -14,6 +14,7 @@ import path from 'node:path'
 const read = (file: string) => fs.readFileSync(path.resolve(__dirname, file), 'utf8')
 const preview = read('../EInvoicePreview.tsx')
 const focus = read('../FocusDocumentPreview.tsx')
+const viewer = read('../../bookkeeping/DocumentViewerPane.tsx')
 const workspace = read('../../extensions/general/InvoiceInboxWorkspace.tsx')
 const sv = JSON.parse(read('../../../messages/sv.json')) as { inkorg: Record<string, string> }
 const en = JSON.parse(read('../../../messages/en.json')) as { inkorg: Record<string, string> }
@@ -72,6 +73,17 @@ describe('the e-invoice XML is folded away', () => {
   it('the XML-only fallback takes the caller\'s classes', () => {
     const only = preview.slice(preview.indexOf('export function EInvoiceXmlOnly'))
     expect(only).toMatch(/className=\{cn\([^)]*, className\)\}/)
+  })
+
+  it('the archive document viewer draws received e-invoice XML instead of treating it as unpreviewable', () => {
+    expect(viewer).toContain("type === 'application/xml'")
+    expect(viewer).toContain("type?.endsWith('+xml')")
+    expect(viewer).toContain('XML_FILE_NAME.test')
+    const body = between(viewer, 'eInvoiceXml ? (', ') : viewable ?')
+    expect(body).toContain('<EInvoicePreview')
+    expect(body).toContain('fallback={<EInvoiceXmlOnly')
+    expect(body).toContain('className="h-full"')
+    expect(body).not.toContain('not_previewable')
   })
 
   it('the Underlag workspace draws a received e-invoice instead of framing it', () => {

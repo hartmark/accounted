@@ -56,7 +56,7 @@ interface PeppolParticipantView {
 }
 
 interface PeppolSettingsPayload {
-  transport: { available: boolean }
+  transport: { available: true; provider: string } | { available: false; provider: null }
   receiving_supported: boolean
   access: PeppolAccessView
   /** No Peppol yet and no paid plan: it switches on by itself once the company pays. */
@@ -141,6 +141,7 @@ export function PeppolReceiveSettings() {
   const registration = state?.registration ?? null
   const isOn = peppolReceivingOn(registration?.status)
   const transportAvailable = !!state?.transport.available
+  const selfHostedPeppyrus = isSelfHosted() && state?.transport.available === true && state.transport.provider === 'peppyrus'
   // Receiving comes with access; the switch records the company's choice.
   const receivingAvailable = transportAvailable && !!state?.receiving_supported && !!access?.send_enabled
   const planRequired = !!state?.plan_required
@@ -255,6 +256,10 @@ export function PeppolReceiveSettings() {
     if (!access) return null
     switch (access.status) {
       case 'enabled':
+        if (selfHostedPeppyrus) {
+          if (access.receive_enabled) return t('access_enabled_receiving_peppyrus')
+          return receivingBlocked ? t('access_enabled_send_peppyrus') : t('access_enabled_send_only_peppyrus')
+        }
         if (access.receive_enabled) return t('access_enabled_receiving')
         return receivingBlocked ? t('access_enabled_send') : t('access_enabled_send_only')
       case 'requested':
@@ -264,13 +269,16 @@ export function PeppolReceiveSettings() {
       case 'disabled': return t('access_disabled')
       default:
         if (planRequired) return null
+        if (selfHostedPeppyrus) return t('access_none_peppyrus')
         return access.included_in_plan ? t('access_none_included') : t('access_none', addonPrice)
     }
   })()
   // What Peppol costs once it is on as the add-on; nothing when it is part of the plan.
-  const addonLine = access?.send_enabled && !access.included_in_plan ? t('access_addon_on', { price: addonPrice.price }) : null
+  const addonLine = access?.send_enabled && !access.included_in_plan && !selfHostedPeppyrus ? t('access_addon_on', { price: addonPrice.price }) : null
   const sendsLine = access?.send_enabled
-    ? access.max_sends === null
+    ? selfHostedPeppyrus
+      ? t('sends_peppyrus')
+      : access.max_sends === null
       ? t('sends_unlimited', { used: access.sent_count })
       : t('sends_used', { used: access.sent_count, max: access.max_sends })
     : null
@@ -366,7 +374,7 @@ export function PeppolReceiveSettings() {
                 onClick={orderDialog.ask}
                 disabled={isRequesting || !canWrite}
               >
-                {t('request_button')}
+                {t(selfHostedPeppyrus ? 'request_button_peppyrus' : 'request_button')}
               </Button>
               <ConnectDialogSlot
                 dialog={orderDialog}

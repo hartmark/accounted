@@ -396,3 +396,515 @@ export async function markInvoiceSentAndBook(
   if (updateError) {
     // The trigger's refusal, or the pinned account deleted under it (FK).
     if (updateError.message?.includes('INVOICE_PAYEE_CHANGED') || (printed && updateError.code === '23503')) {
+      log.warn('issue refused: the default payee changed after the render', { invoiceId: id })
+      return { ok: false, errorCode: 'INVOICE_PAYEE_CHANGED' }
+    }
+    log.error('invoice status update to sent failed', updateError)
+    return { ok: false, errorCode: 'INVOICE_MARK_SENT_STATUS_FAILED' }
+  }
+  if (!updatedRows || updatedRows.length === 0) {
+    const { data: current, error } = await supabase.from('invoices')
+      .select('status,payment_cash_account_id,payment_details').eq('company_id', companyId).eq('id', id).maybeSingle()
+    if (error) return { ok: false, errorCode: 'INVOICE_MARK_SENT_STATUS_FAILED' }
+    if (current?.status === 'draft' &&
+      ((current.payment_cash_account_id ?? null) !== expectedAccount || (printed && current.payment_details != null))) {
+      return { ok: false, errorCode: 'INVOICE_PAYEE_CHANGED' }
+    }
+    return { ok: false, errorCode: 'INVOICE_MARK_SENT_RACE' }
+  }
+
+  if (printed) {
+    Object.assign(invoice, { payment_cash_account_id: printed.cashAccountId, payment_details: printed.payee })
+  }
+
+  // A kontantfaktura is paid at issue: its one verifikat is the payment's
+  // cash entry below, never a registration entry on 1510.
+  const paidAtIssue = opts.paidAtIssue ?? null
+  if (paidAtIssue) {
+    return settleAtIssue(opts, paidAtIssue.settlementAccountNumber, entityType)
+  }
+
+  let journalEntryId: string | null = null
+  const partialFailures: IssuePartialFailure[] = []
+  let bookingReason = 'Fakturans verifikat kunde inte skapas.'
+  let bookingError: unknown
+  let noOpenPeriod = false
+  // The booking failed, and whether its verifikat was posted could not be read.
+  let booksUnread = false
+
+  // Custom lines only apply where issuance books inline; elsewhere they are
+  // deliberately ignored (documented in MarkInvoiceSentSchema). Log it so the
+  // mismatch is visible in audit review instead of vanishing silently.
+  if (customLines && !booksOnIssue) {
+    log.warn('issue: custom lines ignored (not on accrual book-at-issue path)', {
+      invoiceId: id,
+      lineCount: customLines.length,
+    })
+  }
+
+  if (booksOnIssue) {
+    // #967: deferred companies fall past this branch (mark sent WITHOUT
+    // booking); ekonomi books later via POST /api/invoices/[id]/book, like
+    // under kontantmetoden.
+    try {
+      if (customLines) {
+        // Audit trail: distinguish user-edited bookings from generated ones.
+        log.info('issue: booking user-edited custom lines', {
+          invoiceId: id,
+          userId,
+          lineCount: customLines.length,
+        })
+      }
+      // The posting port's event, while POSTING_EVENTS is on: the person
+      // issued the invoice (a staged approval, an API key or the recurring
+      // run resolve to their own basis in linkBasisColumns).
+      const posting = () => ({ linkBasis: linkBasisColumns('user_created') })
+      let journalEntry: { id: string } | null
+      try {
+        journalEntry = await createInvoiceJournalEntry(
+          supabase,
+          companyId,
+          userId,
+          invoice as Invoice,
+          entityType,
+          invoice.customer?.name,
+          { ...(customLines ? { customLines } : {}), posting },
+        )
+      } catch (err) {
+        // The verifikat may be posted although its answer was lost. One that
+        // stands is the sale's: the issue goes on with it, since a draft put
+        // back would be booked a second time when it is sent again.
+        const standing = await standingSaleOf(supabase, companyId, invoice, log)
+        booksUnread = !standing.ok
+        if (!standing.ok || !standing.entry) throw err
+        log.warn('issue: the verifikat was posted though its booking failed', {
+          invoiceId: id,
+          journalEntryId: standing.entry.id,
+        })
+        journalEntry = standing.entry
+      }
+      if (journalEntry) {
+        journalEntryId = journalEntry.id
+
+        // Periodiserade lines: create schedules + catch-up dissolutions now
+        // that the revenue entry exists. Failures are logged, never fatal:
+        // the verifikat is committed. Skipped when the user edited the lines:
+        // the generated 29xx deferral may no longer exist in what was booked,
+        // and a schedule would then dissolve an interim balance that was
+        // never credited. User-edited lines book exactly as reviewed.
+        if (!customLines) {
+          const accrual = await createSchedulesForCustomerInvoice(
+            supabase,
+            companyId,
+            userId,
+            invoice as Invoice,
+            (invoice.items as InvoiceItem[] | null) ?? [],
+            journalEntry.id,
+            entityType,
+          )
+          if (accrual.failed > 0) {
+            log.error('accrual schedule creation failed on issue', {
+              failed: accrual.failed,
+            })
+            partialFailures.push({
+              step: 'accrual_schedules',
+              reason: `${accrual.failed} periodisering(ar) kunde inte skapas`,
+            })
+          }
+          // An upplupen intäkt (17xx) posts all its months now: one that
+          // could not leaves 17xx credited without its revenue until retried.
+          if ((accrual.releasesFailed ?? 0) > 0) {
+            partialFailures.push({
+              step: 'accrual_releases',
+              reason: ACCRUAL_RELEASE_FAILED_WARNING.message_sv,
+            })
+          }
+        }
+
+        const { error: linkError } = await supabase
+          .from('invoices')
+          .update({ journal_entry_id: journalEntry.id })
+          .eq('id', id)
+        if (linkError) {
+          // Don't fail the issuance: the verifikat committed; only the link
+          // failed. But log it through the structured logger so it reaches log
+          // aggregation/alerting: this write silently no-ops when the
+          // journal_entry_id column is missing (it was absent in production until the
+          // 20260613100000 migration), which leaves mark-paid unable to detect
+          // an already-booked sale.
+          log.error('issue: journal_entry_id link to invoice failed', linkError, {
+            journalEntryId: journalEntry.id,
+          })
+          partialFailures.push({
+            step: 'journal_link',
+            reason: 'Verifikatet skapades men kunde inte kopplas till fakturan.',
+          })
+        }
+      } else {
+        // The generator's one null: no open fiscal period covers the date.
+        noOpenPeriod = true
+        bookingReason = 'Ingen öppen bokföringsperiod hittades för fakturans datum.'
+      }
+    } catch (err) {
+      log.error('failed to create invoice journal entry on issue', err as Error)
+      bookingError = err
+      bookingReason = getErrorMessage(err)
+    }
+  }
+
+  // Fail-closed only when inline booking was supposed to happen: deferred
+  // (#967) and cash-method invoices are legitimately unbooked at this point.
+  if (booksOnIssue && !journalEntryId) {
+    // Kept issued: as a draft it could be booked twice. Bokför finishes it,
+    // and links a verifikat that stands (standingSaleOf).
+    if (booksUnread) {
+      return { ok: false, errorCode: 'INVOICE_MARK_SENT_BOOKING_UNREAD' }
+    }
+    const left = await putBackUnbookedDraft(supabase, companyId, id, log, { unpinPayee: !!opts.printedDefaultPayee })
+    // Still issued: no answer calls it a draft. Bokför finishes it, as above.
+    if (left.state !== 'draft') return { ok: false, errorCode: 'INVOICE_MARK_SENT_BOOKING_UNREAD' }
+    // An invoice date without an open fiscal year (the generator's one null)
+    // is the person's to fix (create the year, or change the date), not a
+    // failure of the server: once the draft is back.
+    const refusal =
+      noOpenPeriod
+        ? await invoiceDatePeriodRefusal(supabase, companyId, invoice.invoice_date, { dateCanChange: true })
+        : null
+    if (refusal) return { ok: false, ...refusal }
+    return {
+      ok: false,
+      errorCode: 'INVOICE_MARK_SENT_BOOK_FAILED',
+      reason: bookingReason,
+      ...(bookingError !== undefined ? { bookingError } : {}),
+    }
+  }
+
+  return { ok: true, journalEntryId, partialFailures }
+}
+
+/**
+ * The kontantfaktura's half of the issue step (crm#1281): the invoice was
+ * just flipped to 'sent' by the compare-and-set above, so settle it in full
+ * on its fakturadatum to the chosen account, booking the sale and the
+ * payment as one cash verifikat (settleInvoicePayment with
+ * recognizeSaleAtPayment: the kontantmetoden shape in either method).
+ *
+ * Fail closed like the registration path: when the payment is refused (a
+ * locked or missing period, an account outside the chart) the settlement has
+ * already cancelled anything it posted, nothing is booked, and the invoice
+ * goes back to draft so nobody delivers a receipt the ledger does not have.
+ * A verifikat that stands all the same keeps the invoice issued
+ * (VOUCHER_POSTED_NOT_LINKED). On success the in-memory row reads paid, so the
+ * archived PDF is the receipt the customer gets (BETALD with the date).
+ */
+async function settleAtIssue(
+  opts: IssueAndBookOptions,
+  settlementAccountNumber: string,
+  entityType: EntityType,
+): Promise<MarkSentAndBookResult> {
+  const { supabase, companyId, userId, invoice, settings, log } = opts
+  const remaining = invoice.remaining_amount ?? roundOre(invoice.total - (invoice.paid_amount ?? 0))
+
+  // The answer of a settlement that failed, with the draft put back. An
+  // invoice that stays issued is never called a draft, and one whose
+  // verifikat stands says so: booked again, its sale and moms count twice.
+  const refused = async (refusal: Extract<MarkSentAndBookResult, { ok: false }>): Promise<MarkSentAndBookResult> => {
+    const left = await putBackUnbookedDraft(supabase, companyId, invoice.id, log, { unpinPayee: !!opts.printedDefaultPayee })
+    // Paid by another request meanwhile: the verifikat that stands is its own.
+    if (left.state === 'booked' && refusal.errorCode !== 'INVOICE_PAID_RACE') {
+      return { ok: false, errorCode: 'VOUCHER_POSTED_NOT_LINKED', details: { journal_entry_id: left.journalEntryId, voucher: left.voucher, invoice_id: invoice.id } }
+    }
+    if (left.state === 'issued' && refusal.errorCode === 'INVOICE_MARK_SENT_BOOK_FAILED') {
+      return { ok: false, errorCode: 'INVOICE_MARK_SENT_BOOKING_UNREAD' }
+    }
+    return refusal
+  }
+
+  let settled: Awaited<ReturnType<typeof settleInvoicePayment>>
+  try {
+    // Made from a webshop order: the series its store books the order's
+    // payment method in, the one Bokför would use.
+    const voucherSeries = await paidAtIssueOrderSeries(supabase, companyId, invoice.id)
+    settled = await settleInvoicePayment(supabase, companyId, userId, {
+      invoice: { ...(invoice as Invoice), status: 'sent' },
+      paymentAmountInInvoiceCurrency: remaining,
+      paymentDate: invoice.invoice_date,
+      accountingMethod: settings.accounting_method || 'accrual',
+      entityType,
+      settlementAccountNumber,
+      paymentSource: 'manual',
+      recognizeSaleAtPayment: true,
+      ...(voucherSeries ? { voucherSeries } : {}),
+    })
+  } catch (err) {
+    log.error('kontantfaktura: settlement at issue threw', err as Error)
+    return refused({ ok: false, errorCode: 'INVOICE_MARK_SENT_BOOK_FAILED', reason: getErrorMessage(err), bookingError: err })
+  }
+
+  if (!settled.ok) {
+    switch (settled.code) {
+      case 'BOOKKEEPING_ERROR':
+        return refused({
+          ok: false,
+          errorCode: 'INVOICE_MARK_SENT_BOOK_FAILED',
+          reason: getErrorMessage(settled.error),
+          bookingError: settled.error,
+        })
+      case 'UPDATE_FAILED':
+      // Refusals of caller-supplied rows: the kontantfaktura passes none, so
+      // these are not reached; fail closed if they ever are.
+      case 'INVOICE_PAID_LINES_UNBALANCED':
+      case 'INVOICE_PAID_ORE_LEFT':
+        log.error('kontantfaktura: settlement at issue failed', settled.code === 'UPDATE_FAILED' ? settled.error as Error : undefined)
+        return refused({ ok: false, errorCode: 'INVOICE_MARK_SENT_BOOK_FAILED' })
+      case 'SALE_FIRST_REFUSED':
+        // Not reached: the cash entry books the kontantfaktura's sale itself,
+        // so settleInvoicePayment plans no sale first for it. Fail closed if
+        // it ever does: nothing was written.
+        log.error('kontantfaktura: settlement at issue planned a sale first', undefined, {
+          refusalCode: settled.refusal.code,
+        })
+        return refused({ ok: false, errorCode: 'INVOICE_MARK_SENT_BOOK_FAILED' })
+      default:
+        return refused({ ok: false, errorCode: settled.code })
+    }
+  }
+
+  // The issue's tail (archive, delivery, invoice.sent) renders from this row.
+  Object.assign(invoice, {
+    status: settled.newStatus,
+    paid_amount: settled.newPaidAmount,
+    remaining_amount: settled.newRemaining,
+    paid_at: settled.paidAt,
+  })
+  return { ok: true, journalEntryId: settled.journalEntryId, partialFailures: [] }
+}
+
+/**
+ * Put an issued invoice back to draft when nothing is booked for it: the
+ * compare-and-set only matches status 'sent' with no journal_entry_id. Used when the verifikat was refused
+ * (above) and when an email to an invoice that books nothing at issue
+ * (kontantmetoden, deferred booking, a proforma) failed: nothing irreversible
+ * happened, so the send can simply be retried. Returns whether the draft was
+ * restored.
+ *
+ * A verifikat can be posted without being linked (its answer was lost, or a
+ * payment's cancellation failed), and a draft put back would then be booked a
+ * second time. So the books are asked first; one that stands, or books that
+ * cannot be read, leave the invoice issued.
+ *
+ * What refused the verifikat can refuse the way back too: a session whose
+ * active company was switched in another tab, or whose membership was taken
+ * away, no longer sees the invoice it just issued. It would stay issued with
+ * no verifikat, so the books are read on the service role, and the step this
+ * process took is undone there when the caller's own client matches no row.
+ */
+export async function restoreUnbookedDraft(
+  supabase: SupabaseClient,
+  companyId: string,
+  invoiceId: string,
+  log: Logger,
+  /** The issue pinned the printed default (printedDefaultPayee): the draft chooses no account again. */
+  options: { unpinPayee?: boolean } = {},
+): Promise<boolean> {
+  return (await putBackUnbookedDraft(supabase, companyId, invoiceId, log, options)).state === 'draft'
+}
+
+/** restoreUnbookedDraft with why a draft was not put back: a verifikat stands, or the invoice is issued and nothing more is known. */
+async function putBackUnbookedDraft(
+  supabase: SupabaseClient,
+  companyId: string,
+  invoiceId: string,
+  log: Logger,
+  options: { unpinPayee?: boolean } = {},
+): Promise<{ state: 'draft' | 'issued' } | { state: 'booked'; journalEntryId: string; voucher: string }> {
+  try {
+    const service = createServiceClient()
+    const { data: posted, error } = await service
+      .from('journal_entries')
+      .select('id, voucher_series, voucher_number')
+      .eq('company_id', companyId)
+      .eq('source_id', invoiceId)
+      .eq('status', 'posted')
+      // A storno names the sale it reversed, which then stands no more.
+      .neq('source_type', 'storno')
+      .limit(1)
+    if (error) throw dbError(error)
+    if (posted && posted.length > 0) {
+      log.error('an unlinked verifikat stands for the invoice: left issued', undefined, { invoiceId, journalEntryId: posted[0]!.id })
+      return { state: 'booked', journalEntryId: posted[0]!.id as string, voucher: formatVoucher(posted[0]!) }
+    }
+    if (await setBackToDraft(supabase, companyId, invoiceId, log, options)) return { state: 'draft' }
+    const restored = await setBackToDraft(service, companyId, invoiceId, log, options)
+    if (restored) log.warn('restored the draft of an unbooked invoice its own session no longer reached', { invoiceId })
+    return { state: restored ? 'draft' : 'issued' }
+  } catch (err) {
+    log.error('could not tell whether the invoice is booked, or restore its draft: left issued', err as Error, { invoiceId })
+    return { state: 'issued' }
+  }
+}
+
+async function setBackToDraft(
+  supabase: SupabaseClient,
+  companyId: string,
+  invoiceId: string,
+  log: Logger,
+  options: { unpinPayee?: boolean } = {},
+): Promise<boolean> {
+  const invoices = () => supabase.from('invoices')
+  const { data, error } = await (options.unpinPayee
+    ? invoices()
+        .update({ status: 'draft', payment_cash_account_id: null, payment_details: null })
+        .eq('id', invoiceId)
+        .eq('company_id', companyId)
+        .eq('status', 'sent')
+        .is('journal_entry_id', null)
+        .select('id')
+    : invoices().update({ status: 'draft' }).eq('id', invoiceId).eq('company_id', companyId).eq('status', 'sent').is('journal_entry_id', null).select('id'))
+  if (error) {
+    log.error('failed to restore the draft of an unbooked invoice', error)
+    return false
+  }
+  return Array.isArray(data) && data.length > 0
+}
+
+/**
+ * Issue a draft invoice without sending an email: assign the F-number, flip
+ * the status to 'sent', and (under faktureringsmetoden with inline booking)
+ * create and link the revenue verifikat. Exactly the mark-sent semantics for
+ * a non-credit-note invoice; used by both POST /api/invoices/[id]/mark-sent
+ * and POST /api/invoices/bulk-book so the two can never drift apart.
+ *
+ * Under kontantmetoden or deferred booking (#967) the invoice is marked sent
+ * without a journal entry, matching mark-sent.
+ */
+export async function issueAndBookInvoice(
+  opts: IssueAndBookOptions,
+): Promise<IssueAndBookResult> {
+  const { supabase, companyId, invoice, settings, log } = opts
+
+  // Before the number below is taken: a draft without a customer (crm#263)
+  // is refused while it is still unnumbered and deletable.
+  if (invoiceLacksCustomer(invoice)) {
+    return { ok: false, errorCode: 'INVOICE_CUSTOMER_MISSING' }
+  }
+
+  // A kontantfaktura (crm#1281) only for a plain faktura without custom
+  // lines: refused here, for every door, before the payee is frozen or a
+  // number taken, so nothing has changed when it refuses.
+  if (opts.paidAtIssue) {
+    const reason = paidAtIssueBlockReason(invoice, { customLines: opts.customLines })
+    if (reason) {
+      return { ok: false, errorCode: 'INVOICE_PAID_AT_ISSUE_NOT_ALLOWED', details: { reason } }
+    }
+    // The account it is paid to (crm#2324): 19xx, 1686 or a store's
+    // payment-method account, never anything else.
+    const accountRefusal = await paidAtIssueAccountRefusal(supabase, companyId, opts.paidAtIssue.settlementAccountNumber)
+    if (accountRefusal) {
+      return { ok: false, errorCode: 'INVOICE_PAID_AT_ISSUE_ACCOUNT_NOT_ALLOWED', details: accountRefusal }
+    }
+  }
+
+  // An invoice that chose a bank account freezes that account's payee now,
+  // from the account as it is at issue; a chosen account that can no longer
+  // be used blocks issue instead of silently printing the company default.
+  const payeeSnapshot = await snapshotInvoicePayee(supabase, companyId, invoice as Invoice)
+  if (!payeeSnapshot.ok) {
+    return { ok: false, errorCode: payeeSnapshot.code, details: payeeSnapshot.details }
+  }
+  ;(invoice as Invoice).payment_details = payeeSnapshot.payee
+
+  const refused = issuable(invoice, settings)
+  if (refused) return { ok: false, errorCode: refused.code, details: refused.details }
+
+  // Assign the number only after all payment-instruction guards pass.
+  try {
+    await ensureInvoiceNumber(supabase, companyId, invoice as Invoice)
+  } catch (err) {
+    log.error('failed to assign invoice number on mark-sent', err as Error)
+    const failure = invoiceNumberingFailure(err, 'INVOICE_CREATE_NUMBER_ASSIGN_FAILED')
+    return {
+      ok: false,
+      errorCode: failure.code,
+      ...(failure.details ? { details: failure.details } : {}),
+      ...(failure.messageSv ? { messageSv: failure.messageSv, messageEn: failure.messageEn } : {}),
+    }
+  }
+
+  const issued = await markInvoiceSentAndBook(opts)
+  if (!issued.ok) {
+    return {
+      ok: false,
+      errorCode: issued.errorCode,
+      ...(issued.details ? { details: issued.details } : {}),
+      ...(issued.messageSv ? { messageSv: issued.messageSv, messageEn: issued.messageEn } : {}),
+      ...(issued.reason !== undefined ? { reason: issued.reason } : {}),
+      ...(issued.bookingError !== undefined ? { bookingError: issued.bookingError } : {}),
+    }
+  }
+  const { journalEntryId, partialFailures } = issued
+
+  if (partialFailures.some((failure) => failure.step === 'journal_link')) {
+    return {
+      ok: false,
+      errorCode: 'INVOICE_MARK_SENT_REPAIR_REQUIRED',
+      details: { failure_steps: ['journal_link'] },
+    }
+  }
+
+  partialFailures.push(
+    ...(await finishIssuedInvoice({ ...opts, journalEntryId, recordDelivery: true })),
+  )
+  return { ok: true, journalEntryId, partialFailures }
+}
+
+/**
+ * The tail of an issue that went through: archive the PDF as underlag (so it
+ * stays retrievable even if the invoice row is later cancelled), record the
+ * delivery when the invoice was delivered outside Accounted's email
+ * (mark-sent, Peppol), and emit invoice.sent. Also how a door finishes an
+ * invoice that is issued and booked but whose own delivery failed (the
+ * verifikat is never undone), then without the delivery record. Returns the
+ * failed steps; the issue itself is already committed.
+ */
+export async function finishIssuedInvoice(
+  opts: IssueAndBookOptions & { journalEntryId: string | null; recordDelivery: boolean },
+): Promise<IssuePartialFailure[]> {
+  const { supabase, companyId, userId, invoice, settings, log, journalEntryId } = opts
+  const failures: IssuePartialFailure[] = []
+  const isRealInvoice = !invoice.document_type || invoice.document_type === 'invoice'
+
+  if (isRealInvoice) {
+    const pdfFailure = await archiveIssuedInvoicePdf({
+      supabase,
+      companyId,
+      userId,
+      invoice,
+      settings,
+      journalEntryId,
+      log,
+    })
+    if (pdfFailure) failures.push(pdfFailure)
+  }
+
+  if (opts.recordDelivery) {
+    try {
+      await recordManualInvoiceDelivery({
+        supabase,
+        companyId,
+        userId,
+        invoiceId: invoice.id,
+      })
+    } catch (err) {
+      log.error('failed to record manual invoice delivery', err as Error)
+      failures.push({
+        step: 'delivery_history',
+        reason: 'Utskicket kunde inte sparas i fakturans historik.',
+      })
+    }
+  }
+
+  await emitInvoiceSent({ supabase, companyId, userId, invoice: invoice as Invoice, settings, log })
+
+  return failures
+}
