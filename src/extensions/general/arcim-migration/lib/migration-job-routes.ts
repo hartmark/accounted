@@ -383,7 +383,7 @@ export const migrationJobRoutes: ApiRouteDefinition[] = [
     },
   },
   {
-    method: 'GET', path: '/migration-jobs',
+    method: 'GET', path: '/migration-jobs', requireWrite: true,
     handler: async (request, ctx) => {
       const id = new URL(request.url).searchParams.get('jobId') ?? undefined
       if (id && !z.uuid().safeParse(id).success) return error('VALIDATION_ERROR', 400)
