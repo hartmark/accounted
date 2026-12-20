@@ -484,12 +484,12 @@ export default function JournalEntryAttachments({
       </div>
 
       {loadFailed && documents.length > 0 && (
-        <AttnLine className="mb-2" action={{ label: tCommon('retry'), onClick: () => { onReferencesStaleRef.current?.(); void fetchDocuments(true) } }}>
+        <AttnLine className="mb-2" action={{ label: tCommon('retry'), onClick: () => { void fetchDocuments(true) } }}>
           {t('load_incomplete')}
         </AttnLine>
       )}
       {loadFailed && documents.length === 0 ? (
-        <LoadError title={t('load_failed')} onRetry={() => { onReferencesStaleRef.current?.(); void fetchDocuments(true) }} />
+        <LoadError title={t('load_failed')} onRetry={() => { void fetchDocuments(true) }} />
       ) : documents.length === 0 && referencesState !== 'ready' ? (
         referencesState === 'loading' ? <LateReveal aria-label={t('loading')}><Skeleton className="h-8 w-full" /></LateReveal> : null
       ) : documents.length === 0 && !showUpload ? (

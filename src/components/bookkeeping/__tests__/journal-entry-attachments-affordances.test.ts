@@ -93,12 +93,13 @@ describe('JournalEntryAttachments: overlapping refreshes', () => {
 
 it('retry refreshes seeded references and unknown references cannot publish a complete count', () => {
   expect(ATTACHMENTS).toContain('references !== undefined && !refreshReferences ? null : fetch(')
-  expect(ATTACHMENTS).toContain('onReferencesStaleRef.current?.(); void fetchDocuments(true)')
+  expect(ATTACHMENTS).toContain('void fetchDocuments(true)')
   expect(ATTACHMENTS).toContain("documentsComplete && (referencesRes !== null || referencesState === 'ready')")
   expect(ATTACHMENTS).toContain('}, [journalEntryId, references, referencesState])')
 })
 
-it('refreshes parent and seeded references from the empty-list Retry', () => {
+it('retries seeded references without starting a competing parent refresh', () => {
   const emptyList = slice(ATTACHMENTS, '{loadFailed && documents.length === 0 ? (', ') : documents.length === 0')
-  expect(emptyList).toContain("onRetry={() => { onReferencesStaleRef.current?.(); void fetchDocuments(true) }}")
+  expect(emptyList).not.toContain('onReferencesStaleRef')
+  expect(emptyList).toContain("onRetry={() => { void fetchDocuments(true) }}")
 })
