@@ -43,8 +43,9 @@ import { useViewerLock } from '@/components/ui/viewer-lock'
 import { useBranding } from '@/lib/branding/brand-context'
 import { DOCUMENT_UPLOAD_ACCEPT } from '@/lib/documents/upload-types'
 import { formatVoucher } from '@/lib/bookkeeping/voucher-series-resolver'
-import { knownUnderlagCount, readDocumentsOfReferences, readReferencedDocuments } from '@/components/bookkeeping/referenced-underlag'
+import { knownUnderlagCount, readDocumentsOfReferences } from '@/components/bookkeeping/referenced-underlag'
 import { panelDocument } from '@/components/bookkeeping/underlag-panel'
+import type { JournalEntryDetailRead } from '@/lib/bookkeeping/journal-entry-detail-types'
 import type { UnderlagReference } from '@/lib/core/bookkeeping/journal-entry-references'
 
 // "Fel verifikation": a dialog, mounted (and its code loaded) when an
@@ -96,6 +97,7 @@ interface JournalEntryAttachmentsProps {
    */
   onCountChange?: (count: number | null, complete: boolean) => void
   references?: UnderlagReference[]
+  onReferencesRecovered?: (data: Pick<JournalEntryDetailRead, 'references' | 'owned_by'>) => void
   referencesState?: 'loading' | 'error' | 'ready'
   /** The underlag are read (or could not be): how tall the list is, is now known. */
   onRead?: () => void
@@ -144,6 +146,7 @@ export default function JournalEntryAttachments({
   journalEntryId,
   references,
   referencesState = 'ready',
+  onReferencesRecovered,
   onCountChange,
   onRead,
   onReferencesStale,
@@ -205,6 +208,7 @@ export default function JournalEntryAttachments({
   // started may publish, so an older read that saw a link unstruck cannot
   // land after a newer one that saw it struck.
   const refreshSeqRef = useRef(0)
+  const recoveredSeedRef = useRef<typeof references>(undefined)
 
   const fetchDocuments = useCallback(async (refreshReferences = false) => {
     const seq = ++refreshSeqRef.current
@@ -220,11 +224,13 @@ export default function JournalEntryAttachments({
       const direct = (directDocuments || []) as DocumentRecord[]
       const directIds = new Set(direct.map((document) => document.id))
 
-      const { documents: referenced, complete: documentsComplete } = referencesRes
-        ? await readReferencedDocuments<DocumentRecord>(referencesRes, directIds)
-        : await readDocumentsOfReferences<DocumentRecord>(references ?? [], directIds)
-
-      const complete = documentsComplete && (referencesRes !== null || referencesState === 'ready')
+      const recovered = referencesRes?.ok
+        ? (await referencesRes.json()).data as Pick<JournalEntryDetailRead, 'references' | 'owned_by'> | undefined
+        : undefined
+      const { documents: referenced, complete: documentsComplete } = await readDocumentsOfReferences<DocumentRecord>(
+        (referencesRes ? recovered?.references : references) ?? [], directIds,
+      )
+      const complete = documentsComplete && (referencesRes ? recovered?.references != null : referencesState === 'ready')
       const allDocuments = [...direct, ...referenced]
       // A struck link stays listed, struck through, with its record: who,
       // when and why (BFL 5 kap 9 §). A record that cannot be read leaves the
@@ -249,6 +255,10 @@ export default function JournalEntryAttachments({
       // A struck link is not this verifikat's underlag: it does not count.
       onCountChangeRef.current?.(knownUnderlagCount(underlagCount(allDocuments), complete), complete)
       setLoadFailed(!complete)
+      if (refreshReferences && recovered?.references != null) {
+        recoveredSeedRef.current = recovered.references
+        onReferencesRecovered?.(recovered)
+      }
     } catch {
       if (latest()) {
         setLoadFailed(true)
@@ -263,7 +273,7 @@ export default function JournalEntryAttachments({
         onReadRef.current?.()
       }
     }
-  }, [journalEntryId, references, referencesState])
+  }, [journalEntryId, references, referencesState, onReferencesRecovered])
 
   // The committed callback, for completions that outlive the render that started them (a
   // detach, a replacement, a strike or an inbox link): written after commit, never during a
@@ -279,8 +289,12 @@ export default function JournalEntryAttachments({
   }, [onReferencesStale])
 
   useEffect(() => {
-    fetchDocuments()
-  }, [fetchDocuments])
+    const recoveredSeed = recoveredSeedRef.current
+    recoveredSeedRef.current = undefined
+    // The retry already loaded documents for this exact seed.
+    if (recoveredSeed && references === recoveredSeed && referencesState === 'ready') return
+    void fetchDocuments()
+  }, [fetchDocuments, references, referencesState])
 
   // Refresh documents when uploads complete
   useEffect(() => {

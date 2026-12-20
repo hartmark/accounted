@@ -221,6 +221,12 @@ export default function JournalEntryDetail({ id, initialCompanyId, initialData }
     if (detail?.references != null) void mutateDetail()
     else void retryReferences()
   }, [detail?.references, mutateDetail, retryReferences])
+  const acceptRecoveredReferences = useCallback((data: Pick<JournalEntryDetailRead, 'references' | 'owned_by'>) => {
+    void mutateDetail(current => {
+      const existing = current ?? seed
+      return existing ? { ...existing, ...data } : undefined
+    }, { revalidate: false })
+  }, [mutateDetail, seed])
   const [attachmentsRead, setAttachmentsRead] = useState(false)
   const onAttachmentsRead = useCallback(() => setAttachmentsRead(true), [])
   // The width the underlag panel takes beside the verifikat: the person's, as
@@ -1162,6 +1168,7 @@ export default function JournalEntryDetail({ id, initialCompanyId, initialData }
                 onCountChange={setAttachmentCount}
                 onRead={onAttachmentsRead}
                 onReferencesStale={refreshReferences}
+                onReferencesRecovered={acceptRecoveredReferences}
               />
             </DetailSection>
             <DocumentSplitDivider split={documentSplit} from="container" gap={8} />
