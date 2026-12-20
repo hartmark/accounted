@@ -1,3 +1,4 @@
+import { markedOpeningBalanceLeavesOut } from '@/lib/import/opening-balance/existing'
 import { NextResponse } from 'next/server'
 import { withRouteContext } from '@/lib/api/with-route-context'
 import { errorResponseFromCode } from '@/lib/errors/get-structured-error'
@@ -9,7 +10,7 @@ export const GET = withRouteContext<{ params: Promise<{ id: string }> }>(
   'bookkeeping.journal_entry.detail',
   async (_request, { supabase, companyId, user, log, requestId }, { params }) => {
     const { id } = await params
-    const data = await getJournalEntryDetail({ supabase, companyId, userId: user.id, log }, id, { filedVatPeriodsOfDates })
+    const data = await getJournalEntryDetail({ supabase, companyId, userId: user.id, log }, id, { filedVatPeriodsOfDates, openingBalanceLeavesOut: markedOpeningBalanceLeavesOut })
     if (!data) return errorResponseFromCode('JOURNAL_ENTRY_NOT_FOUND', log, { requestId })
     return NextResponse.json({ data }, { headers: { 'Cache-Control': 'private, no-store' } })
   },

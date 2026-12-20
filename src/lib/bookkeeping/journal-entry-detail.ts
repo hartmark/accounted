@@ -1,6 +1,6 @@
 import { createServiceClient } from '@/lib/supabase/server'
 import { voucherOwnerOrNull } from '@/lib/core/bookkeeping/voucher-owner'
-import { getJournalEntryChain } from '@/lib/core/bookkeeping/journal-entry-chain'
+import { getJournalEntryChain, type JournalEntryChainReaders } from '@/lib/core/bookkeeping/journal-entry-chain'
 import { getJournalEntryUnderlagReferences } from '@/lib/core/bookkeeping/journal-entry-references'
 import { getJournalEntryRattelseLog } from '@/lib/core/bookkeeping/journal-entry-corrections'
 import { resolvePeriodStatusForDate } from '@/lib/core/bookkeeping/period-service'
@@ -10,7 +10,7 @@ import type { FiledVatPeriod } from '@/lib/vat/filed-period-for-date'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 /** Reads from blocks the ledger may not import: the caller (a route, a page) hands them in. */
-export interface JournalEntryDetailReaders {
+export interface JournalEntryDetailReaders extends JournalEntryChainReaders {
   /** The filed momsperiod of each date (lib/vat). Without it the detail carries none. */
   filedVatPeriodsOfDates?: (supabase: SupabaseClient, companyId: string, dates: readonly string[]) => Promise<Map<string, FiledVatPeriod>>
 }
@@ -22,7 +22,7 @@ export async function getJournalEntryDetail(ctx: OperationContext, id: string, r
     log.warn('Optional voucher metadata unavailable', { error })
     return null
   }
-  const chain = await getJournalEntryChain(supabase, companyId, id)
+  const chain = await getJournalEntryChain(supabase, companyId, id, readers)
   if (!chain) return null
 
   // Optional history can fail independently. Unknown period status keeps

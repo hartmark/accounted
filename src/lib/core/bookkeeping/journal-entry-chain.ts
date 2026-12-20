@@ -1,4 +1,3 @@
-import { markedOpeningBalanceLeavesOut } from '@/lib/import/opening-balance/existing'
 import { dbError } from '@/lib/errors/db-error'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { createLogger } from '@/lib/logger'
@@ -14,8 +13,12 @@ import {
 
 const log = createLogger('bookkeeping.journal_entry.chain')
 
+export interface JournalEntryChainReaders {
+  openingBalanceLeavesOut?: (supabase: SupabaseClient, companyId: string, entryId: string) => Promise<string[]>
+}
+
 /** Read the voucher and its bounded correction chain within the active company. */
-export async function getJournalEntryChain(supabase: SupabaseClient, companyId: string, id: string) {
+export async function getJournalEntryChain(supabase: SupabaseClient, companyId: string, id: string, readers: JournalEntryChainReaders = {}) {
   // Fetch the requested entry with lines
   const { data: found, error } = await supabase
     .from('journal_entries')
@@ -190,9 +193,9 @@ export async function getJournalEntryChain(supabase: SupabaseClient, companyId: 
   // can be taken away (#5524): the page then offers that. Asked for an IB
   // only; a failed read offers nothing, as before.
   let openingBalanceLeavesOut: string[] = []
-  if (entry.source_type === 'opening_balance' && entry.status === 'posted') {
+  if (entry.source_type === 'opening_balance' && entry.status === 'posted' && readers.openingBalanceLeavesOut) {
     try {
-      openingBalanceLeavesOut = await markedOpeningBalanceLeavesOut(supabase, companyId, entry.id)
+      openingBalanceLeavesOut = await readers.openingBalanceLeavesOut(supabase, companyId, entry.id)
     } catch (err) {
       log.warn('failed to read what the opening balance leaves out for the verifikat page', { entryId: id, error: toError(err).message })
     }
