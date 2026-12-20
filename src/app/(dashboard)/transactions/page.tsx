@@ -1150,6 +1150,11 @@ export default function TransactionsPage() {
   const skvPayment = useSkattekontoPaymentDue(sourceFilter === 'skatteverket')
   const skvPaymentDialogs = useSkattekontoPaymentDialogs({ enabled: sourceFilter === 'skatteverket' })
 
+  // Filtered to Skatteverket, the list asks for the same payment as the
+  // Skattekonto page (components/skattekonto/SkattekontoPayment.tsx).
+  const skvPayment = useSkattekontoPaymentDue(sourceFilter === 'skatteverket')
+  const skvPaymentDialogs = useSkattekontoPaymentDialogs({ enabled: sourceFilter === 'skatteverket' })
+
   // What the page actually filters by. A narrowed filter whose source is not
   // (yet) among the items, because cash accounts / skv rows / transactions
   // are still loading, or because the source went stale (account disabled,
