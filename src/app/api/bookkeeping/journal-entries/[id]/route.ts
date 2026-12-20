@@ -132,7 +132,7 @@ export const DELETE = withRouteContext<{ params: Promise<{ id: string }> }>(
     .eq('journal_entry_id', id)
   if (linkedDocsError) return errorResponse(dbError(linkedDocsError, 'Linked documents'), log, { requestId })
 
-  const { data, error } = await supabase.rpc('delete_last_voucher', {
+  const { data, error } = await supabase.rpc(expectedStatus ? 'delete_last_voucher_if_status' : 'delete_last_voucher', {
     p_company_id: companyId,
     p_entry_id: id,
     ...(expectedStatus ? { p_expected_status: expectedStatus } : {}),

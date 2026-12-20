@@ -111,7 +111,7 @@ describe('DELETE /api/bookkeeping/journal-entries/[id]', () => {
     enqueue({ data: null, error: { code: 'PT409', message: 'JOURNAL_ENTRY_STATUS_CHANGED' } })
     const response = await runExpecting('draft')
     expect(response.status).toBe(409)
-    expect(mockSupabase.rpc).toHaveBeenCalledWith('delete_last_voucher', {
+    expect(mockSupabase.rpc).toHaveBeenCalledWith('delete_last_voucher_if_status', {
       p_company_id: 'company-1', p_entry_id: 'je-1', p_expected_status: 'draft',
     })
     expect((await response.json()).error).toMatchObject({ code: 'JOURNAL_ENTRY_STATUS_CHANGED' })

@@ -17,7 +17,7 @@ describe('delete_last_voucher confirmed status', () => {
   it('retains a posted voucher when the caller confirmed a draft', async () => {
     const w = await world(true)
     await expect(withUserContext(w.userId, client => client.query(
-      'SELECT public.delete_last_voucher($1::uuid, $2::uuid, $3::text)', [w.companyId, w.entryId, 'draft'],
+      'SELECT public.delete_last_voucher_if_status($1::uuid, $2::uuid, $3::text)', [w.companyId, w.entryId, 'draft'],
     ))).rejects.toMatchObject({ code: 'PT409', message: 'JOURNAL_ENTRY_STATUS_CHANGED' })
     const { rows } = await getPool().query('SELECT status FROM public.journal_entries WHERE id=$1', [w.entryId])
     expect(rows[0]?.status).toBe('posted')
@@ -33,7 +33,7 @@ describe('delete_last_voucher confirmed status', () => {
       let deletingPid: number | undefined
       const deletion = withUserContext(w.userId, async client => {
         deletingPid = (await client.query('SELECT pg_backend_pid() AS pid')).rows[0].pid
-        return client.query('SELECT public.delete_last_voucher($1::uuid, $2::uuid, $3::text)', [w.companyId, w.entryId, 'draft'])
+        return client.query('SELECT public.delete_last_voucher_if_status($1::uuid, $2::uuid, $3::text)', [w.companyId, w.entryId, 'draft'])
       }).catch(error => error)
       let waiting = false
       for (let attempt = 0; attempt < 100 && !waiting; attempt++) {
@@ -53,14 +53,14 @@ describe('delete_last_voucher confirmed status', () => {
   it('refuses a confirmed deletion when no company-scoped row could be locked', async () => {
     const w = await world()
     await expect(withUserContext(w.userId, client => client.query(
-      'SELECT public.delete_last_voucher($1::uuid, $2::uuid, $3::text)', [w.companyId, randomUUID(), 'draft'],
+      'SELECT public.delete_last_voucher_if_status($1::uuid, $2::uuid, $3::text)', [w.companyId, randomUUID(), 'draft'],
     ))).rejects.toMatchObject({ code: 'PT409', message: 'JOURNAL_ENTRY_STATUS_CHANGED' })
   })
 
   it.each(['draft', null])('preserves draft deletion with expected status %s', async expected => {
     const w = await world()
     await withUserContext(w.userId, async client => {
-      const { rows } = await client.query('SELECT public.delete_last_voucher($1::uuid, $2::uuid, $3::text) AS result', [w.companyId, w.entryId, expected])
+      const { rows } = await client.query('SELECT public.delete_last_voucher_if_status($1::uuid, $2::uuid, $3::text) AS result', [w.companyId, w.entryId, expected])
       expect(rows[0].result).toMatchObject({ deleted: true, was_draft: true })
       expect((await client.query('SELECT id FROM public.journal_entries WHERE id=$1', [w.entryId])).rowCount).toBe(0)
     })
@@ -69,7 +69,7 @@ describe('delete_last_voucher confirmed status', () => {
   it('does not let another user delete the voucher through the overload', async () => {
     const w = await world()
     const stranger = await insertAuthUser()
-    await expect(withUserContext(stranger, client => client.query('SELECT public.delete_last_voucher($1::uuid, $2::uuid, $3::text)', [w.companyId, w.entryId, 'draft']))).rejects.toThrow()
+    await expect(withUserContext(stranger, client => client.query('SELECT public.delete_last_voucher_if_status($1::uuid, $2::uuid, $3::text)', [w.companyId, w.entryId, 'draft']))).rejects.toThrow()
     expect((await getPool().query('SELECT id FROM public.journal_entries WHERE id=$1', [w.entryId])).rowCount).toBe(1)
   })
 })
