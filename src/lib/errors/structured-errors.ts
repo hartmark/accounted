@@ -14233,6 +14233,13 @@ const WEBSHOP_ORDERS: Record<string, StructuredErrorEntry> = {
     message_en:
       'The payment method is marked as invoice flow in the store settings. Create an invoice from the order instead, or book it individually.',
   },
+  WEBSHOP_ORDER_NOT_BOOKED_HERE_METHOD: {
+    httpStatus: 409,
+    message_sv:
+      'Betalsättet är inställt på Bokförs inte här i butiksinställningarna. Bokför ordern enskilt om den inte redan är bokförd på annat sätt.',
+    message_en:
+      'The payment method is set to Not booked here in the store settings. Book the order individually if it is not already booked some other way.',
+  },
   WEBSHOP_ORDER_UNSUPPORTED_VAT_RATE: {
     httpStatus: 422,
     message_sv:
@@ -14303,8 +14310,8 @@ const WEBSHOP_ORDERS: Record<string, StructuredErrorEntry> = {
   },
   WEBSHOP_DAY_NOTHING_BOOKABLE: {
     httpStatus: 422,
-    message_sv: 'Ingen av dagens ordrar kan bokföras automatiskt. Se skälet för varje order och bokför dem en och en.',
-    message_en: 'None of the day\'s orders can be booked automatically. See the reason for each order and book them one by one.',
+    message_sv: 'Ingen av dagens ordrar kan bokföras automatiskt. Se skälet för varje order och bokför dem en och en, om försäljningen inte redan är bokförd.',
+    message_en: 'None of the day\'s orders can be booked automatically. See the reason for each order and book them one by one, unless the sale is already booked.',
   },
   WEBSHOP_DAY_CHANGED: {
     httpStatus: 409,
@@ -16309,6 +16316,18 @@ const PAYMENT_ORDERS: Record<string, StructuredErrorEntry> = {
     httpStatus: 502,
     message_sv: 'Banken bekräftade inte makuleringen. Kontrollera betalningen i internetbanken.',
     message_en: 'The bank did not confirm the cancellation. Check the payment in the online bank.',
+  },
+  // The bank answers "not found" to the cancel, and no read shows the payment
+  // (cancelPaymentOrder in lib/payments/orders/lifecycle.ts): no proof that it
+  // is not paid, so the order is kept.
+  PAYMENT_CANCEL_NOT_FOUND_AT_BANK: {
+    httpStatus: 409,
+    message_sv: 'Banken svarar att den inte hittar betalningen. Det visar inte att den är stoppad: har den signerats kan den redan vara betald eller betalas senare. Därför ligger den kvar här. Gör ingen ny betalning förrän du har kontrollerat i internetbanken att den inte finns bland kommande eller genomförda betalningar, och försök makulera igen senare.',
+    message_en: 'The bank answers that it cannot find the payment. That does not show that it is stopped: if it was signed, it may already be paid or be paid later. So it stays here. Do not make a new payment until you have checked in the online bank that it is not among the upcoming or completed payments, and try the cancellation again later.',
+    remediation: {
+      description:
+        'The order is unchanged and still counts as a payment in progress. "Not found" (details.provider_code PAYMENT_NOT_FOUND) is no confirmation of a cancel: a bank has answered it about payments of a finished BankID signing. Never prepare a replacement on this answer. Call the cancel again later, with a new Idempotency-Key (the same key answers this refusal again without asking the bank); a person checks upcoming and completed payments in the online bank meanwhile.',
+    },
   },
   PAYMENT_ORDER_AT_BANK: {
     httpStatus: 409,
