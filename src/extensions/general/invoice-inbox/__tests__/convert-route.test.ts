@@ -88,7 +88,8 @@ describe('POST /items/:id/convert', () => {
 
   it('returns 404 when item not found', async () => {
     const { supabase, enqueue } = createQueuedMockSupabase()
-    enqueue({ data: null, error: { message: 'Not found' } })
+    // No row is no data and no error; a failed read is not a miss.
+    enqueue({ data: null, error: null })
 
     const ctx = buildCtx(supabase)
     const request = createMockRequest('/items/item-1/convert', {
@@ -252,7 +253,8 @@ describe('POST /items/:id/convert', () => {
   it('returns 404 when supplier not found in company', async () => {
     const { supabase, enqueue } = createQueuedMockSupabase()
     enqueue({ data: makeInvoiceInboxItem({ status: 'received' }) })
-    enqueue({ data: null, error: { message: 'Not found' } })
+    // .maybeSingle(): no row is no data and no error.
+    enqueue({ data: null, error: null })
 
     const ctx = buildCtx(supabase)
     const request = createMockRequest('/items/item-1/convert', {

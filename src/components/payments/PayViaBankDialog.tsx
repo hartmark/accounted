@@ -40,6 +40,7 @@ import {
   roomForNewBankPayments,
 } from './payments-client'
 import { todayIsoStockholm } from '@/lib/dates/iso'
+import { OpenSupplierCreditNotice } from '@/components/supplier-invoices/OpenSupplierCreditNotice'
 
 /**
  * Betala via banken, from the supplier invoice list or one invoice:
@@ -107,6 +108,7 @@ async function lookupRegisteredNames(list: PaymentOrder[]): Promise<Map<string, 
         })
         return [o.id, result] as const
       } catch {
+        // no lookup: the order is shown without a registered name
         return null
       }
     }),
@@ -367,6 +369,10 @@ export default function PayViaBankDialog({ open, onOpenChange, invoiceIds, invoi
                 </div>
               </div>
 
+              {preview && lines.length > 0 && (
+                <OpenSupplierCreditNotice credits={preview.open_credits} onLeave={() => close(false)} disabled={busy} />
+              )}
+
               {previewing && !preview ? (
                 <div className="space-y-3">
                   <Skeleton className="h-4 w-2/3" />
@@ -573,6 +579,7 @@ export default function PayViaBankDialog({ open, onOpenChange, invoiceIds, invoi
           <BankIdSigningFlow
             orders={orders.map((o) => ({ id: o.id, payee_name: o.payee_name, amount: Number(o.amount), currency: o.currency }))}
             signerKnown={signerKnownFor(availability, accountId)}
+            signerRemembered={availability.signer_remembered}
             ownerMustSign={ownerMustSignFor(availability, accountId)}
             bankName={account?.bank_name ?? null}
             closeButton={closeButton}

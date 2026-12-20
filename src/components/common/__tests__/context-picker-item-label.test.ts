@@ -17,6 +17,12 @@ describe('ContextPickerItemLabel', () => {
     expect(html).not.toContain('title=')
   })
 
+  it('keeps the upstream balance read timestamp below the account balance lines', () => {
+    const html = renderToStaticMarkup(createElement(ContextPickerItemLabel, { item: { label: 'Bankkonto', lines: ['Bokfört saldo: 20 kr'], annotationDetail: 'Läst 20 dec. 2026 10:00' } }))
+    expect(html).toContain('Läst 20 dec. 2026 10:00')
+    expect(html.indexOf('Bokfört saldo')).toBeLessThan(html.indexOf('Läst 20 dec.'))
+  })
+
   it('renders the label alone when there are no lines', () => {
     const html = renderToStaticMarkup(createElement(ContextPickerItemLabel, { item: { label: 'Alla källor' } }))
     expect(html).toBe('<span class="min-w-0 flex-1 truncate">Alla källor</span>')

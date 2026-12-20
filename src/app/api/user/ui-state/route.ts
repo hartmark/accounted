@@ -109,6 +109,12 @@ const BodySchema = z
     agent_questions_not_now: z
       .record(z.string().uuid(), z.string().datetime())
       .optional(),
+    // Hem's offer of a weekly run answered (scheduled, or "Inte nu"), per
+    // company: companyId -> ISO timestamp. Merged per key like
+    // first_thing_closed.
+    weekly_run_answered: z
+      .record(z.string().uuid(), z.string().datetime())
+      .optional(),
     // The newest mailed file not saved that this person has seen, per
     // company: companyId -> ISO timestamp of its arrival (lib/inkorg/
     // unsaved-arrivals). Merged per key like first_thing_closed.
@@ -221,6 +227,9 @@ function merged(current: UserUiState, { look, ...patch }: UiStatePatch): UserUiS
     ...(patch.agent_questions_not_now
       ? { agent_questions_not_now: { ...current.agent_questions_not_now, ...patch.agent_questions_not_now } }
       : {}),
+    ...(patch.weekly_run_answered
+      ? { weekly_run_answered: { ...current.weekly_run_answered, ...patch.weekly_run_answered } }
+      : {}),
     ...(patch.inbox_unsaved_seen
       ? { inbox_unsaved_seen: { ...current.inbox_unsaved_seen, ...patch.inbox_unsaved_seen } }
       : {}),
@@ -245,6 +254,7 @@ export async function POST(request: Request) {
   try {
     body = await request.json()
   } catch {
+    // A body that cannot be read as JSON is the caller's error: answered as a 400.
     return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400 })
   }
 

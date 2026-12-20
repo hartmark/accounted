@@ -61,7 +61,7 @@ import {
   supplierInvoiceSekAmounts,
 } from '@/lib/currency/supplier-invoice-rate'
 import { netVat } from '@/lib/bookkeeping/gross-split'
-import { roundOre, sumOre } from '@/lib/money'
+import { multiplyOre, roundOre, sumOre } from '@/lib/money'
 import { isLedgerCurrency } from '@/lib/bookkeeping/currency-utils'
 import {
   defaultVatRateForTreatment,
@@ -527,7 +527,8 @@ export async function createSupplierInvoice(
       .eq('id', body.inbox_item_id)
       .eq('company_id', companyId)
       .maybeSingle()
-    if (itemError || !item) {
+    if (itemError) return { ok: false, code: 'SI_CREATE_FAILED', error: itemError, details: { step: 'inbox_item_lookup' } }
+    if (!item) {
       return invalid('inbox_item_not_found')
     }
     if (itemStage(withDocumentHold(item as DocumentHoldRow)) === 'booked') {
@@ -573,7 +574,8 @@ export async function createSupplierInvoice(
     .eq('id', body.supplier_id)
     .eq('company_id', companyId)
     .maybeSingle()
-  if (supplierError || !supplier || supplier.archived_at) {
+  if (supplierError) return { ok: false, code: 'SI_CREATE_FAILED', error: supplierError, details: { step: 'supplier_lookup' } }
+  if (!supplier || supplier.archived_at) {
     return { ok: false, code: 'SUPPLIER_NOT_FOUND' }
   }
   // The bag the request sent ({} included), else the supplier's default
@@ -666,7 +668,7 @@ export async function createSupplierInvoice(
     const vatRate = item.vat_rate ?? (vatRegistered ? defaultVatRateForTreatment(vatTreatment) : 0)
     const lineTotal = item.amount != null
       ? roundOre(item.amount)
-      : roundOre((item.quantity ?? 1) * (item.unit_price ?? 0))
+      : multiplyOre(item.quantity ?? 1, item.unit_price ?? 0)
     // A manual VAT override (partial deduction, foreign-currency rounding,
     // supplier-side POS rounding) wins; the other lines get their share of
     // the document's VAT per rate below (allocateDocumentVat).
@@ -833,11 +835,12 @@ export async function createSupplierInvoice(
   // AB → 2893 (skuld till aktieägare), EF → 2018 (egen insättning).
   let entityType: EntityType | null = null
   if (paidPrivately) {
-    const { data: company } = await supabase
+    const { data: company, error: companyError } = await supabase
       .from('companies')
       .select('entity_type')
       .eq('id', companyId)
       .single()
+    if (companyError) return { ok: false, code: 'SI_CREATE_FAILED', error: companyError, details: { step: 'entity_type' } }
     if (!company?.entity_type) {
       return {
         ok: false,
@@ -849,12 +852,13 @@ export async function createSupplierInvoice(
     if (body.employee_id) {
       // Checked before the arrival-number sequence is touched: a claim the
       // service would refuse must not burn an ankomstnummer.
-      const { data: employee } = await supabase
+      const { data: employee, error: employeeError } = await supabase
         .from('employees')
         .select('id')
         .eq('id', body.employee_id)
         .eq('company_id', companyId)
         .maybeSingle()
+      if (employeeError) return { ok: false, code: 'SI_CREATE_FAILED', error: employeeError, details: { step: 'employee' } }
       if (!employee) return { ok: false, code: 'EMPLOYEE_NOT_FOUND' }
     }
   }
