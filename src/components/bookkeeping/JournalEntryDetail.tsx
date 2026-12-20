@@ -210,23 +210,27 @@ export default function JournalEntryDetail({ id, initialCompanyId, initialData }
   // stays. No "Radera verifikat" then, only what to do instead.
   const spendItemDeleteBlock = detail?.spend_item_delete_block ?? null
   const [attachmentCount, setAttachmentCount] = useState<number | null>(null)
-  const resolvedReferences = detail?.references ?? retried?.references
+  // The attachment retry reads only references. Keep its result separate
+  // from the detail cache so a failed detail refresh still blocks writes.
+  const [recovery, setRecovery] = useState<{
+    key: typeof detailKey
+    detail: typeof detail
+    retried: typeof retried
+    data: Pick<JournalEntryDetailRead, 'references' | 'owned_by'>
+  } | null>(null)
+  const recovered = recovery && recovery.key === detailKey && recovery.detail === detail && recovery.retried === retried
+    ? recovery.data : null
+  const resolvedReferences = recovered?.references ?? detail?.references ?? retried?.references
   const references = resolvedReferences ?? NO_REFERENCES
-  // From the detail read the list is current. From its fallback read, a failed refresh of that
-  // read decides, even while the last list it gave stays visible.
-  const referencesState = detail?.references != null ? 'ready'
+  const referencesState = recovered?.references != null || detail?.references != null ? 'ready'
     : referencesError ? 'error' : retried?.references != null ? 'ready' : 'loading'
-  // After an upload: the references again, from wherever they came (the detail read, or its retry).
   const refreshReferences = useCallback(() => {
-    if (detail?.references != null) void mutateDetail()
+    if (recovered || detail?.references != null) void mutateDetail()
     else void retryReferences()
-  }, [detail?.references, mutateDetail, retryReferences])
+  }, [recovered, detail?.references, mutateDetail, retryReferences])
   const acceptRecoveredReferences = useCallback((data: Pick<JournalEntryDetailRead, 'references' | 'owned_by'>) => {
-    void mutateDetail(current => {
-      const existing = current ?? seed
-      return existing ? { ...existing, ...data } : undefined
-    }, { revalidate: false })
-  }, [mutateDetail, seed])
+    setRecovery({ key: detailKey, detail, retried, data })
+  }, [detailKey, detail, retried])
   const [attachmentsRead, setAttachmentsRead] = useState(false)
   const onAttachmentsRead = useCallback(() => setAttachmentsRead(true), [])
   // The width the underlag panel takes beside the verifikat: the person's, as
@@ -234,7 +238,7 @@ export default function JournalEntryDetail({ id, initialCompanyId, initialData }
   const documentSplit = useDocumentSplit()
   // The object the verifikat books (an invoice, a periodisering, ...), from
   // the references GET: Vänd and Rätta lead with its own action first.
-  const owner = detail?.owned_by ?? retried?.owned_by ?? null
+  const owner = recovered ? recovered.owned_by ?? null : detail?.owned_by ?? retried?.owned_by ?? null
   const [ownedIntent, setOwnedIntent] = useState<'reverse' | 'correct_lines' | 'correct_date' | null>(null)
   const [editingNotes, setEditingNotes] = useState(false)
   const [notesValue, setNotesValue] = useState('')
