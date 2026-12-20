@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { compareBooked } from '@/components/common/BookedBalanceMark'
-import { balanceLines, listedOrCachedBalance, skattekontoShownBalance } from '../listed-balance'
+import { balanceLines, listedOrCachedBalance, listedOrCachedSnapshot, skattekontoShownBalance } from '../listed-balance'
 
 describe('listedOrCachedBalance', () => {
   it('takes the listed balance over a stale cached one, so a newer inflow is not shown as a match', () => {
@@ -65,5 +65,20 @@ describe('balanceLines', () => {
   it('lists only the known ones, and never merges them, when one is missing', () => {
     expect(balanceLines(1000, 1000, null)).toEqual([{ kind: 'booked', amount: 1000 }, { kind: 'own', amount: 1000 }])
     expect(balanceLines(null, null, undefined)).toEqual([])
+  })
+})
+
+describe('balance read time follows its amount', () => {
+  const cached = { balance: 100, balance_updated_at: '2026-12-19T10:00:00Z' }
+  it('uses the refreshed amount and time while the account cache is stale', () => {
+    expect(listedOrCachedSnapshot({ balance: 150, booked: 100, balanceAt: '2026-12-20T10:00:00Z' }, cached))
+      .toEqual({ balance: 150, balanceAt: '2026-12-20T10:00:00Z' })
+  })
+  it('does not attach the cache time to an undated or empty refreshed balance', () => {
+    expect(listedOrCachedSnapshot({ balance: null, booked: 100 }, cached)).toEqual({ balance: null, balanceAt: null })
+    expect(listedOrCachedSnapshot({ balance: 150, booked: 100 }, cached)).toEqual({ balance: 150, balanceAt: null })
+  })
+  it('uses the cached pair before a refresh arrives', () => {
+    expect(listedOrCachedSnapshot(undefined, cached)).toEqual({ balance: 100, balanceAt: cached.balance_updated_at })
   })
 })

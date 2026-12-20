@@ -1,6 +1,7 @@
 /** One account's entry in Konton's balance list: the bank's figure and the books' figure, read together. */
 export interface ListedBalance {
   balance: number | null
+  balanceAt?: string | null
   booked: number | null
   /** The booked balance plus what is open on the account (Konton's balance_with_unbooked), when read. */
   withUnbooked?: number | null
@@ -45,4 +46,11 @@ export function balanceLines(booked: number | null | undefined, own: number | nu
   if (own != null) lines.push({ kind: 'own', amount: own })
   if (synced != null && (own == null || Math.abs(synced - own) >= 0.005)) lines.push({ kind: 'synced', amount: synced })
   return lines
+}
+
+/** Select the amount and its read time from the same refresh, including the cached fallback. */
+export function listedOrCachedSnapshot(listed: ListedBalance | undefined, cached: { balance?: number | null; balance_updated_at?: string | null }): { balance: number | null; balanceAt: string | null } {
+  return listed
+    ? { balance: listed.balance, balanceAt: listed.balanceAt ?? null }
+    : { balance: cached.balance ?? null, balanceAt: cached.balance_updated_at ?? null }
 }
