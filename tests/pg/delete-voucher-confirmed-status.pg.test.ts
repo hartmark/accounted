@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { insertAuthUser, insertCompany, insertCompanyMember, insertFiscalPeriod, insertDraftJournalEntry, insertPostedJournalEntry, insertBalancedLines } from '@/tests/pg/fixtures'
 import { getPool, withUserContext } from '@/tests/pg/setup'
@@ -47,6 +48,13 @@ describe('delete_last_voucher confirmed status', () => {
       await posting.query('ROLLBACK')
       posting.release()
     }
+  })
+
+  it('refuses a confirmed deletion when no company-scoped row could be locked', async () => {
+    const w = await world()
+    await expect(withUserContext(w.userId, client => client.query(
+      'SELECT public.delete_last_voucher($1::uuid, $2::uuid, $3::text)', [w.companyId, randomUUID(), 'draft'],
+    ))).rejects.toMatchObject({ code: 'PT409', message: 'JOURNAL_ENTRY_STATUS_CHANGED' })
   })
 
   it.each(['draft', null])('preserves draft deletion with expected status %s', async expected => {

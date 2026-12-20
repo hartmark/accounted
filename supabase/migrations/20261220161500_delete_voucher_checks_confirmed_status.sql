@@ -14,7 +14,7 @@ BEGIN
   WHERE id = p_entry_id AND company_id = p_company_id
   FOR UPDATE;
 
-  IF p_expected_status IS NOT NULL AND v_status IS NOT NULL AND v_status <> p_expected_status THEN
+  IF p_expected_status IS NOT NULL AND (v_status IS NULL OR v_status <> p_expected_status) THEN
     RAISE EXCEPTION USING ERRCODE = 'PT409', MESSAGE = 'JOURNAL_ENTRY_STATUS_CHANGED';
   END IF;
 
