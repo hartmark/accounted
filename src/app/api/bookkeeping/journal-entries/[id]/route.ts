@@ -56,8 +56,12 @@ export const GET = withRouteContext<{ params: Promise<{ id: string }> }>(
 
 export const DELETE = withRouteContext<{ params: Promise<{ id: string }> }>(
   'bookkeeping.journal_entry.delete',
-  async (_request, { supabase, companyId, user, log, requestId }, { params }) => {
+  async (request, { supabase, companyId, user, log, requestId }, { params }) => {
     const { id } = await params
+    // The status the person confirmed the delete for (draft or posted). A page
+    // that showed a stale voucher (a draft posted meanwhile) must not delete
+    // what it no longer shows.
+    const expectedStatus = new URL(request.url).searchParams.get('expected_status')
 
   // Registers that hang on a verifikat live outside the GL, and their FKs are
   // ON DELETE SET NULL: without a revert they keep asserting a verifikat that
@@ -77,11 +81,18 @@ export const DELETE = withRouteContext<{ params: Promise<{ id: string }> }>(
   // or the document re-anchoring that hang on them.
   const { data: entryBefore, error: entryBeforeError } = await supabase
     .from('journal_entries')
-    .select('id, source_type, source_id, import_batch_id, reverses_id')
+    .select('id, status, source_type, source_id, import_batch_id, reverses_id')
     .eq('id', id)
     .eq('company_id', companyId)
     .maybeSingle()
   if (entryBeforeError) return errorResponse(dbError(entryBeforeError, 'Journal entry'), log, { requestId })
+
+  if (expectedStatus && entryBefore && entryBefore.status !== expectedStatus) {
+    return errorResponseFromCode('JOURNAL_ENTRY_STATUS_CHANGED', log, {
+      requestId,
+      details: { entry_id: id, status: entryBefore.status },
+    })
+  }
 
   // An SIE-imported verifikat, or the storno of an undone SIE import, is
   // never deletable: the database refuses it (retain_sie_batch_entry,
@@ -121,12 +132,16 @@ export const DELETE = withRouteContext<{ params: Promise<{ id: string }> }>(
     .eq('journal_entry_id', id)
   if (linkedDocsError) return errorResponse(dbError(linkedDocsError, 'Linked documents'), log, { requestId })
 
-  const { data, error } = await supabase.rpc('delete_last_voucher', {
+  const { data, error } = await supabase.rpc(expectedStatus ? 'delete_last_voucher_if_status' : 'delete_last_voucher', {
     p_company_id: companyId,
     p_entry_id: id,
+    ...(expectedStatus ? { p_expected_status: expectedStatus } : {}),
   })
 
   if (error) {
+    if (error.code === 'PT409' && conflictCode(error.message) === 'JOURNAL_ENTRY_STATUS_CHANGED') {
+      return errorResponseFromCode('JOURNAL_ENTRY_STATUS_CHANGED', log, { requestId, details: { entry_id: id } })
+    }
     // The same refusals raised by the triggers themselves (the state changed
     // since the read above): an expected answer, not a failure.
     const raisedBlock = sieDeleteBlockFromDbError(error)

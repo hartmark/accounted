@@ -1,11 +1,13 @@
 'use client'
 
+import type { FetchAccountRef } from '@/lib/cash-accounts/labels'
 import { useRouter } from 'next/navigation'
 import type { ReactNode } from 'react'
 import { useTranslations } from 'next-intl'
 import { ArrowPathIcon, ArrowUpTrayIcon, ChevronDownIcon, PlusIcon } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import { PageHeader } from '@/components/ui/page-header'
+import { HelpPopover } from '@/components/ui/help-popover'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -19,6 +21,11 @@ import { useAgeFormatter } from '@/components/transactions/BankSyncStatusChip'
 interface TransactionStatusBarProps {
   children?: ReactNode
   onOpenCreateDialog: () => void
+  fetchAccounts?: FetchAccountRef[]
+  onSyncAccount?: (account: FetchAccountRef) => void
+  fileAccounts?: Array<{ id: string; name: string }>
+  onSyncFile?: (account: { id: string; name: string }) => void
+  connectedInView?: boolean
 }
 
 /**
@@ -30,9 +37,15 @@ interface TransactionStatusBarProps {
 export default function TransactionStatusBar({
   onOpenCreateDialog,
   children,
+  fetchAccounts = [],
+  onSyncAccount,
+  fileAccounts = [],
+  onSyncFile,
+  connectedInView = true,
 }: TransactionStatusBarProps) {
   const { canWrite } = useCanWrite()
   const t = useTranslations('transactions')
+  const tSync = useTranslations('bank_sync_fetch')
   const router = useRouter()
   const { connections, hasBankSync, syncAll, lastSyncedAt, isBusy } = useBankSync()
   const formatAge = useAgeFormatter()
@@ -40,10 +53,21 @@ export default function TransactionStatusBar({
   // "Synka bank nu" only renders once a bank is actually connected and the
   // plan includes PSD2 sync; for a connected company without the plan the
   // footer status chip ('paused') carries the upgrade link.
-  const showSync = hasBankSync && (connections?.length ?? 0) > 0
+  const showSync = connectedInView && hasBankSync && (connections?.length ?? 0) > 0
 
   return (
-    <PageHeader title={t('page_title')} action={<>
+    <PageHeader
+      title={t('page_title')}
+      // What the three balances in the source picker mean (its rows only name them).
+      help={
+        <HelpPopover>
+          <p>{t('help_balances_intro')}</p>
+          <p className="mt-2">{t('help_balances_booked')}</p>
+          <p className="mt-2">{t('help_balances_own')}</p>
+          <p className="mt-2">{t('help_balances_synced')}</p>
+        </HelpPopover>
+      }
+      action={<>
         {children}
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
@@ -72,6 +96,24 @@ export default function TransactionStatusBar({
                 </span>
               </DropdownMenuItem>
             )}
+            {fetchAccounts.map(account => (
+              <DropdownMenuItem key={`fetch:${account.id}`} disabled={!canWrite} onSelect={() => onSyncAccount?.(account)} className="h-auto items-start py-1.5">
+                <ArrowPathIcon className="mt-0.5 h-4 w-4 shrink-0" />
+                <span className="flex flex-col">
+                  <span>{tSync('sync_account', { account: account.name })}</span>
+                  <span className="text-xs text-muted-foreground">{tSync('sync_account_desc')}</span>
+                </span>
+              </DropdownMenuItem>
+            ))}
+            {fileAccounts.map(account => (
+              <DropdownMenuItem key={`file:${account.id}`} disabled={!canWrite} onSelect={() => onSyncFile?.(account)} className="h-auto items-start py-1.5">
+                <ArrowUpTrayIcon className="mt-0.5 h-4 w-4 shrink-0" />
+                <span className="flex flex-col">
+                  <span>{tSync('sync_file', { account: account.name })}</span>
+                  <span className="text-xs text-muted-foreground">{tSync('sync_file_desc')}</span>
+                </span>
+              </DropdownMenuItem>
+            ))}
             <DropdownMenuItem
               // Straight to the bank-file step: the row's own description says
               // "CSV- eller SIE-fil från banken", so the chooser in between is

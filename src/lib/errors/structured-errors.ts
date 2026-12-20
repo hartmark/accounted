@@ -520,6 +520,12 @@ const BOOKKEEPING: Record<string, StructuredErrorEntry> = {
       resource: 'Accounted://period/active',
     },
   },
+  INVOICE_PAYEE_CHANGED: {
+    httpStatus: 409,
+    message_sv: 'Fakturans betalkonto ändrades eller togs bort medan fakturan skickades. Inget skickades och fakturan är kvar som utkast. Skicka igen så används det konto som gäller nu.',
+    message_en: "The invoice's payment account changed or was removed while it was being sent. Nothing was sent and the invoice is still a draft. Send it again to use the account that applies now.",
+    retryable: true,
+  },
   JOURNAL_ENTRY_NOT_FOUND: {
     httpStatus: 404,
     message_sv: 'Verifikationen kunde inte hittas.',
@@ -529,6 +535,12 @@ const BOOKKEEPING: Record<string, StructuredErrorEntry> = {
     httpStatus: 409,
     message_sv: 'Ett utkast har inget verifikationsnummer än. Bokför det, sedan kan verifikationen laddas ner som PDF.',
     message_en: 'A draft has no voucher number yet. Post it, then the entry can be downloaded as a PDF.',
+    retryable: false,
+  },
+  JOURNAL_ENTRY_STATUS_CHANGED: {
+    httpStatus: 409,
+    message_sv: 'Verifikationen har ändrats sedan du öppnade den (ett utkast kan ha bokförts). Inget raderades. Sidan läses in på nytt.',
+    message_en: 'The entry changed after you opened it (a draft may have been posted). Nothing was deleted. The page reloads it.',
     retryable: false,
   },
   CANNOT_REVERSE_NON_POSTED: {
@@ -6708,6 +6720,13 @@ const BANK_FILE: Record<string, StructuredErrorEntry> = {
       'Filen ser ut som ett skattekontoutdrag från Skatteverket. Använd Skattekonto-importen i stället.',
     message_en:
       'This file looks like a Skatteverket tax account statement. Use the skattekonto import instead.',
+  },
+  BANK_FILE_PDF_UNSUPPORTED: {
+    httpStatus: 400,
+    message_sv:
+      'PDF-filen är inget kontoutdrag som kan läsas. Som PDF läses bara Bokio Företagskontos kontoutdrag; exportera annars kontoutdraget som CSV, Excel eller camt.053 från banken.',
+    message_en:
+      'This PDF is not a statement that can be read. Only Bokio Företagskonto statements are read as PDF; otherwise export the statement as CSV, Excel or camt.053 from the bank.',
   },
   BANK_FILE_DEPOSIT_SPEC_DETECTED: {
     httpStatus: 400,
@@ -15383,6 +15402,7 @@ const NODE_SYSTEM: Record<string, StructuredErrorEntry> = {
 // registered name becomes the response code (see conflictCode) instead of
 // the catch-all CONFLICT, whose "reload the page" advice fits only some.
 const DB_CONFLICTS = {
+  JOURNAL_ENTRY_STATUS_CHANGED: BOOKKEEPING.JOURNAL_ENTRY_STATUS_CHANGED,
   BANK_BOOKING_SETTLEMENT_CHANGED: {
     httpStatus: 409,
     message_sv:
@@ -16106,6 +16126,11 @@ const PAYMENT_ORDERS: Record<string, StructuredErrorEntry> = {
     message_sv: 'Välj minst en faktura eller betalning.',
     message_en: 'Select at least one invoice or payment.',
   },
+  PAYMENT_ORDER_NOT_ARCHIVABLE: {
+    httpStatus: 409,
+    message_sv: 'Bara avbrutna betalningar kan tas bort från listan. Uppdatera sidan och försök igen.',
+    message_en: 'Only cancelled payments can be removed from the list. Refresh and try again.',
+  },
   PAYMENT_ORDER_NOT_FOUND: {
     httpStatus: 404,
     message_sv: 'Betalningen hittades inte.',
@@ -16165,6 +16190,11 @@ const PAYMENT_ORDERS: Record<string, StructuredErrorEntry> = {
         'Nothing was created or sent. Send the request again with cash_account_id set to details.suggested_cash_account_id, the company\'s PlusGiro account. null: none is connected; a person connects it under Settings → Connections, or pays in Nordea\'s own app (for the skattekonto, details.payment has the OCR number, amount and day). Approved payments (details.payment_order_ids) are cancelled and prepared again from that account.',
     },
   },
+  PAYMENT_TRANSFER_REVIEW_REQUIRED: {
+    httpStatus: 409,
+    message_sv: 'Betalningens uppgifter och kontokopplingar behöver granskas och bekräftas igen innan du godkänner.',
+    message_en: 'Review and confirm the payment details and account mappings again before approving.',
+  },
   // lib/payments/bank-days.ts: the provider takes a day at most twelve months
   // ahead, and refuses the payment for good when it is sent with a later one.
   PAYMENT_DATE_TOO_FAR_AHEAD: {
@@ -16176,6 +16206,7 @@ const PAYMENT_ORDERS: Record<string, StructuredErrorEntry> = {
       description:
         'Nothing was created, moved or sent. details.latest_execution_date is the last day the bank takes today. Accounted never moves a payment to another day by itself: ask the person whether to pay earlier, or prepare the payment again when its day is at most twelve months away. An approved payment (details.payment_order_ids) stays approved and can be signed then.',
     },
+
   },
   PAYMENT_ORDERS_PAYEE_CONFIRMATION_REQUIRED: {
     httpStatus: 409,

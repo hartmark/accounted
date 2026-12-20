@@ -407,7 +407,12 @@ const KNOWN_STALE_ON_CONFLICT: Record<string, string> = {}
 // built per search, one between-range per converted amount
 // (paymentRowFilters); the only column it names, amount, is a literal in the
 // kronor branch's .in() beside it, which the scanner reads.
-const UNRESOLVED_CEILING = 479
+// Reference stack adds +2 for the payout recipients route
+// (app/api/payments/northmill/recipients/route.ts): one account object both
+// looks the recipient up and is stored with it, so the two cannot differ; +1
+// for the Northmill sync (lib/payments/northmill/sync.ts), which stores the
+// bank payment as the instruction it read.
+const UNRESOLVED_CEILING = 482
 
 /**
  * Floor on statically resolved column references. Guards the guard: if a change
