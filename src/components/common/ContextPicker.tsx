@@ -15,6 +15,8 @@ export interface ContextPickerItem {
   annotation?: string
   /** An account row: its balance against the books (a check, or the booked amount when it differs). */
   booked?: BookedComparison
+  /** A quieter line under the annotation, e.g. when the balance in it was read. */
+  annotationDetail?: string
   disabled?: boolean
 }
 
@@ -174,7 +176,7 @@ export function ContextPicker({
                     setOpen(false)
                   }}
                   className={cn(
-                    'flex min-h-7.5 w-full items-center gap-2 rounded-md px-2.5 text-left text-[13px] transition-colors duration-150',
+                    'flex min-h-7.5 w-full items-center gap-2 rounded-md px-2.5 py-1 text-left text-[13px] transition-colors duration-150',
                     item.disabled
                       ? 'text-muted-foreground/60 cursor-not-allowed'
                       : item.id === value
@@ -184,8 +186,11 @@ export function ContextPicker({
                 >
                   <span className="min-w-0 flex-1 truncate">{item.label}</span>
                   {item.annotation && (
-                    <span className="flex-shrink-0 text-[12px] text-muted-foreground">
+                    <span className="flex-shrink-0 text-right text-[12px] text-muted-foreground">
                       {item.annotation}
+                      {item.annotationDetail && (
+                        <span className="block text-[11px] font-normal">{item.annotationDetail}</span>
+                      )}
                     </span>
                   )}
                   {item.booked && <BookedBalanceMark comparison={item.booked} />}
