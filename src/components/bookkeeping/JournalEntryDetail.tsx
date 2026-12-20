@@ -1,7 +1,7 @@
 'use client'
 import { isLedgerCurrency } from '@/lib/bookkeeping/currency-utils'
 
-import { useState, useCallback, useRef } from 'react'
+import { useState, useCallback, useRef, useMemo } from 'react'
 import useSWR, { unstable_serialize, useSWRConfig } from 'swr'
 import { useRouter } from 'next/navigation'
 import Link from 'next/link'
@@ -120,7 +120,7 @@ export default function JournalEntryDetail({ id, initialCompanyId, initialData }
   const tAccruals = useTranslations('accruals')
   const { format: attribute } = useAttribution()
   const seed = company?.id === initialCompanyId ? initialData : undefined
-  const detailKey = company?.id ? ['journal-entry-detail', company.id, id] : null
+  const detailKey = useMemo(() => company?.id ? ['journal-entry-detail', company.id, id] : null, [company?.id, id])
   // A cached read from an earlier visit is older than the server's seed: that one is read again,
   // and so is a cached failure, which would otherwise sit beside the fresh seed as a failed refresh.
   const { cache } = useSWRConfig()
@@ -272,7 +272,8 @@ export default function JournalEntryDetail({ id, initialCompanyId, initialData }
       if (res.ok) {
         // After a failed refresh only a full read may clear the warning: the note alone says
         // nothing about the rest of the cached voucher.
-        if (detailError) await fetchData()
+        const cachedDetailError = detailKey ? cache.get(unstable_serialize(detailKey))?.error : undefined
+        if (detailError || cachedDetailError) await fetchData()
         else await mutateDetail(current => {
           const existing = current ?? detail
           return existing ? { ...existing, entry: { ...existing.entry, notes: value || null } } : existing
@@ -292,7 +293,7 @@ export default function JournalEntryDetail({ id, initialCompanyId, initialData }
     } finally {
       setSavingNotes(false)
     }
-  }, [id, toast, t, mutateDetail, detail, detailError, fetchData])
+  }, [id, toast, t, mutateDetail, detail, detailError, fetchData, cache, detailKey])
 
   // Open the confirm dialog and fetch the predicted voucher number, in the
   // draft's own period and series. The prediction is indicative (numbers are
