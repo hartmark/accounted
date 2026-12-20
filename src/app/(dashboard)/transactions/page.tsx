@@ -46,7 +46,7 @@ import { isOpenSkattekontoRow, skattekontoRowsInBooks } from '@/lib/skatteverket
 import { bookSkattekontoRows, splitSkattekontoBulk } from '@/lib/skatteverket/skattekonto-bulk-book'
 import { CategoryPopover } from '@/components/transactions/CategoryPopover'
 import { compareBooked } from '@/components/common/BookedBalanceMark'
-import { listedOrCachedBalance, type ListedBalance } from '@/lib/cash-accounts/listed-balance'
+import { listedOrCachedSnapshot, type ListedBalance } from '@/lib/cash-accounts/listed-balance'
 import { onBankSyncUpdated } from '@/lib/transactions/bank-sync-signal'
 import { cashAccountKontoLabel, cashAccountLogoUrl } from '@/lib/cash-accounts/labels'
 import { oldestBalanceRead } from '@/lib/cash-accounts/balance-read-at'
@@ -315,9 +315,10 @@ const refreshListedBalances = () => void globalMutate(LISTED_BALANCES_KEY)
 async function fetchListedBalances(url: string): Promise<Map<string, ListedBalance>> {
   const res = await fetch(url)
   if (!res.ok) throw new Error(`${url} ${res.status}`)
-  const json = (await res.json()) as { data?: { accounts?: Array<{ account_key: string; balance?: number | null; booked_balance?: number | null }> } }
+  const json = (await res.json()) as { data?: { accounts?: Array<{ account_key: string; balance?: number | null; balance_at?: string | null; booked_balance?: number | null }> } }
   return new Map((json.data?.accounts ?? []).map((a) => [a.account_key, {
     balance: a.balance == null ? null : Number(a.balance),
+    balanceAt: a.balance_at ?? null,
     booked: a.booked_balance == null ? null : Number(a.booked_balance),
   }]))
 }
@@ -1003,10 +1004,11 @@ export default function TransactionsPage() {
   useEffect(() => onBankSyncUpdated(refreshListedBalances), [])
   // Once an account's entry is here its balance is the one shown and compared with its booked
   // balance: both come from one read, while the cash-account cache can lag behind.
-  const balanceOf = useCallback(
-    (account: { id: string; balance?: number | null }) => listedOrCachedBalance(listedBalances?.get(`bank:${account.id}`), account.balance),
+  const balanceSnapshotOf = useCallback(
+    (account: { id: string; balance?: number | null; balance_updated_at?: string | null }) => listedOrCachedSnapshot(listedBalances?.get(`bank:${account.id}`), account),
     [listedBalances],
   )
+  const balanceOf = useCallback((account: { id: string; balance?: number | null }) => balanceSnapshotOf(account).balance, [balanceSnapshotOf])
   const sekBalances = useMemo(() => cashAccounts.filter(
     (a) => a.enabled && a.currency === 'SEK' && balanceOf(a) != null && (a.kind ?? 'bank') === 'bank',
   ), [cashAccounts, balanceOf])
@@ -1047,7 +1049,7 @@ export default function TransactionsPage() {
         label: t('source_all_label'),
         annotation: totalSourceBalance != null ? formatCurrency(totalSourceBalance) : undefined,
         booked: compareBooked(totalSourceBalance, totalBookedBalance, (n) => formatCurrency(n)),
-        annotationDetail: totalSourceBalance != null ? readAtLine(oldestBalanceRead(sekBalances)) : undefined,
+        annotationDetail: totalSourceBalance != null ? readAtLine(oldestBalanceRead(sekBalances.map(account => ({ balance_updated_at: balanceSnapshotOf(account).balanceAt })))) : undefined,
       },
     ]
     for (const account of cashAccounts) {
@@ -1057,7 +1059,7 @@ export default function TransactionsPage() {
         // An archived account's last bank balance is history, not a balance: none shown.
         annotation: account.enabled && balanceOf(account) != null ? formatCurrency(balanceOf(account) ?? 0, account.currency) : undefined,
         booked: account.enabled ? compareBooked(balanceOf(account), listedBalances?.get(`bank:${account.id}`)?.booked, (n) => formatCurrency(n, account.currency)) : undefined,
-        annotationDetail: account.enabled ? readAtLine(account.balance_updated_at) : undefined,
+        annotationDetail: account.enabled ? readAtLine(balanceSnapshotOf(account).balanceAt) : undefined,
       })
     }
     if (cashAccounts.length === 0 && showSkvSource) {
@@ -1076,7 +1078,7 @@ export default function TransactionsPage() {
       })
     }
     return items
-  }, [cashAccounts, errorLocale, sekBalances, hasUnassignedBankRows, skvNeedsReconnect, skvRows.length, t, totalSourceBalance, totalBookedBalance, balanceOf, listedBalances])
+  }, [cashAccounts, errorLocale, sekBalances, hasUnassignedBankRows, skvNeedsReconnect, skvRows.length, t, totalSourceBalance, totalBookedBalance, balanceOf, balanceSnapshotOf, listedBalances])
 
   // What the page actually filters by. A narrowed filter whose source is not
   // (yet) among the items, because cash accounts / skv rows / transactions
