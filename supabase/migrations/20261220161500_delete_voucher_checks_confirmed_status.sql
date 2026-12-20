@@ -1,6 +1,6 @@
 -- Keep the confirmed status check and the existing deletion in one transaction.
--- The two-argument overload retains its contract for callers without an expected status.
-CREATE FUNCTION public.delete_last_voucher(p_company_id uuid, p_entry_id uuid, p_expected_status text)
+-- The two-argument RPC retains its contract for callers without an expected status.
+CREATE FUNCTION public.delete_last_voucher_if_status(p_company_id uuid, p_entry_id uuid, p_expected_status text)
 RETURNS jsonb
 LANGUAGE plpgsql
 SECURITY INVOKER
@@ -23,5 +23,5 @@ BEGIN
 END;
 $function$;
 
-REVOKE ALL ON FUNCTION public.delete_last_voucher(uuid, uuid, text) FROM PUBLIC, anon;
-GRANT EXECUTE ON FUNCTION public.delete_last_voucher(uuid, uuid, text) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.delete_last_voucher_if_status(uuid, uuid, text) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.delete_last_voucher_if_status(uuid, uuid, text) TO authenticated, service_role;
