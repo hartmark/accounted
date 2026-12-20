@@ -1,9 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import { makeInvoice } from '@/tests/helpers'
-import { buildInvoiceCopyInitial, canCopyInvoice } from '@/lib/invoices/copy-invoice'
-import type { InvoiceItem } from '@/types'
+import {
+  buildInvoiceCopyInitial,
+  canCopyInvoice,
+  carriedInvoiceVat,
+  statedInvoiceVat,
+  type InvoiceCopySource,
+} from '@/lib/invoices/copy-invoice'
 
-function makeItem(overrides: Partial<InvoiceItem> = {}): InvoiceItem {
+type CopyItem = InvoiceCopySource['items'][number]
+
+function makeItem(overrides: Partial<CopyItem> = {}): CopyItem {
   return {
     id: 'item-1',
     invoice_id: 'invoice-1',
@@ -39,6 +46,7 @@ describe('canCopyInvoice', () => {
 
   it('rejects a räntefaktura: a copy would charge the same interest again', () => {
     expect(canCopyInvoice(makeInvoice({ status: 'paid', is_late_interest_invoice: true }))).toBe(false)
+    expect(canCopyInvoice(makeInvoice({ status: 'paid', vat_treatment_override: 'outside_scope' }))).toBe(false)
   })
 })
 
@@ -62,6 +70,7 @@ describe('buildInvoiceCopyInitial', () => {
     const first = makeItem({
       sort_order: 1,
       article_id: 'article-1',
+      article: { active: true },
       revenue_account: '3041',
       deduction_type: 'rot',
       labor_hours: 2,
@@ -89,7 +98,7 @@ describe('buildInvoiceCopyInitial', () => {
     })
     expect(copy.items.map((item) => item.description)).toEqual(['First row', 'Consulting'])
     expect(copy.items[1]).toMatchObject({
-      article_id: null,
+      article_id: 'article-1',
       revenue_account: '3041',
       deduction_type: 'rot',
       labor_hours: 2,
@@ -108,7 +117,25 @@ describe('buildInvoiceCopyInitial', () => {
     expect(copy).not.toHaveProperty('payment_link_url')
     expect(copy).not.toHaveProperty('journal_entry_id')
     expect(copy).not.toHaveProperty('status')
-    expect(copy.domestic_reverse_charge).toBe(false)
+    expect(copy.vat_statement).toBeNull()
+  })
+
+  it('links a row to its article only while the article is active, and keeps its text and price either way', () => {
+    const row = { article_id: 'article-1', description: 'Support, quarter 4', unit_price: 4500 }
+    const copy = buildInvoiceCopyInitial({
+      ...makeInvoice({ status: 'paid' }),
+      items: [
+        makeItem({ ...row, sort_order: 0, article: { active: true } }),
+        makeItem({ ...row, sort_order: 1, article: { active: false } }),
+        // Not readable by this company, or the row never had one.
+        makeItem({ ...row, sort_order: 2, article: null }),
+        makeItem({ ...row, sort_order: 3, article_id: null, article: null }),
+      ],
+    })
+    expect(copy.items.map((item) => item.article_id)).toEqual(['article-1', null, null, null])
+    for (const item of copy.items) {
+      expect(item).toMatchObject({ description: 'Support, quarter 4', unit_price: 4500 })
+    }
   })
 
   it('leaves öresavrundning to the company setting of today, not the source\'s own day', () => {
@@ -135,20 +162,68 @@ describe('buildInvoiceCopyInitial', () => {
     expect(copy.items.map((item) => item.amount_only)).toEqual([true, false])
   })
 
-  it('keeps a stated domestic reverse charge for construction services, and only that statement (crm#1007)', () => {
+  it('keeps what the source states about its own VAT', () => {
     const items = [makeItem({ vat_rate: 0 })]
     const construction = buildInvoiceCopyInitial({
       ...makeInvoice({ vat_treatment: 'reverse_charge_domestic', vat_treatment_override: 'reverse_charge_domestic' }),
       items,
     })
-    expect(construction.domestic_reverse_charge).toBe(true)
+    expect(construction.vat_statement).toEqual({ vat_treatment: 'reverse_charge_domestic', delivery_country: null })
 
-    // A goods export stated through the API is not something the editor can
-    // show, so the copy starts from the customer's own treatment.
     const goodsExport = buildInvoiceCopyInitial({
       ...makeInvoice({ vat_treatment: 'export', vat_treatment_override: 'export', delivery_country: 'NO' }),
       items,
     })
-    expect(goodsExport.domestic_reverse_charge).toBe(false)
+    expect(goodsExport.vat_statement).toEqual({ vat_treatment: 'export', delivery_country: 'NO' })
+  })
+})
+
+describe('statedInvoiceVat', () => {
+  it('is null where the customer decides, the services treatments included', () => {
+    expect(statedInvoiceVat({})).toBeNull()
+    expect(statedInvoiceVat({ vat_treatment_override: 'export', delivery_country: null })).toBeNull()
+    expect(statedInvoiceVat({ vat_treatment_override: 'reverse_charge', delivery_country: null })).toBeNull()
+  })
+
+  it('keeps a country stated without a treatment, and Swedish VAT on purpose', () => {
+    expect(statedInvoiceVat({ delivery_country: 'NO' })).toEqual({ vat_treatment: null, delivery_country: 'NO' })
+    expect(statedInvoiceVat({ vat_treatment_override: 'standard' })).toEqual({
+      vat_treatment: 'standard',
+      delivery_country: null,
+    })
+  })
+})
+
+describe('carriedInvoiceVat', () => {
+  const goods = { customer_id: 'a', vat_statement: { vat_treatment: 'export', delivery_country: 'NO' } as const }
+
+  it('keeps the statement for the same customer and asks for another', () => {
+    expect(carriedInvoiceVat(goods, 'a', null)).toEqual({ kind: 'stated', pair: goods.vat_statement })
+    expect(carriedInvoiceVat(goods, 'b', null)).toEqual({ kind: 'choose' })
+  })
+
+  it('an answer counts only for the customer it was given for', () => {
+    const answer = { customer_id: 'b', delivery_country: 'DE' }
+    expect(carriedInvoiceVat(goods, 'b', answer)).toEqual({
+      kind: 'stated',
+      pair: { vat_treatment: null, delivery_country: 'DE' },
+    })
+    expect(carriedInvoiceVat(goods, 'c', answer)).toEqual({ kind: 'choose' })
+    expect(carriedInvoiceVat(goods, 'a', answer)).toEqual({ kind: 'stated', pair: goods.vat_statement })
+    expect(carriedInvoiceVat(goods, 'a', { customer_id: 'a', delivery_country: null })).toEqual({ kind: 'customer' })
+  })
+
+  it('drops Swedish VAT stated for the old customer', () => {
+    const standard = { customer_id: 'a', vat_statement: { vat_treatment: 'standard', delivery_country: null } as const }
+    expect(carriedInvoiceVat(standard, 'a', null)).toMatchObject({ kind: 'stated' })
+    expect(carriedInvoiceVat(standard, 'b', null)).toEqual({ kind: 'customer' })
+  })
+
+  it('leaves byggtjänst to its checkbox and outside_scope to the räntefaktura', () => {
+    for (const treatment of ['reverse_charge_domestic', 'outside_scope'] as const) {
+      const source = { customer_id: 'a', vat_statement: { vat_treatment: treatment, delivery_country: null } }
+      expect(carriedInvoiceVat(source, 'a', null)).toEqual({ kind: 'customer' })
+    }
+    expect(carriedInvoiceVat({ customer_id: 'a', vat_statement: null }, 'b', null)).toEqual({ kind: 'customer' })
   })
 })

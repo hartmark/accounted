@@ -4,6 +4,8 @@ import { loadBooksFindings } from '../findings'
 import type { SupabaseClient } from '@supabase/supabase-js'
 
 vi.mock('@/lib/onboarding/ai-clients.server', () => ({ loadAiConnection: vi.fn().mockResolvedValue({ connected: false, clients: [] }) }))
+const hasOwnEntry = vi.hoisted(() => vi.fn(async () => false))
+vi.mock('@/lib/bookkeeping/own-entries', () => ({ hasOwnEntry }))
 const { supabase, enqueue, reset } = createQueuedMockSupabase()
 const client = supabase as unknown as SupabaseClient
 
@@ -17,10 +19,11 @@ function enqueueReads(overrides: {
   summary?: unknown
   underlag?: unknown
   revenueAccounts?: unknown[]
+  bank?: unknown[]
 } = {}) {
   enqueue({ data: null, count: overrides.entries ?? 1 })
   enqueue({ data: [PERIOD] })
-  enqueue({ count: 0 }); enqueue({ count: 0 }); enqueue({ data: [] }); enqueue({ count: 0 })
+  enqueue({ count: 0 }); enqueue({ count: 0 }); enqueue({ data: overrides.bank ?? [] }); enqueue({ count: 0 })
   enqueue({ data: overrides.skv ?? [] }); enqueue({ data: [] }); enqueue({ data: [{ entry_date: '2026-06-30' }] })
   enqueue({ data: 'summary' in overrides ? overrides.summary : EMPTY_SUMMARY })
   enqueue({ data: 'underlag' in overrides ? overrides.underlag : { ok: true, total_count: 0 } })
@@ -120,6 +123,31 @@ describe('findings figures', () => {
     })
     const findings = await loadBooksFindings(client, 'company-1', '2026-09-14', 'user-1')
     expect(findings.books.revenueAccountsNeedingVatCode).toEqual(['3040'])
+  })
+
+  it('says whether anything is booked here, apart from how many verifikat the books hold', async () => {
+    enqueueReads({ entries: 240 })
+    expect((await loadBooksFindings(client, 'company-1', '2026-09-14', 'user-1')).books).toMatchObject({ entries: 240, bookedHere: false })
+    expect(hasOwnEntry).toHaveBeenCalledWith(client, 'company-1')
+
+    hasOwnEntry.mockResolvedValueOnce(true)
+    enqueueReads({ entries: 241 })
+    expect((await loadBooksFindings(client, 'company-1', '2026-09-14', 'user-1')).books.bookedHere).toBe(true)
+  })
+
+  it('names the live bank among the connections, and says where one that is not finished stopped', async () => {
+    const waiting = { id: 'b-1', status: 'pending_selection', aggregator: 'open_payments', bank_name: 'Nordea' }
+    enqueueReads({ bank: [waiting] })
+    expect((await loadBooksFindings(client, 'company-1', '2026-09-14', 'user-1')).bank).toMatchObject({
+      connected: false,
+      bankName: null,
+      state: { kind: 'choose_accounts', bankName: 'Nordea', connection: { id: 'b-1', aggregator: 'open_payments' } },
+    })
+
+    enqueueReads({ bank: [waiting, { id: 'b-2', status: 'active', bank_name: 'SEB', last_sie_sweep: { auto_linked: 3 } }] })
+    expect((await loadBooksFindings(client, 'company-1', '2026-09-14', 'user-1')).bank).toMatchObject({
+      connected: true, bankName: 'SEB', state: { kind: 'active' }, sweep: { auto_linked: 3, suggested: 0, unmatched: 0 },
+    })
   })
 
   it('excludes inactive tax connections', async () => {

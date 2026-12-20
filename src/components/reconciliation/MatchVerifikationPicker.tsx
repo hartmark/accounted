@@ -14,7 +14,9 @@ import { isStrongMatch } from '@/lib/reconciliation/match-strength'
  * Map the endpoint's 0-1 match confidence (attached only when candidates are
  * ranked for a specific transaction) to a strength label, so the user can tell
  * an exact-amount hit from a fuzzy guess before vouching for an immutable
- * verifikat. Returns null when no confidence was attached.
+ * verifikat. Returns null when no confidence was attached, and for 0: the
+ * endpoint's answer for a verifikat no match rule picked, listed so it can be
+ * picked by hand. That is no hit, not a weak one.
  *
  * Chips mark exceptions (convention 5): a strong hit is the normal,
  * auto-selected case and renders as muted text; only the fuzzy guesses that
@@ -22,12 +24,18 @@ import { isStrongMatch } from '@/lib/reconciliation/match-strength'
  */
 function confidenceMark(
   confidence: number | undefined,
-): { label: string; variant: 'secondary' | 'outline' | null } | null {
-  if (confidence == null) return null
+): { label: string; variant: 'secondary' | null } | null {
+  if (!confidence) return null
   if (isStrongMatch(confidence)) return { label: 'Stark träff', variant: null }
-  if (confidence >= 0.6) return { label: 'Trolig träff', variant: 'secondary' }
-  return { label: 'Svag träff', variant: 'outline' }
+  return { label: 'Trolig träff', variant: 'secondary' }
 }
+
+/**
+ * The description and the marks after it. The description is what tells two
+ * verifikat apart, so it wraps and is never cut. On a phone the columns before
+ * it fill the row, so it takes the line below them.
+ */
+const DESCRIPTION_CELL = 'flex min-w-0 basis-full items-baseline sm:flex-1 sm:basis-0'
 
 /**
  * A posted journal entry line on a cash account (e.g. 1930) not yet linked to
@@ -122,30 +130,32 @@ export function MatchVerifikationPicker({
     const strength =
       (line.linked_transaction_count ?? 0) > 0 ? null : confidenceMark(line.confidence)
     return (
-      <div className="flex items-center gap-2 rounded-lg bg-secondary/40 px-3 py-2 text-sm bg-control shadow-raised">
+      <div className="flex flex-wrap items-center gap-x-2 rounded-lg bg-secondary/40 px-3 py-2 text-sm bg-control shadow-raised sm:flex-nowrap">
         <span className="font-mono text-xs shrink-0">{formatVoucher(line)}</span>
         <span className="text-muted-foreground shrink-0 tabular-nums">{formatDate(line.entry_date)}</span>
         <span className="tabular-nums shrink-0">{formatCurrency(amount)}</span>
-        <span className="truncate text-muted-foreground flex-1 min-w-0">{line.entry_description}</span>
-        {strength && (
-          strength.variant ? (
-            <Badge variant={strength.variant} className="shrink-0 text-xs">
-              {strength.label}
+        <span className={cn(DESCRIPTION_CELL, 'order-last gap-2 sm:order-none')}>
+          <span className="min-w-0 flex-1 break-words text-muted-foreground">{line.entry_description}</span>
+          {strength && (
+            strength.variant ? (
+              <Badge variant={strength.variant} className="shrink-0 text-xs">
+                {strength.label}
+              </Badge>
+            ) : (
+              <span className="shrink-0 text-xs text-muted-foreground">{strength.label}</span>
+            )
+          )}
+          {(line.linked_transaction_count ?? 0) > 0 && (
+            <Badge variant="secondary" className="shrink-0 text-xs">
+              Redan matchad
             </Badge>
-          ) : (
-            <span className="shrink-0 text-xs text-muted-foreground">{strength.label}</span>
-          )
-        )}
-        {(line.linked_transaction_count ?? 0) > 0 && (
-          <Badge variant="secondary" className="shrink-0 text-xs">
-            Redan matchad
-          </Badge>
-        )}
+          )}
+        </span>
         <Button
           type="button"
           size="icon"
           variant="ghost"
-          className="shrink-0"
+          className="ml-auto shrink-0"
           onClick={onRemove}
           disabled={disabled}
           aria-label="Avmarkera verifikation"
@@ -179,7 +189,7 @@ export function MatchVerifikationPicker({
               key={line.line_id}
               type="button"
               className={cn(
-                'flex w-full items-center gap-3 px-3 py-2 text-left text-sm transition-colors hover:bg-secondary/60 focus:bg-secondary/60 focus:outline-none',
+                'flex w-full flex-wrap items-baseline gap-x-3 gap-y-0.5 px-3 py-2 text-left text-sm transition-colors hover:bg-secondary/60 focus:bg-secondary/60 focus:outline-none sm:flex-nowrap',
                 picked && 'bg-secondary/40',
               )}
               aria-pressed={picked}
@@ -197,23 +207,25 @@ export function MatchVerifikationPicker({
               <span className="font-mono text-xs shrink-0 w-12">{formatVoucher(line)}</span>
               <span className="text-muted-foreground shrink-0 tabular-nums w-24">{formatDate(line.entry_date)}</span>
               <span className="tabular-nums shrink-0 w-24 text-right">{formatCurrency(amount)}</span>
-              <span className="truncate text-muted-foreground flex-1">
-                {line.line_description || line.entry_description}
-              </span>
-              {strength && (
-                strength.variant ? (
-                  <Badge variant={strength.variant} className="shrink-0 text-xs">
-                    {strength.label}
+              <span className={cn(DESCRIPTION_CELL, 'gap-3 pl-7 sm:pl-0')}>
+                <span className="min-w-0 flex-1 break-words text-muted-foreground">
+                  {line.line_description || line.entry_description}
+                </span>
+                {strength && (
+                  strength.variant ? (
+                    <Badge variant={strength.variant} className="shrink-0 text-xs">
+                      {strength.label}
+                    </Badge>
+                  ) : (
+                    <span className="shrink-0 text-xs text-muted-foreground">{strength.label}</span>
+                  )
+                )}
+                {(line.linked_transaction_count ?? 0) > 0 && (
+                  <Badge variant="secondary" className="shrink-0 text-xs">
+                    Matchad
                   </Badge>
-                ) : (
-                  <span className="shrink-0 text-xs text-muted-foreground">{strength.label}</span>
-                )
-              )}
-              {(line.linked_transaction_count ?? 0) > 0 && (
-                <Badge variant="secondary" className="shrink-0 text-xs">
-                  Matchad
-                </Badge>
-              )}
+                )}
+              </span>
             </button>
           )
         })}

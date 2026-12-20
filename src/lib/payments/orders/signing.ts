@@ -68,11 +68,13 @@ import {
   type SigningStep,
 } from '@/lib/payments/initiation/provider'
 import { bankPaymentsAllowanceRefusal } from '@/lib/payments/allowance'
+import { ordersTooFarAhead } from '@/lib/payments/bank-days'
 import { resolveDomesticBankAccount } from '@/lib/payments/bank-account'
 import { openPaymentsDoor } from './switched-on'
 import { crossBorderPaymentsAdmitted } from './pilot'
 import { abroadQuoteLapsed, isAbroadOrder, loadAbroadPayees, quoteAbroadOrder } from './cross-border'
 import { NORDEA_PLUSGIRO_ACCOUNT_REQUIRED, needsPlusgiroAccount } from '@/lib/payments/nordea-giro'
+import { domesticAccountPayeeName } from '@/lib/payments/nordea-payee-name'
 import type { ForeignPayee } from '@/lib/payments/supplier-payee'
 import { swedbankClearingMissesFifthDigit } from '@/lib/payments/swedbank'
 import { paymentSigningReturnUrl } from './return-url'
@@ -91,7 +93,7 @@ import { recordVerificationCheck } from './verification-record'
 import { verificationRequiredFor } from './readiness'
 import { buildPartyContext, ownerSignsAccount, type SignerInput } from './party'
 import { paymentAccountContext } from './debtor'
-import { cancelForClosedInvoice, endFailedSigning, releasePaymentOrder, stopSigningOrders, unpayableOrders, type StoppedSigning } from './release'
+import { cancelForClosedInvoice, endFailedSigning, releasePaymentOrder, stopSigningOrders, unpayableOrders, type RefusedPayment, type StoppedSigning } from './release'
 import { secondSignatureHere, secondSignatureViaApi } from './second-signature'
 import { logPaymentOrderEvents, sanitizedProviderMessage, signingTargetOf, type PaymentOrderBatchRow, type PaymentOrderBatchStatus, type PaymentOrderRow } from './types'
 
@@ -147,6 +149,14 @@ export interface SigningView {
    * otherwise, and when the bank kept a payment (a person looks first).
    */
   sign_anew: string[]
+  /**
+   * The payments for which the bank refused the whole signing, each with the
+   * bank's reason as a code (endFailedSigning): the screen names their payees.
+   * On the answer that ended the signing; empty otherwise, and when the bank
+   * did not say. They are never in sign_anew: with them the next signing
+   * fails the same way.
+   */
+  refused_payments: RefusedPayment[]
   /**
    * On the answer of a signing start or restart, and on the signing a refused
    * start left (details.signing): the bank waits for the BankID of the holder
@@ -245,7 +255,7 @@ function instructionFor(order: PaymentOrderRow, attempt: number, abroad: AbroadS
           type: 'bank_account' as const,
           clearing: resolved.ok ? resolved.clearing : (order.payee_clearing ?? ''),
           account: resolved.ok ? resolved.account : (order.payee_account ?? ''),
-          name: order.payee_name,
+          name: domesticAccountPayeeName(order.payee_name, order.debtor_snapshot.bic),
         }
       }
       case 'iban':
@@ -253,7 +263,7 @@ function instructionFor(order: PaymentOrderRow, attempt: number, abroad: AbroadS
           type: 'iban' as const,
           iban: order.payee_iban ?? '',
           bic: order.payee_bic,
-          name: order.payee_name,
+          name: abroad ? order.payee_name : domesticAccountPayeeName(order.payee_name, order.debtor_snapshot.bic),
           ...(abroad ? { bankName: abroad.payee.bankName, address: abroad.payee.address } : {}),
         }
     }
@@ -428,6 +438,7 @@ function view(
     follow_up: followUp,
     second_signature_here: false,
     sign_anew: [],
+    refused_payments: [],
     orders: orders.map((o) => ({
       id: o.id,
       status: o.status,
@@ -1118,6 +1129,12 @@ export async function startPaymentSigning(
     const payees = await loadAbroadPayees(ctx.supabase, ctx.companyId, previewOrders)
     if (!payees.ok) return payees.outcome
   }
+  // A day further ahead than the bank takes is refused while the order is
+  // still only approved: the bank would refuse its create, which fails it for
+  // good. Nothing moves the day; the order can be signed once it is near enough.
+  const today = input.today ?? todayIsoStockholm()
+  const tooFarAhead = ordersTooFarAhead(previewOrders, today)
+  if (tooFarAhead) return tooFarAhead
   // The month's cap on bank payments, before anything moves or reaches the
   // bank (lib/payments/allowance.ts). Read outside the claim: two signings
   // started at the same moment can pass it by a few payments, accepted.
@@ -1131,7 +1148,7 @@ export async function startPaymentSigning(
     ? await buildPartyContext(ctx, previewOrders[0]!, input.signer, { requireSigner: true })
     : null
   if (settled && !settled.ok) return settled.outcome
-  const reattested = await reattestWithBankDay(ctx, previewOrders, input.today ?? todayIsoStockholm())
+  const reattested = await reattestWithBankDay(ctx, previewOrders, today)
   if (!reattested.ok) return reattested
 
   const built = settled ?? (await buildPartyContext(ctx, previewOrders[0]!, input.signer, { requireSigner: true }))
@@ -1680,8 +1697,11 @@ async function pollSigningAsItStands(
     const signingIds = { batchId: batch.id, authorisationId: batch.provider_authorisation_id }
     const stopped = await endFailedSigning(writer, actor, provider, party.ctx, signingIds, orders, { reason: code, detail: { code, stage: 'signing' }, providerCode: progress.failureCode })
     const after = await readBack(writer, ctx, batch.id)
-    const signAnew = stopped && stopped.kept.length === 0 && !PERMANENT_SIGNING_FAILURES.has(code) ? stopped.released.map((r) => r.order.id) : []
-    return { ok: true, data: { ...view(after?.batch ?? batch, after?.orders ?? orders, null, code), sign_anew: signAnew } }
+    const refused = stopped?.refused ?? []
+    const signAnew = stopped && stopped.kept.length === 0 && !PERMANENT_SIGNING_FAILURES.has(code)
+      ? stopped.released.map((r) => r.order.id).filter((id) => !refused.some((r) => r.id === id))
+      : []
+    return { ok: true, data: { ...view(after?.batch ?? batch, after?.orders ?? orders, null, code), sign_anew: signAnew, refused_payments: refused } }
   }
 
   // Finalised. The signing, not the payment status, says it succeeded; now

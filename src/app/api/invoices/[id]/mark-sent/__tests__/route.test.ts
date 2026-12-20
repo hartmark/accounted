@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import {
+  createRowsMockSupabase,
   createMockRequest,
   parseJsonResponse,
   createMockRouteParams,
@@ -11,7 +12,18 @@ import {
 
 const { supabase: mockSupabase, enqueue, reset } = createQueuedMockSupabase()
 
+// Nothing stands unlinked in these tests: unlinked-verifikat.test.ts covers the check itself.
+vi.mock('@/lib/invoices/unlinked-verifikat', () => ({ unlinkedVerifikatRefusal: vi.fn(async () => null) }))
+
 const requireAuthMock = vi.fn()
+// The restore of an unbooked draft asks the books on the service role first:
+// here they hold no verifikat for the invoice.
+vi.mock('@/lib/supabase/server', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/supabase/server')>()),
+  createServiceClient: () => noBooks.supabase,
+}))
+const noBooks = createRowsMockSupabase({ journal_entries: [] })
+
 vi.mock('@/lib/auth/require-auth', () => ({
   requireAuth: (...args: unknown[]) => requireAuthMock(...args),
 }))
@@ -261,6 +273,8 @@ describe('POST /api/invoices/[id]/mark-sent: PDF archival', () => {
     enqueue({ data: company, error: null })
     enqueue({ data: [{ id: 'inv-1' }], error: null })
     mockCreateInvoiceJournalEntry.mockRejectedValue(new Error('Period locked'))
+    enqueue({ data: null, error: null }) // no verifikat was posted
+    enqueue({ data: [{ id: 'inv-1' }], error: null }) // restore to draft
 
     const request = createMockRequest('/api/invoices/inv-1/mark-sent', { method: 'POST' })
     const response = await POST(request, createMockRouteParams({ id: 'inv-1' }))
@@ -1016,6 +1030,7 @@ describe('POST /api/invoices/[id]/mark-sent: kontantfaktura, paid at issue (crm#
     enqueue({ data: [{ id: 'inv-1' }], error: null }) // CAS flip to sent
     const refusal = new AccountsNotInChartError(['1930'])
     mockSettleInvoicePayment.mockResolvedValue({ ok: false, code: 'BOOKKEEPING_ERROR', error: refusal })
+    enqueue({ data: null, error: null }) // made from no webshop order
     enqueue({ data: [{ id: 'inv-1' }], error: null }) // restore to draft
 
     const response = await post(paidBody)

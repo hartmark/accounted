@@ -1,8 +1,10 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
+import { companyBankState, readBankStateRows, type BankStateRow, type CompanyBankState } from '@/lib/bank-sync/company-bank-state'
 import { hasSkatteverketOmbudReadAccess } from '@/lib/skatteverket/ombud-access'
 import type { AiClient } from '@/lib/onboarding/ai-clients'
 import { loadAiConnection } from '@/lib/onboarding/ai-clients.server'
 import { roundOre } from '@/lib/money'
+import { hasOwnEntry } from '@/lib/bookkeeping/own-entries'
 import { filterOverdueInvoices } from '@/lib/invoices/overdue'
 import { filterOpenDeadlines } from '@/lib/deadlines/open'
 import { SKATTEKONTO_ACCOUNT_DEFAULT } from '@/lib/skatteverket/skattekonto-account'
@@ -20,6 +22,8 @@ export interface BooksFindings {
   books: {
     /** Posted and reversed entries (drafts do not count as "books"). */
     entries: number
+    /** A verifikat is booked here; imported books and opening balances do not count (lib/bookkeeping/own-entries.ts). */
+    bookedHere: boolean
     periods: {
       name: string
       start: string
@@ -49,6 +53,8 @@ export interface BooksFindings {
   }
   bank: {
     connected: boolean
+    /** How far the connection has come: one that stopped part way is named by the bank step, which goes on there. */
+    state: CompanyBankState
     bankName: string | null
     transactions: number
     sweep: { auto_linked: number; suggested: number; unmatched: number } | null
@@ -120,12 +126,7 @@ export async function loadBooksFindings(
       .eq('company_id', companyId)
       .is('is_business', null)
       .eq('is_ignored', false),
-    supabase
-      .from('bank_connections')
-      .select('bank_name, status, last_sie_sweep')
-      .eq('company_id', companyId)
-      .eq('status', 'active')
-      .limit(1),
+    readBankStateRows(supabase, companyId),
     supabase
       .from('transactions')
       .select('*', { count: 'exact', head: true })
@@ -169,6 +170,7 @@ export async function loadBooksFindings(
       .order('account_number', { ascending: true })
       .limit(1000),
     loadAiConnection(supabase, userId),
+    hasOwnEntry(supabase, companyId).then((bookedHere) => ({ bookedHere })),
   ])
   // A failed read stays an error: it must never surface as a zero balance.
   for (const result of results.slice(0, 12)) {
@@ -179,6 +181,7 @@ export async function loadBooksFindings(
     { count: uncategorizedCount }, { data: bankRows }, { count: txCount },
     { data: skvRows }, { data: deadlineRows }, { data: lastEntryRows },
     { data: summaryData }, { data: underlagData }, { data: revenueAccountRows }, aiConnectionRead,
+    { bookedHere },
   ] = results
 
   const periods = ((periodRows ?? []) as {
@@ -219,9 +222,10 @@ export async function loadBooksFindings(
     : null
   const missingUnderlag = hasBooks ? underlag.total_count : 0
 
-  const bank = (bankRows ?? [])[0] as
-    | { bank_name: string | null; status: string; last_sie_sweep: { auto_linked?: number; suggested?: number; unmatched?: number } | null }
-    | undefined
+  const bankConnections = (bankRows ?? []) as unknown as (BankStateRow & {
+    last_sie_sweep?: { auto_linked?: number; suggested?: number; unmatched?: number } | null
+  })[]
+  const bank = bankConnections.find((row) => row.status === 'active')
   // Accounted as ombud counts as connected: its reads need no personal
   // BankID session. Asked only when no session is active (one lookup less).
   const skvActive =
@@ -231,6 +235,7 @@ export async function loadBooksFindings(
   return {
     books: {
       entries: entryCount ?? 0,
+      bookedHere,
       periods: periods.map(({ id: _id, ...rest }) => rest),
       revenue,
       result,
@@ -246,6 +251,7 @@ export async function loadBooksFindings(
     },
     bank: {
       connected: !!bank,
+      state: companyBankState(bankConnections, Date.now()),
       bankName: bank?.bank_name ?? null,
       transactions: txCount ?? 0,
       sweep: bank?.last_sie_sweep

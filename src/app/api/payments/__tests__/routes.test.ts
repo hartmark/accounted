@@ -672,6 +672,28 @@ describe('cancelling an order the bank may hold', () => {
     })
   })
 
+  it('answers 409, not a 502, and keeps the order when the bank does not find the payment', async () => {
+    const gone = new PaymentProviderError('gone', 'PAYMENT_NOT_FOUND', false, 404)
+    registerPaymentInitiationProvider({
+      id: 'open_payments',
+      isAvailableFor: () => true,
+      cancelPayment: vi.fn().mockRejectedValue(gone),
+      getPaymentState: vi.fn().mockRejectedValue(gone),
+    } as unknown as PaymentInitiationProvider)
+    enqueue({ data: [atBank()] })
+    enqueue({ data: { org_number: '5566778899' } })
+
+    const { status, body } = await parseJsonResponse<{ error: { code: string; message: string; message_en: string } }>(
+      await cancelOrder(post(`/api/payments/orders/${ORDER}/cancel`, {}), params(ORDER)),
+    )
+
+    expect(status).toBe(409)
+    expect(body.error.code).toBe('PAYMENT_CANCEL_NOT_FOUND_AT_BANK')
+    expect(body.error.message).toContain('ingen ny betalning')
+    expect(body.error.message_en).toContain('Do not make a new payment')
+    expect(findCall('payment_orders', 'update')).toBeUndefined()
+  })
+
   it('cancels it once the bank confirms', async () => {
     const cancelPayment = vi.fn().mockResolvedValue({ outcome: 'cancelled', providerStatus: 'CANC' })
     registerPaymentInitiationProvider({ id: 'open_payments', isAvailableFor: () => true, cancelPayment } as unknown as PaymentInitiationProvider)
@@ -695,7 +717,13 @@ describe('cancelling an order the bank may hold', () => {
 describe('a person resolving what the bank cannot', () => {
   const resolve = (body: unknown) => resolveOrder(post(`/api/payments/orders/${ORDER}/resolve`, body), params(ORDER))
   const stranded = () =>
-    draftOrder({ status: 'accepted', provider_payment_id: 'pay-1', provider_payment_product: 'swedish-giro', debtor_snapshot: { bic: 'ESSESESS' } })
+    draftOrder({
+      status: 'accepted',
+      provider_payment_id: 'pay-1',
+      provider_payment_product: 'swedish-giro',
+      debtor_snapshot: { bic: 'ESSESESS' },
+      requested_execution_date: '2026-10-01',
+    })
 
   it('answers 404 for an unknown order', async () => {
     enqueue({ data: [] })
@@ -746,7 +774,22 @@ describe('a person resolving what the bank cannot', () => {
     expect(mockSupabase.rpc).not.toHaveBeenCalled()
   })
 
-  it('passes on what the bank answered: not found, or no provider to ask', async () => {
+  it('answers 409 with what to check first when the bank only does not find the payment', async () => {
+    const getPaymentState = vi.fn().mockRejectedValue(new PaymentProviderError('gone', 'PAYMENT_NOT_FOUND', false, 404))
+    registerPaymentInitiationProvider({ id: 'open_payments', isAvailableFor: () => true, getPaymentState } as unknown as PaymentInitiationProvider)
+    enqueue({ data: [stranded()] })
+    enqueue({ data: { org_number: '5566778899' } })
+
+    const { status, body } = await parseJsonResponse<{ error: { code: string; message: string; message_en: string } }>(await resolve({ resolution: 'not_at_bank' }))
+
+    expect(status).toBe(409)
+    expect(body.error.code).toBe('PAYMENT_RELEASE_NEEDS_BANK_CHECK')
+    expect(body.error.message).toContain('kommande, genomförda eller osignerade')
+    expect(body.error.message_en).toContain('upcoming, completed or unsigned')
+    expect(mockSupabase.rpc).not.toHaveBeenCalled()
+  })
+
+  it('passes on what the bank answered once the person has checked the online bank: not found, or no provider to ask', async () => {
     const getPaymentState = vi.fn().mockRejectedValue(new PaymentProviderError('gone', 'PAYMENT_NOT_FOUND', false, 404))
     registerPaymentInitiationProvider({ id: 'open_payments', isAvailableFor: () => true, getPaymentState } as unknown as PaymentInitiationProvider)
     enqueue({ data: [stranded()] })
@@ -754,13 +797,13 @@ describe('a person resolving what the bank cannot', () => {
     enqueue({ data: null }) // bankid_identities
     enqueue({ data: null }) // company_payment_signers
     enqueue({ data: { ok: true, status: 'cancelled' } })
-    expect((await resolve({ resolution: 'not_at_bank' })).status).toBe(200)
+    expect((await resolve({ resolution: 'not_at_bank', checked_online_bank: true })).status).toBe(200)
     expect(mockSupabase.rpc).toHaveBeenLastCalledWith('resolve_payment_order', expect.objectContaining({ p_bank_answer: 'not_found' }))
 
     resetPaymentInitiationProviders()
     enqueue({ data: [stranded()] })
     enqueue({ data: { ok: true, status: 'cancelled' } })
-    expect((await resolve({ resolution: 'not_at_bank' })).status).toBe(200)
+    expect((await resolve({ resolution: 'not_at_bank', checked_online_bank: true })).status).toBe(200)
     expect(mockSupabase.rpc).toHaveBeenLastCalledWith('resolve_payment_order', expect.objectContaining({ p_bank_answer: 'no_provider' }))
   })
 
