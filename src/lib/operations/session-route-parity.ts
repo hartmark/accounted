@@ -472,6 +472,7 @@ export const SESSION_ROUTE_PARITY: Record<string, ParityEntry> = {
   'POST /api/transactions/:id/match-batch': covered([`POST ${V}/transactions/:id/match-batch`, 'gnubok_match_batch_allocate']),
   'POST /api/transactions/:id/match-invoice': covered([`POST ${V}/transactions/:id/match-invoice`, 'gnubok_match_transaction_to_invoice']),
   'POST /api/transactions/:id/match-supplier-invoice': covered([`POST ${V}/transactions/:id/match-supplier-invoice`]),
+  'POST /api/transactions/:id/dismiss-supplier-suggestion': gap('P3', 'a person turns down a suggested supplier invoice for a bank row; an API client or agent books the row without the suggestion'),
   'POST /api/transactions/:id/match-expense-payout': covered([`POST ${V}/transactions/:id/match-expense-payout`, 'gnubok_match_expense_payout']),
   'POST /api/transactions/:id/match-rot-rut-payout': covered(['gnubok_settle_rot_rut_payout']),
   'POST /api/transactions/:id/refresh-exchange-rate': covered([`POST ${V}/transactions/:id/refresh-exchange-rate`]),
@@ -479,6 +480,10 @@ export const SESSION_ROUTE_PARITY: Record<string, ParityEntry> = {
   'POST /api/transactions/previous-system': covered(
     ['gnubok_bulk_ignore_transactions'],
     'the tool ignores the unbooked rows of one cash account before a date the agent names; the dashboard takes the date from the SIE import (crm#1954)',
+  ),
+  'POST /api/transactions/books-start': covered(
+    ['gnubok_bulk_ignore_transactions'],
+    'the tool ignores the unbooked rows of one cash account before a date the agent names; the dashboard does it for every bank account of a company with nothing booked here yet (the Inkorg start step)',
   ),
   'POST /api/transactions/suggest-categories': covered(['gnubok_suggest_categories']),
 
@@ -1497,8 +1502,13 @@ export const SESSION_ROUTE_PARITY: Record<string, ParityEntry> = {
  * 178 -> 180: the WhatsApp link a company gives a customer without a login,
  * and disconnecting that number (POST .../whatsapp-inbox/company-link/start
  * and .../revoke), dashboard first like the inbox address's rotate.
- * 180 -> 182: upstream bulk webshop marking and opening-balance mark removal.
- * 182 -> 187: Bokio migration review's five in-person operations.
- * 187 -> 188: registering Hallon receipts fetched through a BankID login.
+* 180 -> 181: Markera som bokförd for several selected webshop orders, a gap
+ * like the single mark and the bulk booking beside it.
+ * 181 -> 182: taking a wrong opening balance mark off a verifikat (#5524), a
+ * gap like setting the mark.
+ * 182 -> 183: Avvisa förslaget for a supplier invoice suggested for a bank row,
+ * a person's answer in the match dialog.
+ * 183 -> 188: Bokio migration review's five in-person operations.
+ * 188 -> 189: registering Hallon receipts fetched through a BankID login.
  */
-export const GAP_CEILING = 188
+export const GAP_CEILING = 189
