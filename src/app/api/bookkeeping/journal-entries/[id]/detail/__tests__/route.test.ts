@@ -67,7 +67,7 @@ describe('journal entry detail read', () => {
     expect(status).toBe(200)
     expect(response.headers.get('cache-control')).toBe('private, no-store')
     expect(body.data).toMatchObject({ entry, references: [{ id: 'invoice-1' }], retag_log: [{ id: 'retag-1' }], rattelse_log: [{ id: 'rattelse-1' }], period_status: 'open' })
-    expect(reads.chain).toHaveBeenCalledWith(db.supabase, 'company-1', id)
+    expect(reads.chain).toHaveBeenCalledWith(db.supabase, 'company-1', id, { filedVatPeriodsOfDates: expect.any(Function), openingBalanceLeavesOut: expect.any(Function) })
     expect(reads.references).toHaveBeenCalledWith(db.supabase, 'company-1', id)
     expect(reads.rattelse).toHaveBeenCalledWith(expect.objectContaining({ companyId: 'company-1', userId: 'user-1' }), id, expect.any(Function))
     expect(reads.period).toHaveBeenCalledWith(db.supabase, 'company-1', entry.entry_date)
