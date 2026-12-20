@@ -1,5 +1,6 @@
 'use client'
 
+import { cashAccountsForPicker } from '@/lib/cash-accounts/picker-accounts'
 import { fetchListedBalances } from '@/lib/cash-accounts/fetch-listed-balances'
 
 import { UUID_RE } from '@/lib/invariants/uuid'
@@ -761,8 +762,8 @@ export default function TransactionsPage() {
   // Enabled accounts, plus an archived one while it is the chosen source: Konton links an
   // archived account's rows here (they are never removed).
   const cashAccounts = useMemo(
-    () => everyCashAccount.filter((a) => a.enabled || `acct:${a.id}` === sourceFilter),
-    [everyCashAccount, sourceFilter],
+    () => cashAccountsForPicker(everyCashAccount, companyId, sourceFilter),
+    [everyCashAccount, companyId, sourceFilter],
   )
   useEffect(() => {
     ledgerByAccountRef.current = new Map(everyCashAccount.map((a) => [a.id, a.ledger_account]))
