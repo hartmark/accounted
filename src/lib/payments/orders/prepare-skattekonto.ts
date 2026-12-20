@@ -35,7 +35,8 @@ import { parseEntityType } from '@/lib/company/entity-type'
 import { readCompanyOrgNumber } from '@/lib/company/org-number'
 import { roundOre } from '@/lib/money'
 import type { OperationContext, OperationOutcome } from '@/lib/operations/types'
-import { earliestExecutionDateIso, executionDateFor, nextBankDayIso, previousBankDayIso } from '@/lib/payments/bank-days'
+import { earliestExecutionDateIso, executionDateFor, executionDateTooFarAhead, nextBankDayIso, previousBankDayIso } from '@/lib/payments/bank-days'
+
 import { needsPlusgiroAccount } from '@/lib/payments/nordea-giro'
 import { formatPayeeLabel } from '@/lib/payments/supplier-payee'
 import { isSandboxCompany } from '@/lib/sandbox/guard'
@@ -344,6 +345,9 @@ export async function prepareSkattekontoPaymentOrder(
           ? dayFor(previousBankDayIso(dueDate))
           : skattekontoPaymentDayFor(dueDate, input.today)
         : earliest
+  const tooFarAhead = executionDateTooFarAhead(executionDate, input.today)
+  if (tooFarAhead) return tooFarAhead
+
   const warnings: SkattekontoPaymentWarning[] = []
   if (input.executionDate && executionDate !== input.executionDate) {
     warnings.push({ code: 'date_moved', from: input.executionDate, to: executionDate })
