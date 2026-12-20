@@ -97,3 +97,8 @@ it('retry refreshes seeded references and unknown references cannot publish a co
   expect(ATTACHMENTS).toContain("documentsComplete && (referencesRes !== null || referencesState === 'ready')")
   expect(ATTACHMENTS).toContain('}, [journalEntryId, references, referencesState])')
 })
+
+it('refreshes parent and seeded references from the empty-list Retry', () => {
+  const emptyList = slice(ATTACHMENTS, '{loadFailed && documents.length === 0 ? (', ') : documents.length === 0')
+  expect(emptyList).toContain("onRetry={() => { onReferencesStaleRef.current?.(); void fetchDocuments(true) }}")
+})
