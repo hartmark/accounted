@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useCallback, useEffect, useRef, useMemo } from 'react'
+import { Fragment, useState, useCallback, useEffect, useRef, useMemo } from 'react'
 import { useCompanySettings } from '@/lib/reference-data/hooks'
 import { useLocale, useTranslations } from 'next-intl'
 import { InboxPipeline, type InboxPipeStage } from '@/components/extensions/general/InboxPipeline'
@@ -54,6 +54,7 @@ import Link from 'next/link'
 import { cn, formatCurrency, formatDate, formatDateTime } from '@/lib/utils'
 import { QUIET_LINK_CLASS, CHECKBOX_REVEAL_CLASS, ROW_CHECKBOX_HIT_AREA_CLASS } from '@/components/ui/dry-table'
 import { useBulkSelection } from '@/lib/hooks/use-bulk-selection'
+import { useMediaQuery } from '@/lib/hooks/use-media-query'
 import { GoogleMark, MicrosoftMark } from '@/components/ui/provider-marks'
 import { StartCard } from '@/components/dashboard/StartCard'
 import EditKonteringDialog from '@/components/extensions/general/EditKonteringDialog'
@@ -531,6 +532,7 @@ export default function InvoiceInboxWorkspace(_props: WorkspaceComponentProps) {
   // Seconds the upload is waiting for the per-minute upload limit to reset
   // (lib/documents/upload-pacing.ts). Null while nothing waits.
   const [uploadWaitSec, setUploadWaitSec] = useState<number | null>(null)
+  const wideLayout = useMediaQuery('(min-width: 1280px)')
   const [selected, setSelected] = useState<InboxItem | null>(null)
   const [docUrl, setDocUrl] = useState<string | null>(null)
   const [docMime, setDocMime] = useState<string | null>(null)
@@ -1022,10 +1024,8 @@ export default function InvoiceInboxWorkspace(_props: WorkspaceComponentProps) {
     const request = ++detailRequestRef.current
     setSelectedId(id)
     setSelectedPurchaseId(null)
-    // Intentionally no auto-scroll: in the vertical-stack layout (below xl)
-    // scrolling the preview into view pushes the list off-screen, and the
-    // user has no obvious way back to pick another item. The row-highlight
-    // + the preview content update are enough feedback that the tap took.
+    // Below xl the preview and fields open directly after this row, keeping
+    // the selected document beside its heading without scrolling past others.
 
     // Seed the detail pane synchronously from the list row already in hand
     // (fetchItems returns full rows: status, amounts, extracted fields), and
@@ -1484,6 +1484,216 @@ export default function InvoiceInboxWorkspace(_props: WorkspaceComponentProps) {
     }
   }, [toast, inboxAddress, addressLoadFailed, confirmRotate, t])
 
+  // On narrow screens the selected row owns the preview and fields. Mount
+  // them once, in list order, so the following row cannot look like the owner.
+  const purchaseRows = filter === 'missing' || filter === 'portal'
+  const inlineDetailsId = wideLayout ? null : purchaseRows
+    ? filteredPurchases.find((purchase) => purchase.id === selectedPurchaseId)?.id ?? null
+    : filteredItems.find((item) => item.id === selectedId)?.id ?? null
+  const detailPanes = (
+    <>
+      <section
+        className={cn(
+          'xl:overflow-hidden bg-muted/10 relative xl:block min-h-[55vh] xl:min-h-0',
+          !hasAnyItem && 'hidden xl:block'
+        )}
+      >
+        {selectedPurchase ? (
+          // There is no file to show, so the pane says why and then offers
+          // the one thing that resolves it. Telling somebody a document is
+          // missing without a place to put it is half an answer.
+          <div className="h-full flex items-center justify-center p-8">
+            <div className="text-center max-w-sm w-full">
+              <DocumentMagnifyingGlassIcon className="h-6 w-6 mx-auto mb-3 text-muted-foreground opacity-60" />
+              <p className="text-sm">{t('purchase_no_document')}</p>
+              <p className="text-xs text-muted-foreground mt-1.5">
+                {selectedPurchase.portal
+                  ? `${selectedPurchase.portal.vendor} skickar ingen fil. Hämta fakturan och släpp den här.`
+                  : t('purchase_drop_hint')}
+              </p>
+
+              {selectedPurchase.portal && (
+                <Button variant="outline" className="mt-4" asChild>
+                  <a href={selectedPurchase.portal.url} target="_blank" rel="noopener noreferrer">
+                    Öppna {selectedPurchase.portal.vendor}
+                    <ArrowTopRightOnSquareIcon className="h-3.5 w-3.5 ml-1.5" />
+                  </a>
+                </Button>
+              )}
+
+              {/* Same accept list as the header input. */}
+              <input
+                ref={purchaseFileInputRef}
+                type="file"
+                className="hidden"
+                accept={INBOX_UPLOAD_ACCEPT}
+                onChange={async (e) => {
+                  const files = Array.from(e.target.files ?? [])
+                  if (files.length > 0) await uploadForPurchase(files, selectedPurchase.id)
+                  if (purchaseFileInputRef.current) purchaseFileInputRef.current.value = ''
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => purchaseFileInputRef.current?.click()}
+                disabled={isUploading}
+                className={cn(
+                  'mt-4 w-full rounded-lg border border-dashed px-4 py-6 text-xs transition-colors',
+                  'text-muted-foreground hover:border-foreground hover:text-foreground',
+                  isDragging && 'border-foreground text-foreground bg-secondary/40',
+                )}
+              >
+                {isUploading ? (
+                  <span className="flex items-center justify-center gap-2">
+                    <SpinnerIcon className="h-3.5 w-3.5 animate-spin" />
+                    Laddar upp…
+                  </span>
+                ) : (
+                  <>
+                    Släpp filen här, eller klicka för att välja
+                    <span className="block mt-1 opacity-70">
+                      {formatCurrency(Math.abs(selectedPurchase.amount), selectedPurchase.currency ?? undefined)}
+                      {' · '}
+                      {formatDate(selectedPurchase.date)}
+                    </span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        ) : selected ? (
+          <DocumentPreview
+            docUrl={docUrl}
+            docMime={docMime}
+            documentId={selected.document_id}
+            isProcessing={!!selected.isPlaceholder}
+            loadState={docState}
+            onRetry={() => { void loadDocument(selected.document_id) }}
+          />
+        ) : showOnboarding ? (
+          <div className="h-full flex flex-col justify-center px-4 py-6">
+            <div className="animate-fade-in">
+              <StartCard
+                card="geese"
+                layout="bleed-left"
+                dense
+                floatIcons
+                title={tStart('inbox_title')}
+                body={tStart('inbox_body')}
+                primary={{ label: tStart('inbox_secondary'), onClick: () => fileInputRef.current?.click() }}
+                onDismiss={handleDismissOnboarding}
+                dismissLabel={tStart('inbox_dismiss')}
+              />
+              <p className="mt-4 text-center text-xs text-muted-foreground">
+                {t('drop_anywhere_hint')}
+              </p>
+            </div>
+          </div>
+        ) : (
+          <EmptyPreview
+            onUploadClick={() => fileInputRef.current?.click()}
+            // Only offer activation when we know there is nothing to retire:
+            // a failed address read is not a "you have no address yet".
+            onActivateInbox={inboxAddress || addressLoadFailed || addressUnconfigured ? null : handleRotateAddress}
+            isActivating={isRotating}
+          />
+        )}
+        {isDragging && (
+          <div className="absolute inset-0 bg-primary/5 border-2 border-dashed border-primary rounded-lg m-4 flex items-center justify-center pointer-events-none">
+            <p className="text-sm font-medium text-primary">Släpp filen för att ladda upp</p>
+          </div>
+        )}
+      </section>
+
+      <aside
+        className={cn(
+          'border-t xl:border-t-0 xl:border-l xl:overflow-y-auto pt-4 xl:block pb-4',
+          !hasAnyItem && 'hidden xl:block'
+        )}
+      >
+        {selectedPurchase ? (
+          <PurchaseRail purchase={selectedPurchase} />
+        ) : selected ? (
+          <FieldsRail
+            item={selected}
+            docMime={docMime}
+            accountingMethod={accountingMethod}
+            arkivQuestion={selected.document_id ? questionForDocument(arkivQuestions, selected.document_id) : null}
+            onArkivMore={(q) => setArkivDecision(decisionDocumentFor(q))}
+            onArkivAnswered={() => void fetchArkivQuestions()}
+            onDelete={() => handleDelete(selected.id)}
+            onBookDirect={() => {
+              setBookDirectRead((n) => n + 1)
+              setBookDirectOpen(true)
+            }}
+            onCreateSupplierInvoice={() => setCreateSupplierInvoiceAs('invoice')}
+            onRegisterCredit={() => setCreateSupplierInvoiceAs('credit')}
+            onRegisterExpense={(payer) => setRegisterExpensePayer(payer)}
+            onMatchTransaction={() => setMatchPickerOpen(true)}
+            onUnmatchTransaction={async () => {
+              const targetId = selected.id
+              const res = await fetch(
+                `/api/extensions/ext/invoice-inbox/items/${targetId}/unmatch-transaction`,
+                { method: 'POST' },
+              )
+              if (!res.ok) {
+                const failure = await resolveFailure(res)
+                toast({
+                  title: 'Kunde inte avbryta matchningen',
+                  description: failure.message,
+                  variant: 'destructive',
+                })
+                return
+              }
+              await Promise.all([fetchItems(), handleSelect(targetId)])
+            }}
+            onAskAssistant={
+              identity.isVerified && assistantAvailable
+                ? (transactionId) => {
+                    openAgentSheet({
+                      intentId: 'transaction.categorization',
+                      intentArgs: { transaction_id: transactionId },
+                      contextRef: `transaction:${transactionId}`,
+                    })
+                  }
+                : undefined
+            }
+            isDeleting={isDeleting}
+            onRetryRequested={async () => {
+              await Promise.all([fetchItems(), handleSelect(selected.id)])
+            }}
+            onBookedLocally={async () => {
+              // Re-read the item so the rail sees created_journal_entry_id
+              // and switches to the booked state; without it the same
+              // underlag can be posted twice.
+              await Promise.all([fetchItems(), fetchPurchases(), handleSelect(selected.id)])
+            }}
+            onFieldsUpdated={(nextData) => {
+              // Guard against stale closure: if the user navigated to a
+              // different item between sending the PATCH and the response
+              // arriving, the captured `selected` is no longer the
+              // currently-selected one. Without the id check we'd write
+              // item A's payload onto item B's row.
+              const targetId = selected.id
+              setSelected((prev) =>
+                prev?.id === targetId ? { ...prev, extracted_data: nextData } : prev
+              )
+              setItems((prev) =>
+                prev.map((it) =>
+                  it.id === targetId ? { ...it, extracted_data: nextData } : it
+                )
+              )
+            }}
+          />
+        ) : (
+          <div className="p-6 text-center text-sm text-muted-foreground">
+            Välj en post för att se extraherade fält.
+          </div>
+        )}
+      </aside>
+    </>
+  )
+
   // ── Render ─────────────────────────────────────────────────
 
   if (isLoading) return <WorkspaceSkeleton />
@@ -1721,11 +1931,8 @@ export default function InvoiceInboxWorkspace(_props: WorkspaceComponentProps) {
       )}
 
 
-      {/* Three-section body. Below xl (iPad portrait/landscape + phone) the
-          sections stack vertically as a single scrollable feed. With the app
-          sidebar eating ~256px, even iPad landscape (1024-1180px viewport)
-          has only ~570px of workspace: too tight for 3 panes. At xl+ they
-          sit side-by-side as three panes. */}
+      {/* Below xl the preview and fields follow the selected row. At xl+
+          they sit beside the list as three independently scrolling panes. */}
       <div className="xl:flex-1 grid grid-cols-1 xl:grid-cols-[280px_minmax(0,1fr)_340px] xl:min-h-0 xl:overflow-hidden">
         {/* List: flows naturally below xl; bounded with internal scroll at xl+ */}
         <aside className="border-b xl:border-b-0 xl:border-r bg-muted/20 pt-3 xl:overflow-y-auto xl:block">
@@ -1859,240 +2066,45 @@ export default function InvoiceInboxWorkspace(_props: WorkspaceComponentProps) {
             <ul>
               {filter === 'missing' || filter === 'portal'
                 ? filteredPurchases.map((p) => (
-                    <PurchaseRow
-                      key={p.id}
-                      purchase={p}
-                      selected={p.id === selectedPurchaseId}
-                      onClick={() => {
-                        setSelectedPurchaseId(p.id)
-                        setSelectedId(null)
-                      }}
-                    />
+                    <Fragment key={p.id}>
+                      <PurchaseRow
+                        purchase={p}
+                        selected={p.id === selectedPurchaseId}
+                        onClick={() => {
+                          setSelectedPurchaseId(p.id)
+                          setSelectedId(null)
+                        }}
+                      />
+                      {inlineDetailsId === p.id && (
+                        <li data-inbox-details={p.id} className="border-b bg-background">
+                          {detailPanes}
+                        </li>
+                      )}
+                    </Fragment>
                   ))
                 : filteredItems.map((item) => (
-                    <InboxRow
-                      key={item.id}
-                      item={item}
-                      hasQuestion={!!item.document_id && !!questionForDocument(arkivQuestions, item.document_id)}
-                      selected={item.id === selectedId}
-                      onClick={() => handleSelect(item.id)}
-                      isChecked={selectedIds.has(item.id)}
-                      onToggleChecked={(extend) => toggleSelected(item.id, extend)}
-                      anyChecked={selectedIds.size > 0}
-                    />
+                    <Fragment key={item.id}>
+                      <InboxRow
+                        item={item}
+                        hasQuestion={!!item.document_id && !!questionForDocument(arkivQuestions, item.document_id)}
+                        selected={item.id === selectedId}
+                        onClick={() => handleSelect(item.id)}
+                        isChecked={selectedIds.has(item.id)}
+                        onToggleChecked={(extend) => toggleSelected(item.id, extend)}
+                        anyChecked={selectedIds.size > 0}
+                      />
+                      {inlineDetailsId === item.id && (
+                        <li data-inbox-details={item.id} className="border-b bg-background">
+                          {detailPanes}
+                        </li>
+                      )}
+                    </Fragment>
                   ))}
             </ul>
           )}
         </aside>
 
-        {/* Document preview (hero). When the inbox is empty there is nothing
-            to preview and no row can be selected, so below xl (stacked feed)
-            this pane is hidden: the list's compact onboarding card is the
-            single onboarding surface, avoiding a duplicated card. */}
-        <main
-          className={cn(
-            'xl:overflow-hidden bg-muted/10 relative xl:block min-h-[55vh] xl:min-h-0',
-            !hasAnyItem && 'hidden xl:block'
-          )}
-        >
-          {selectedPurchase ? (
-            // There is no file to show, so the pane says why and then offers
-            // the one thing that resolves it. Telling somebody a document is
-            // missing without a place to put it is half an answer.
-            <div className="h-full flex items-center justify-center p-8">
-              <div className="text-center max-w-sm w-full">
-                <DocumentMagnifyingGlassIcon className="h-6 w-6 mx-auto mb-3 text-muted-foreground opacity-60" />
-                <p className="text-sm">{t('purchase_no_document')}</p>
-                <p className="text-xs text-muted-foreground mt-1.5">
-                  {selectedPurchase.portal
-                    ? `${selectedPurchase.portal.vendor} skickar ingen fil. Hämta fakturan och släpp den här.`
-                    : t('purchase_drop_hint')}
-                </p>
-
-                {selectedPurchase.portal && (
-                  <Button variant="outline" className="mt-4" asChild>
-                    <a href={selectedPurchase.portal.url} target="_blank" rel="noopener noreferrer">
-                      Öppna {selectedPurchase.portal.vendor}
-                      <ArrowTopRightOnSquareIcon className="h-3.5 w-3.5 ml-1.5" />
-                    </a>
-                  </Button>
-                )}
-
-                {/* Same accept list as the header input. */}
-                <input
-                  ref={purchaseFileInputRef}
-                  type="file"
-                  className="hidden"
-                  accept={INBOX_UPLOAD_ACCEPT}
-                  onChange={async (e) => {
-                    const files = Array.from(e.target.files ?? [])
-                    if (files.length > 0) await uploadForPurchase(files, selectedPurchase.id)
-                    if (purchaseFileInputRef.current) purchaseFileInputRef.current.value = ''
-                  }}
-                />
-                <button
-                  type="button"
-                  onClick={() => purchaseFileInputRef.current?.click()}
-                  disabled={isUploading}
-                  className={cn(
-                    'mt-4 w-full rounded-lg border border-dashed px-4 py-6 text-xs transition-colors',
-                    'text-muted-foreground hover:border-foreground hover:text-foreground',
-                    isDragging && 'border-foreground text-foreground bg-secondary/40',
-                  )}
-                >
-                  {isUploading ? (
-                    <span className="flex items-center justify-center gap-2">
-                      <SpinnerIcon className="h-3.5 w-3.5 animate-spin" />
-                      Laddar upp…
-                    </span>
-                  ) : (
-                    <>
-                      Släpp filen här, eller klicka för att välja
-                      <span className="block mt-1 opacity-70">
-                        {formatCurrency(Math.abs(selectedPurchase.amount), selectedPurchase.currency ?? undefined)}
-                        {' · '}
-                        {formatDate(selectedPurchase.date)}
-                      </span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </div>
-          ) : selected ? (
-            <DocumentPreview
-              docUrl={docUrl}
-              docMime={docMime}
-              documentId={selected.document_id}
-              isProcessing={!!selected.isPlaceholder}
-              loadState={docState}
-              onRetry={() => { void loadDocument(selected.document_id) }}
-            />
-          ) : showOnboarding ? (
-            <div className="h-full flex flex-col justify-center px-4 py-6">
-              <div className="animate-fade-in">
-                <StartCard
-                  card="geese"
-                  layout="bleed-left"
-                  dense
-                  floatIcons
-                  title={tStart('inbox_title')}
-                  body={tStart('inbox_body')}
-                  primary={{ label: tStart('inbox_secondary'), onClick: () => fileInputRef.current?.click() }}
-                  onDismiss={handleDismissOnboarding}
-                  dismissLabel={tStart('inbox_dismiss')}
-                />
-                <p className="mt-4 text-center text-xs text-muted-foreground">
-                  {t('drop_anywhere_hint')}
-                </p>
-              </div>
-            </div>
-          ) : (
-            <EmptyPreview
-              onUploadClick={() => fileInputRef.current?.click()}
-              // Only offer activation when we know there is nothing to retire:
-              // a failed address read is not a "you have no address yet".
-              onActivateInbox={inboxAddress || addressLoadFailed || addressUnconfigured ? null : handleRotateAddress}
-              isActivating={isRotating}
-            />
-          )}
-          {isDragging && (
-            <div className="absolute inset-0 bg-primary/5 border-2 border-dashed border-primary rounded-lg m-4 flex items-center justify-center pointer-events-none">
-              <p className="text-sm font-medium text-primary">Släpp filen för att ladda upp</p>
-            </div>
-          )}
-        </main>
-
-        {/* Fields rail. Below xl it stacks below the preview as part of the
-            single vertical feed (top border for separation). At xl+ it's the
-            third pane with a left border. With an empty inbox no row can be
-            selected, so below xl it is hidden to keep the stacked empty state
-            to just the list column. */}
-        <aside
-          className={cn(
-            'border-t xl:border-t-0 xl:border-l xl:overflow-y-auto pt-4 xl:block pb-4',
-            !hasAnyItem && 'hidden xl:block'
-          )}
-        >
-          {selectedPurchase ? (
-            <PurchaseRail purchase={selectedPurchase} />
-          ) : selected ? (
-            <FieldsRail
-              item={selected}
-              docMime={docMime}
-              accountingMethod={accountingMethod}
-              arkivQuestion={selected.document_id ? questionForDocument(arkivQuestions, selected.document_id) : null}
-              onArkivMore={(q) => setArkivDecision(decisionDocumentFor(q))}
-              onArkivAnswered={() => void fetchArkivQuestions()}
-              onDelete={() => handleDelete(selected.id)}
-              onBookDirect={() => {
-                setBookDirectRead((n) => n + 1)
-                setBookDirectOpen(true)
-              }}
-              onCreateSupplierInvoice={() => setCreateSupplierInvoiceAs('invoice')}
-              onRegisterCredit={() => setCreateSupplierInvoiceAs('credit')}
-              onRegisterExpense={(payer) => setRegisterExpensePayer(payer)}
-              onMatchTransaction={() => setMatchPickerOpen(true)}
-              onUnmatchTransaction={async () => {
-                const targetId = selected.id
-                const res = await fetch(
-                  `/api/extensions/ext/invoice-inbox/items/${targetId}/unmatch-transaction`,
-                  { method: 'POST' },
-                )
-                if (!res.ok) {
-                  const failure = await resolveFailure(res)
-                  toast({
-                    title: 'Kunde inte avbryta matchningen',
-                    description: failure.message,
-                    variant: 'destructive',
-                  })
-                  return
-                }
-                await Promise.all([fetchItems(), handleSelect(targetId)])
-              }}
-              onAskAssistant={
-                identity.isVerified && assistantAvailable
-                  ? (transactionId) => {
-                      openAgentSheet({
-                        intentId: 'transaction.categorization',
-                        intentArgs: { transaction_id: transactionId },
-                        contextRef: `transaction:${transactionId}`,
-                      })
-                    }
-                  : undefined
-              }
-              isDeleting={isDeleting}
-              onRetryRequested={async () => {
-                await Promise.all([fetchItems(), handleSelect(selected.id)])
-              }}
-              onBookedLocally={async () => {
-                // Re-read the item so the rail sees created_journal_entry_id
-                // and switches to the booked state; without it the same
-                // underlag can be posted twice.
-                await Promise.all([fetchItems(), fetchPurchases(), handleSelect(selected.id)])
-              }}
-              onFieldsUpdated={(nextData) => {
-                // Guard against stale closure: if the user navigated to a
-                // different item between sending the PATCH and the response
-                // arriving, the captured `selected` is no longer the
-                // currently-selected one. Without the id check we'd write
-                // item A's payload onto item B's row.
-                const targetId = selected.id
-                setSelected((prev) =>
-                  prev?.id === targetId ? { ...prev, extracted_data: nextData } : prev
-                )
-                setItems((prev) =>
-                  prev.map((it) =>
-                    it.id === targetId ? { ...it, extracted_data: nextData } : it
-                  )
-                )
-              }}
-            />
-          ) : (
-            <div className="p-6 text-center text-sm text-muted-foreground">
-              Välj en post för att se extraherade fält.
-            </div>
-          )}
-        </aside>
+        {(wideLayout || !inlineDetailsId) && detailPanes}
       </div>
     </div>
 
