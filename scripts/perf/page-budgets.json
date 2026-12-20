@@ -8,8 +8,8 @@
   ],
   "pages": {
     "/": {
-      "jsBrotliKb": 555,
-      "measuredKb": 536
+      "jsBrotliKb": 560,
+      "measuredKb": 557
     },
     "/transactions": {
       "jsBrotliKb": 655,
