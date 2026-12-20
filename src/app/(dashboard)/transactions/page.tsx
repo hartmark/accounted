@@ -1,5 +1,7 @@
 'use client'
 
+import { fetchListedBalances } from '@/lib/cash-accounts/fetch-listed-balances'
+
 import { UUID_RE } from '@/lib/invariants/uuid'
 import { useState, useEffect, useMemo, useRef, useCallback, useSyncExternalStore, type ComponentProps } from 'react'
 import dynamic from 'next/dynamic'
@@ -48,7 +50,7 @@ import { CategoryPopover } from '@/components/transactions/CategoryPopover'
 import { cashAccountFetchBank, cashAccountKontoLabel, cashAccountLogoUrl, type FetchAccountRef } from '@/lib/cash-accounts/labels'
 import { BankFetchSyncDialog, FileSyncDialog } from '@/components/banking/BankFetchSync'
 import { compareBooked } from '@/components/common/BookedBalanceMark'
-import { balanceLines as sourceBalanceLines, listedOrCachedSnapshot, skattekontoShownBalance, type ListedBalance } from '@/lib/cash-accounts/listed-balance'
+import { balanceLines as sourceBalanceLines, listedOrCachedSnapshot, skattekontoShownBalance } from '@/lib/cash-accounts/listed-balance'
 import { onBankSyncUpdated } from '@/lib/transactions/bank-sync-signal'
 import { oldestBalanceRead } from '@/lib/cash-accounts/balance-read-at'
 import { shortDateTime } from '@/lib/inkorg/dates'
@@ -327,19 +329,8 @@ interface QuickReviewState {
 /** account_key → its balance and booked balance from the Konton list (no status, no manual accounts). */
 /** The balances Konton lists, and the books beside them: revalidated after any ledger change here. */
 const LISTED_BALANCES_KEY = '/api/reconciliation/accounts?with_status=false&include_manual=false&include_unbooked=true'
-const refreshListedBalances = () => void globalMutate(LISTED_BALANCES_KEY)
+const refreshListedBalances = () => void globalMutate(key => Array.isArray(key) && key[0] === LISTED_BALANCES_KEY)
 
-async function fetchListedBalances(url: string): Promise<Map<string, ListedBalance>> {
-  const res = await fetch(url)
-  if (!res.ok) throw new Error(`${url} ${res.status}`)
-  const json = (await res.json()) as { data?: { accounts?: Array<{ account_key: string; balance?: number | null; balance_at?: string | null; booked_balance?: number | null; balance_with_unbooked?: number | null }> } }
-  return new Map((json.data?.accounts ?? []).map((a) => [a.account_key, {
-    balance: a.balance == null ? null : Number(a.balance),
-    balanceAt: a.balance_at ?? null,
-    booked: a.booked_balance == null ? null : Number(a.booked_balance),
-    withUnbooked: a.balance_with_unbooked == null ? null : Number(a.balance_with_unbooked),
-  }]))
-}
 
 export default function TransactionsPage() {
   const { company } = useCompany()
@@ -1037,7 +1028,7 @@ export default function TransactionsPage() {
   // the bank (the card keeps its own figure in the picker).
   // The balances Konton shows: the bank's own figure, or for an account without a bank connection
   // the saldo of its newest imported row (Northmill), and the skattekonto's from Skatteverket.
-  const { data: listedBalances } = useSWR(LISTED_BALANCES_KEY, fetchListedBalances)
+  const { data: listedBalances } = useSWR(companyId ? [LISTED_BALANCES_KEY, companyId] as const : null, fetchListedBalances)
   // A sync can change only the bank's balance, without new rows for realtime to see.
   useEffect(() => onBankSyncUpdated(refreshListedBalances), [])
   // Once an account's entry is here its balance is the one shown and compared with its booked
