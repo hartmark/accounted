@@ -386,7 +386,7 @@ describe('GET /api/bookkeeping/journal-entries/[id]/chain', () => {
   describe('the accounts an opening balance leaves out', () => {
     const getLeftOut = async () =>
       parseJsonResponse<{ data: { opening_balance_leaves_out: string[] } }>(
-        await GET(createMockRequest('/api/bookkeeping/journal-entries/entry-1/chain'), createMockRouteParams({ id: 'entry-1' })),
+        await GET(createMockRequest('/api/bookkeeping/journal-entries/11111111-1111-4111-8111-111111111111/chain'), createMockRouteParams({ id: '11111111-1111-4111-8111-111111111111' })),
       )
     const withRpc = (entry: ReturnType<typeof makeJournalEntry>, answer: unknown) => {
       const client = buildMockSupabase({ singleResult: entry })
@@ -396,22 +396,22 @@ describe('GET /api/bookkeeping/journal-entries/[id]/chain', () => {
     }
 
     it('are answered for a posted opening balance', async () => {
-      const entry = makeJournalEntry({ id: 'entry-1', status: 'posted', source_type: 'opening_balance' })
+      const entry = makeJournalEntry({ id: '11111111-1111-4111-8111-111111111111', status: 'posted', source_type: 'opening_balance' })
       const client = withRpc(entry, { data: [{ account_number: '2081' }, { account_number: '1510' }], error: null })
 
       expect((await getLeftOut()).body.data.opening_balance_leaves_out).toEqual(['1510', '2081'])
-      expect(client.rpc).toHaveBeenCalledWith('marked_opening_balance_left_out', { p_company_id: 'company-1', p_entry_id: 'entry-1' })
+      expect(client.rpc).toHaveBeenCalledWith('marked_opening_balance_left_out', { p_company_id: 'company-1', p_entry_id: '11111111-1111-4111-8111-111111111111' })
     })
 
     it('are not asked for on an ordinary verifikat', async () => {
-      const client = withRpc(makeJournalEntry({ id: 'entry-1', status: 'posted' }), { data: [{ account_number: '1510' }], error: null })
+      const client = withRpc(makeJournalEntry({ id: '11111111-1111-4111-8111-111111111111', status: 'posted' }), { data: [{ account_number: '1510' }], error: null })
 
       expect((await getLeftOut()).body.data.opening_balance_leaves_out).toEqual([])
       expect(client.rpc.mock.calls.map(([fn]) => fn)).not.toContain('marked_opening_balance_left_out')
     })
 
     it('are none when they cannot be read, and the page still answers', async () => {
-      const entry = makeJournalEntry({ id: 'entry-1', status: 'posted', source_type: 'opening_balance' })
+      const entry = makeJournalEntry({ id: '11111111-1111-4111-8111-111111111111', status: 'posted', source_type: 'opening_balance' })
       withRpc(entry, { data: null, error: { message: 'connection reset' } })
 
       const { status, body } = await getLeftOut()
