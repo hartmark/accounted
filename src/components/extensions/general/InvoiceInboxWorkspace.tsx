@@ -1494,8 +1494,8 @@ export default function InvoiceInboxWorkspace(_props: WorkspaceComponentProps) {
       <section
         className={cn(
           'order-[var(--inbox-preview-order)] xl:order-none xl:overflow-hidden bg-muted/10 relative xl:block xl:min-h-0',
-          !selected && 'min-h-[55vh]',
-          !hasAnyItem && 'hidden xl:block'
+          !selected && !selectedPurchase && 'min-h-[55vh]',
+          !hasAnyItem && !selectedPurchase && 'hidden xl:block'
         )}
       >
         {selectedPurchase ? (
@@ -1608,7 +1608,7 @@ export default function InvoiceInboxWorkspace(_props: WorkspaceComponentProps) {
       <aside
         className={cn(
           'order-[var(--inbox-fields-order)] xl:order-none border-t xl:border-t-0 xl:border-l xl:overflow-y-auto pt-4 xl:block pb-4',
-          !hasAnyItem && 'hidden xl:block'
+          !hasAnyItem && !selectedPurchase && 'hidden xl:block'
         )}
       >
         {selectedPurchase ? (
@@ -2009,7 +2009,7 @@ export default function InvoiceInboxWorkspace(_props: WorkspaceComponentProps) {
             // The list read failed. "Inkorgen är tom" would be a claim we
             // cannot back: a mailed-in invoice may be sitting there unread.
             <LoadError className="px-4" title={t('items_load_failed')} onRetry={() => { void fetchItems() }} />
-          ) : !hasAnyItem ? (
+          ) : !hasAnyItem && !purchaseRows ? (
             // On desktop the preview pane is always visible alongside this
             // column, so showing the onboarding card here would duplicate it.
             // Below xl the panes stack into one feed, so the sibling preview
