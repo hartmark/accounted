@@ -1,3 +1,4 @@
+import { markedOpeningBalanceLeavesOut } from '@/lib/import/opening-balance/existing'
 import 'server-only'
 
 import { isUuid } from '@/lib/invariants/uuid'
@@ -16,7 +17,7 @@ export async function getInitialJournalEntryDetail(id: string) {
       getDashboardAuthContext(), getDashboardCompanyId(),
     ])
     if (!user || !companyId) return undefined
-    const data = await getJournalEntryDetail({ supabase, companyId, userId: user.id, log }, id, { filedVatPeriodsOfDates })
+    const data = await getJournalEntryDetail({ supabase, companyId, userId: user.id, log }, id, { filedVatPeriodsOfDates, openingBalanceLeavesOut: markedOpeningBalanceLeavesOut })
     return data ? { companyId, data } : undefined
   } catch (error) {
     // Preserve the client error/retry path if the initial read is unavailable.
