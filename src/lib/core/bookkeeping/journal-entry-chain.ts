@@ -1,3 +1,4 @@
+import { markedOpeningBalanceLeavesOut } from '@/lib/import/opening-balance/existing'
 import { dbError } from '@/lib/errors/db-error'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { createLogger } from '@/lib/logger'
@@ -185,7 +186,20 @@ export async function getJournalEntryChain(supabase: SupabaseClient, companyId: 
     }
   }
 
+  // The accounts a verifikat marked as the year's IB leaves out, where its mark
+  // can be taken away (#5524): the page then offers that. Asked for an IB
+  // only; a failed read offers nothing, as before.
+  let openingBalanceLeavesOut: string[] = []
+  if (entry.source_type === 'opening_balance' && entry.status === 'posted') {
+    try {
+      openingBalanceLeavesOut = await markedOpeningBalanceLeavesOut(supabase, companyId, entry.id)
+    } catch (err) {
+      log.warn('failed to read what the opening balance leaves out for the verifikat page', { entryId: id, error: toError(err).message })
+    }
+  }
+
   return {
+    opening_balance_leaves_out: openingBalanceLeavesOut,
     entry, chain, history_unavailable: historyUnavailable, is_last_in_series: isLastInSeries, delete_block: deleteBlock,
     k3_transition_voucher: k3TransitionVoucher,
     spend_item_delete_block: spendItemDeleteBlock,

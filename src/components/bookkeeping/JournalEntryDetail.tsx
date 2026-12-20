@@ -105,7 +105,9 @@ export default function JournalEntryDetail({ id, initialCompanyId, initialData }
   const router = useRouter()
   const { canWrite: canWriteRole } = useCanWrite()
   const sourceTypeLabels = useSourceTypeLabels()
-  const company = useCompanyOptional()?.company ?? null
+  const companyContext = useCompanyOptional()
+  const company = companyContext?.company ?? null
+  const isOwnerOrAdmin = companyContext?.role === 'owner' || companyContext?.role === 'admin'
   // Back to the verifikat list as it was when this verifikat was opened from
   // it: its filters, search and page (crm#1998).
   const listHref = useListReturnHref(listContextKey('bookkeeping', company?.id), '/bookkeeping', id)
@@ -157,6 +159,10 @@ export default function JournalEntryDetail({ id, initialCompanyId, initialData }
   const [showCorrection, setShowCorrection] = useState(false)
   const [showCorrectIB, setShowCorrectIB] = useState(false)
   const [showSplitIB, setShowSplitIB] = useState(false)
+  // The accounts the year opens on that this IB verifikat does not name, when
+  // its mark as the IB can be taken away (the chain route reads it).
+  const ibLeavesOut = detail?.opening_balance_leaves_out ?? []
+  const [showUnmarkIB, setShowUnmarkIB] = useState(false)
   const [showStrikeLines, setShowStrikeLines] = useState(false)
   const [showCorrectMetadata, setShowCorrectMetadata] = useState(false)
   const rattelseLog = detail?.rattelse_log ?? []
@@ -406,6 +412,21 @@ export default function JournalEntryDetail({ id, initialCompanyId, initialData }
     (allowDeepChain = false) => reverse(id, allowDeepChain),
     [reverse, id],
   )
+
+  const handleUnmarkIB = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/bookkeeping/journal-entries/${id}/opening-balance-mark`, { method: 'DELETE' })
+      if (!res.ok) {
+        const failure = await res.json().catch(() => null)
+        toast({ title: t('unmark_opening_balance_failed'), description: getErrorMessage(failure, { statusCode: res.status }), variant: 'destructive' })
+        return
+      }
+      toast({ title: t('unmark_opening_balance_done') })
+      void fetchData()
+    } catch {
+      toast({ title: t('unmark_opening_balance_failed'), variant: 'destructive' })
+    }
+  }, [id, toast, t, fetchData])
 
 
   if (isLoading && !detail) {
@@ -782,6 +803,12 @@ export default function JournalEntryDetail({ id, initialCompanyId, initialData }
                         <ScissorsIcon className="h-4 w-4" />
                         {t('split_opening_balance_per_project')}
                       </DropdownMenuItem>
+                      {isOwnerOrAdmin && periodStatus === 'open' && ibLeavesOut.length > 0 && (
+                        <DropdownMenuItem onSelect={() => setShowUnmarkIB(true)} disabled={!canWrite}>
+                          <ArrowUturnLeftIcon className="h-4 w-4" />
+                          {t('unmark_opening_balance')}
+                        </DropdownMenuItem>
+                      )}
                     </>
                   )}
                   {showRattelseGroup && (
@@ -1405,6 +1432,21 @@ export default function JournalEntryDetail({ id, initialCompanyId, initialData }
         }
         confirmLabel={t('post')}
         onConfirm={handleCommit}
+      />
+
+      {/* Take the opening balance mark off a verifikat that is an ordinary
+          event on the year's first day (#5524). */}
+      <ConfirmDialog
+        open={showUnmarkIB}
+        onOpenChange={setShowUnmarkIB}
+        title={t('unmark_opening_balance_title')}
+        description={t('unmark_opening_balance_body', {
+          voucher: formatVoucher(entry),
+          accounts: ibLeavesOut.slice(0, 5).join(', '),
+          more: Math.max(0, ibLeavesOut.length - 5),
+        })}
+        confirmLabel={t('unmark_opening_balance_confirm')}
+        onConfirm={handleUnmarkIB}
       />
 
       {/* Delete confirmation dialog */}
