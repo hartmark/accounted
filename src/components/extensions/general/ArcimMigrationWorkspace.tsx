@@ -174,6 +174,7 @@ function readDocumentOAuthResume() {
       window.sessionStorage.getItem(ARCIM_DOCUMENT_OAUTH_RESUME_KEY),
     )
   } catch {
+    // storage blocked: no full-page resume, the workspace starts as usual
     return null
   }
 }
@@ -205,6 +206,7 @@ function takeConnectAttempt(): ArcimProvider | null {
     window.sessionStorage.removeItem(ARCIM_CONNECT_ATTEMPT_KEY)
     return ARCIM_PROVIDERS.find(p => p.id === stored)?.id ?? null
   } catch {
+    // storage blocked: no attempt to report, telemetry only
     return null
   }
 }
@@ -4191,7 +4193,7 @@ export default function ArcimMigrationWorkspace({
       setProviderJobId(data.job.id)
       setConsentId(data.job.consent_id)
       setSelectedProvider(data.job.provider as ArcimProvider)
-    }).catch(() => {})
+    }).catch(() => {}) // recovery only: without it the workspace starts at its first step
     return () => controller.abort()
   }, [readLatestJob])
 
