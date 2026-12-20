@@ -105,6 +105,18 @@ describe('DELETE /api/bookkeeping/journal-entries/[id]', () => {
     expect(status).toBe(200)
   })
 
+  it('passes the confirmed status to the locked RPC and maps a concurrent change to conflict', async () => {
+    enqueue({ data: { id: 'je-1', status: 'draft', source_type: 'manual', source_id: null } })
+    enqueue({ data: [] })
+    enqueue({ data: null, error: { code: 'PT409', message: 'JOURNAL_ENTRY_STATUS_CHANGED' } })
+    const response = await runExpecting('draft')
+    expect(response.status).toBe(409)
+    expect(mockSupabase.rpc).toHaveBeenCalledWith('delete_last_voucher', {
+      p_company_id: 'company-1', p_entry_id: 'je-1', p_expected_status: 'draft',
+    })
+    expect((await response.json()).error).toMatchObject({ code: 'JOURNAL_ENTRY_STATUS_CHANGED' })
+  })
+
   it('re-anchors the documents the deleted voucher orphaned', async () => {
     // delete_last_voucher has to clear journal_entry_id on every attached
     // document (the FK is ON DELETE RESTRICT). A supplier invoice's retained

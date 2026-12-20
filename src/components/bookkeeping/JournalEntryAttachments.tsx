@@ -206,24 +206,25 @@ export default function JournalEntryAttachments({
   // land after a newer one that saw it struck.
   const refreshSeqRef = useRef(0)
 
-  const fetchDocuments = useCallback(async () => {
+  const fetchDocuments = useCallback(async (refreshReferences = false) => {
     const seq = ++refreshSeqRef.current
     const latest = () => mountedRef.current && seq === refreshSeqRef.current
     try {
       const [documentsRes, referencesRes] = await Promise.all([
         fetch(`/api/documents?journal_entry_id=${journalEntryId}&current_only=true`),
         // The parent's references when it read them (the voucher's detail read), else their own GET.
-        references !== undefined ? null : fetch(`/api/bookkeeping/journal-entries/${journalEntryId}/references`),
+        references !== undefined && !refreshReferences ? null : fetch(`/api/bookkeeping/journal-entries/${journalEntryId}/references`),
       ])
       if (!documentsRes.ok) throw new Error(`documents ${documentsRes.status}`)
       const { data: directDocuments } = await documentsRes.json()
       const direct = (directDocuments || []) as DocumentRecord[]
       const directIds = new Set(direct.map((document) => document.id))
 
-      const { documents: referenced, complete } = referencesRes
+      const { documents: referenced, complete: documentsComplete } = referencesRes
         ? await readReferencedDocuments<DocumentRecord>(referencesRes, directIds)
         : await readDocumentsOfReferences<DocumentRecord>(references ?? [], directIds)
 
+      const complete = documentsComplete && (referencesRes !== null || referencesState === 'ready')
       const allDocuments = [...direct, ...referenced]
       // A struck link stays listed, struck through, with its record: who,
       // when and why (BFL 5 kap 9 §). A record that cannot be read leaves the
@@ -262,7 +263,7 @@ export default function JournalEntryAttachments({
         onReadRef.current?.()
       }
     }
-  }, [journalEntryId, references])
+  }, [journalEntryId, references, referencesState])
 
   // The committed callback, for completions that outlive the render that started them (a
   // detach, a replacement, a strike or an inbox link): written after commit, never during a
@@ -483,7 +484,7 @@ export default function JournalEntryAttachments({
       </div>
 
       {loadFailed && documents.length > 0 && (
-        <AttnLine className="mb-2" action={{ label: tCommon('retry'), onClick: () => void fetchDocuments() }}>
+        <AttnLine className="mb-2" action={{ label: tCommon('retry'), onClick: () => { onReferencesStaleRef.current?.(); void fetchDocuments(true) } }}>
           {t('load_incomplete')}
         </AttnLine>
       )}

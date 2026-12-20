@@ -15320,6 +15320,7 @@ const NODE_SYSTEM: Record<string, StructuredErrorEntry> = {
 // registered name becomes the response code (see conflictCode) instead of
 // the catch-all CONFLICT, whose "reload the page" advice fits only some.
 const DB_CONFLICTS = {
+  JOURNAL_ENTRY_STATUS_CHANGED: BOOKKEEPING.JOURNAL_ENTRY_STATUS_CHANGED,
   BANK_BOOKING_SETTLEMENT_CHANGED: {
     httpStatus: 409,
     message_sv:

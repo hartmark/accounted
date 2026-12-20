@@ -135,9 +135,13 @@ export const DELETE = withRouteContext<{ params: Promise<{ id: string }> }>(
   const { data, error } = await supabase.rpc('delete_last_voucher', {
     p_company_id: companyId,
     p_entry_id: id,
+    ...(expectedStatus ? { p_expected_status: expectedStatus } : {}),
   })
 
   if (error) {
+    if (error.code === 'PT409' && conflictCode(error.message) === 'JOURNAL_ENTRY_STATUS_CHANGED') {
+      return errorResponseFromCode('JOURNAL_ENTRY_STATUS_CHANGED', log, { requestId, details: { entry_id: id } })
+    }
     // The same refusals raised by the triggers themselves (the state changed
     // since the read above): an expected answer, not a failure.
     const raisedBlock = sieDeleteBlockFromDbError(error)
