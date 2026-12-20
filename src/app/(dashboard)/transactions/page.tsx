@@ -314,6 +314,22 @@ function isSkvSelectable(row: SkattekontoTransactionWithSuggestion): boolean {
   return !row.journal_entry_id && !row.is_ignored
 }
 
+/** account_key → its balance and booked balance from the Konton list (no status, no manual accounts). */
+/** The balances Konton lists, and the books beside them: revalidated after any ledger change here. */
+const LISTED_BALANCES_KEY = '/api/reconciliation/accounts?with_status=false&include_manual=false&include_unbooked=true'
+const refreshListedBalances = () => void globalMutate(LISTED_BALANCES_KEY)
+
+async function fetchListedBalances(url: string): Promise<Map<string, ListedBalance>> {
+  const res = await fetch(url)
+  if (!res.ok) throw new Error(`${url} ${res.status}`)
+  const json = (await res.json()) as { data?: { accounts?: Array<{ account_key: string; balance?: number | null; booked_balance?: number | null; balance_with_unbooked?: number | null }> } }
+  return new Map((json.data?.accounts ?? []).map((a) => [a.account_key, {
+    balance: a.balance == null ? null : Number(a.balance),
+    booked: a.booked_balance == null ? null : Number(a.booked_balance),
+    withUnbooked: a.balance_with_unbooked == null ? null : Number(a.balance_with_unbooked),
+  }]))
+}
+
 interface QuickReviewState {
   transaction: TransactionWithInvoice
   /** What will be booked and why: one object whoever proposed it (lib/bookkeeping/proposal.ts). */
