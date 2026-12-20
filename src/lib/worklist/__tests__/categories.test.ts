@@ -1183,7 +1183,7 @@ describe('listExpensePayoutsDue', () => {
         key: 'emp-1',
         employee_id: 'emp-1',
         claimant_name: 'Anna Berg',
-        liability_account: '2820',
+        debits: [{ account_number: '2820', amount_sek: 1596 }],
         claim_count: 2,
         claim_ids: ['c2', 'c3'],
         claims: [
@@ -1197,7 +1197,7 @@ describe('listExpensePayoutsDue', () => {
         key: 'owner:jakob',
         employee_id: null,
         claimant_name: 'Jakob',
-        liability_account: '2893',
+        debits: [{ account_number: '2893', amount_sek: 1240.1 }],
         claim_count: 2,
         claim_ids: ['c1', 'c4'],
         claims: [
@@ -1234,7 +1234,7 @@ describe('listExpensePayoutsDue', () => {
         key: 'emp-1',
         employee_id: 'emp-1',
         claimant_name: 'Anna Berg',
-        liability_account: '2820',
+        debits: [{ account_number: '2820', amount_sek: 400 }],
         claim_count: 1,
         claim_ids: ['c2'],
         claims: [{ id: 'c2', description: '', expense_date: '2026-09-06', amount_sek: 400, journal_entry_id: null }],

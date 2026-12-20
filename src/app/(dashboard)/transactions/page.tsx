@@ -50,6 +50,9 @@ import { BankFetchSyncDialog, FileSyncDialog } from '@/components/banking/BankFe
 import { compareBooked } from '@/components/common/BookedBalanceMark'
 import { balanceLines as sourceBalanceLines, listedOrCachedBalance, skattekontoShownBalance, type ListedBalance } from '@/lib/cash-accounts/listed-balance'
 import { onBankSyncUpdated } from '@/lib/transactions/bank-sync-signal'
+import { cashAccountKontoLabel, cashAccountLogoUrl } from '@/lib/cash-accounts/labels'
+import { oldestBalanceRead } from '@/lib/cash-accounts/balance-read-at'
+import { shortDateTime } from '@/lib/inkorg/dates'
 import type { RowProposal } from '@/components/transactions/TransactionInboxCard'
 import { underlagForReview, type CarriedUnderlag, type ReviewUnderlag } from '@/components/transactions/review-underlag'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
@@ -1092,6 +1095,10 @@ export default function TransactionsPage() {
       const lines = sourceBalanceLines(booked, own.amount, synced).map((line) => t(key[line.kind], { amount: formatCurrency(line.amount, currency) }))
       return lines.length > 0 ? lines : undefined
     }
+    // A sync reads new rows more often than the balance, so a balance says
+    // when it was read. Always with its day: it can be from the day before.
+    const readAtLine = (at: string | null) =>
+      at ? t('source_balance_read_at', { when: shortDateTime(at, errorLocale) }) : undefined
     const items: ContextPickerItem[] = [
       {
         id: 'all',
@@ -1099,6 +1106,7 @@ export default function TransactionsPage() {
         annotation: totalSourceBalance != null ? formatCurrency(totalSourceBalance) : undefined,
         booked: compareBooked(totalSourceBalance, totalBookedBalance, (n) => formatCurrency(n)),
         lines: balanceLines(totalBookedBalance, { key: 'source_line_bank', amount: totalSourceBalance }, totalSyncedBalance),
+        annotationDetail: totalSourceBalance != null ? readAtLine(oldestBalanceRead(sekBalances)) : undefined,
       },
     ]
     for (const account of cashAccounts) {
@@ -1116,6 +1124,7 @@ export default function TransactionsPage() {
             account.currency,
           )
           : undefined,
+        annotationDetail: account.enabled ? readAtLine(account.balance_updated_at) : undefined,
       })
     }
     if (cashAccounts.length === 0 && showSkvSource) {
@@ -1139,7 +1148,7 @@ export default function TransactionsPage() {
       })
     }
     return items
-  }, [cashAccounts, hasUnassignedBankRows, skvAccount, skvNeedsReconnect, skvRows.length, t, totalSourceBalance, totalBookedBalance, totalSyncedBalance, balanceOf, listedBalances])
+  }, [cashAccounts, errorLocale, sekBalances, hasUnassignedBankRows, skvAccount, skvNeedsReconnect, skvRows.length, t, totalSourceBalance, totalBookedBalance, totalSyncedBalance, balanceOf, listedBalances])
 
   // Filtered to Skatteverket, the list asks for the same payment as the
   // Skattekonto page (components/skattekonto/SkattekontoPayment.tsx).

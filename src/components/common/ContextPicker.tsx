@@ -20,6 +20,8 @@ export interface ContextPickerItem {
   lines?: string[]
   /** An account row: its balance against the books (a check, or the booked amount when it differs). */
   booked?: BookedComparison
+  /** A quieter line under the annotation, e.g. when the balance in it was read. */
+  annotationDetail?: string
   disabled?: boolean
 }
 
@@ -27,7 +29,7 @@ export interface ContextPickerItem {
  * A row's label, and its lines under it: shown as text, so a phone (no hover) sees them too. The
  * lines wrap rather than truncate: on a phone the amount at the end of a line was cut off.
  */
-export function ContextPickerItemLabel({ item }: { item: Pick<ContextPickerItem, 'label' | 'lines'> }) {
+export function ContextPickerItemLabel({ item }: { item: Pick<ContextPickerItem, 'label' | 'lines' | 'annotationDetail'> }) {
   if (!item.lines?.length) return <span className="min-w-0 flex-1 truncate">{item.label}</span>
   return (
     <span className="min-w-0 flex-1">
@@ -35,6 +37,7 @@ export function ContextPickerItemLabel({ item }: { item: Pick<ContextPickerItem,
       {item.lines.map((line) => (
         <span key={line} className="block text-[12px] font-normal text-muted-foreground">{line}</span>
       ))}
+      {item.annotationDetail && <span className="block text-[11px] font-normal text-muted-foreground">{item.annotationDetail}</span>}
     </span>
   )
 }
@@ -227,6 +230,7 @@ export function ContextPicker({
                   className={cn(
                     'flex min-h-7.5 w-full items-center gap-2 rounded-md px-2.5 text-left text-[13px] transition-colors duration-150',
                     item.lines?.length && 'py-1',
+                    'flex min-h-7.5 w-full items-center gap-2 rounded-md px-2.5 py-1 text-left text-[13px] transition-colors duration-150',
                     item.disabled
                       ? 'text-muted-foreground/60 cursor-not-allowed'
                       : item.id === value
@@ -239,8 +243,11 @@ export function ContextPicker({
                 >
                   <ContextPickerItemLabel item={item} />
                   {item.annotation && !item.lines?.length && (
-                    <span className="flex-shrink-0 text-[12px] text-muted-foreground">
+                    <span className="flex-shrink-0 text-right text-[12px] text-muted-foreground">
                       {item.annotation}
+                      {item.annotationDetail && (
+                        <span className="block text-[11px] font-normal">{item.annotationDetail}</span>
+                      )}
                     </span>
                   )}
                   {item.booked && !item.lines?.length && <BookedBalanceMark comparison={item.booked} />}
