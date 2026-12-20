@@ -63,7 +63,7 @@ import { openTask } from '@/lib/intake/sorted-place'
 import { focusDecision, rowStatus, type DecisionQuestion } from '@/lib/inkorg/decision'
 import { itemHeadline, stillInInbox, type InkorgItem } from '@/lib/inkorg/items'
 import { claimedTransactionIds } from '@/lib/pending-operations/claimed-rows'
-import { feedProviderName, isFeedConnectorRow } from '@/lib/bookkeeping/feed-rows'
+import { feedFoldKey, feedProviderName, isFeedConnectorRow } from '@/lib/bookkeeping/feed-rows'
 import { receiptlessPayment } from '@/lib/bookkeeping/receiptless-payments'
 import { portalFoldId, proposalRowKey, questionRowKey } from './decision-inbox-address'
 
@@ -213,8 +213,10 @@ const DOCUMENT_PLACE: Readonly<Record<DecisionQuestion, NextStepPlace | null>> =
   same_invoice_handled: 'koppla',
   payment_booked: 'koppla',
   underlag_off_entry: 'koppla',
+  which_payment: 'koppla',
   invoice_paid: 'betala',
   who_paid: 'svara',
+  company_card: 'svara',
   book_purchase: 'bokfor',
   unreadable: 'bokfor',
   not_read: 'bokfor',
@@ -501,7 +503,7 @@ function foldRows(
     const id = bank?.transactionId ?? null
     const source = id ? feedOf.get(id) : undefined
     if (bank && source && (row.place === 'bokfor' || row.place === 'hitta')) {
-      const key = bank.cashAccountId ?? source
+      const key = feedFoldKey(bank.cashAccountId, source)
       const entry = feeds.get(key) ?? { cashAccountId: bank.cashAccountId, source, members: [] }
       // A feed's rows are booked, not hunted for one receipt each: every one of them opens as the bank row it is.
       entry.members.push({ ...row, place: 'bokfor' })
