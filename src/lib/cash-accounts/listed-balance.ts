@@ -48,9 +48,3 @@ export function balanceLines(booked: number | null | undefined, own: number | nu
   return lines
 }
 
-/** Select the amount and its read time from the same refresh, including the cached fallback. */
-export function listedOrCachedSnapshot(listed: ListedBalance | undefined, cached: { balance?: number | null; balance_updated_at?: string | null }): { balance: number | null; balanceAt: string | null } {
-  return listed
-    ? { balance: listed.balance, balanceAt: listed.balanceAt ?? null }
-    : { balance: cached.balance ?? null, balanceAt: cached.balance_updated_at ?? null }
-}
