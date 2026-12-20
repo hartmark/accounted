@@ -1,5 +1,6 @@
 'use client'
 
+import { focusInlineInboxDetails } from './inbox-focus-order'
 import { type CSSProperties, useState, useCallback, useEffect, useRef, useMemo } from 'react'
 import { useCompanySettings } from '@/lib/reference-data/hooks'
 import { useLocale, useTranslations } from 'next-intl'
@@ -1933,7 +1934,11 @@ export default function InvoiceInboxWorkspace(_props: WorkspaceComponentProps) {
 
       {/* Below xl the preview and fields follow the selected row. At xl+
           they sit beside the list as three independently scrolling panes. */}
-      <div className="xl:flex-1 grid grid-cols-1 xl:grid-cols-[280px_minmax(0,1fr)_340px] xl:min-h-0 xl:overflow-hidden" style={{ '--inbox-preview-order': detailOrder, '--inbox-fields-order': detailOrder + 1 } as CSSProperties}>
+      <div onKeyDownCapture={event => {
+        if (event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey &&
+          !window.matchMedia('(min-width: 1280px)').matches &&
+          focusInlineInboxDetails(event.currentTarget, event.target, event.shiftKey)) event.preventDefault()
+      }} className="xl:flex-1 grid grid-cols-1 xl:grid-cols-[280px_minmax(0,1fr)_340px] xl:min-h-0 xl:overflow-hidden" style={{ '--inbox-preview-order': detailOrder, '--inbox-fields-order': detailOrder + 1 } as CSSProperties}>
         {/* List: flows naturally below xl; bounded with internal scroll at xl+ */}
         <aside className="contents xl:block xl:border-r xl:bg-muted/20 xl:pt-3 xl:overflow-y-auto">
           {items.length > 0 && (
@@ -2005,7 +2010,7 @@ export default function InvoiceInboxWorkspace(_props: WorkspaceComponentProps) {
               </div>
             </div>
           )}
-          {itemsUnknown ? (
+          {itemsUnknown && !purchaseRows ? (
             // The list read failed. "Inkorgen är tom" would be a claim we
             // cannot back: a mailed-in invoice may be sitting there unread.
             <LoadError className="px-4" title={t('items_load_failed')} onRetry={() => { void fetchItems() }} />
@@ -2429,6 +2434,7 @@ function InboxRow({
 
   return (
     <li
+      data-inbox-row={item.id}
       style={{ '--inbox-row-order': order } as CSSProperties}
       className={cn(
         'order-[var(--inbox-row-order)] xl:order-none group flex items-stretch border-b transition-colors',
@@ -2722,7 +2728,7 @@ function PurchaseRow({
 }) {
   const t = useTranslations('inbox_workspace')
   return (
-    <li className="order-[var(--inbox-row-order)] xl:order-none" style={{ '--inbox-row-order': order } as CSSProperties}>
+    <li data-inbox-row={purchase.id} className="order-[var(--inbox-row-order)] xl:order-none" style={{ '--inbox-row-order': order } as CSSProperties}>
       <button
         type="button"
         onClick={onClick}
