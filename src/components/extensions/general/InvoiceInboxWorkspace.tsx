@@ -1,6 +1,6 @@
 'use client'
 
-import { Fragment, useState, useCallback, useEffect, useRef, useMemo } from 'react'
+import { type CSSProperties, useState, useCallback, useEffect, useRef, useMemo } from 'react'
 import { useCompanySettings } from '@/lib/reference-data/hooks'
 import { useLocale, useTranslations } from 'next-intl'
 import { InboxPipeline, type InboxPipeStage } from '@/components/extensions/general/InboxPipeline'
@@ -54,7 +54,6 @@ import Link from 'next/link'
 import { cn, formatCurrency, formatDate, formatDateTime } from '@/lib/utils'
 import { QUIET_LINK_CLASS, CHECKBOX_REVEAL_CLASS, ROW_CHECKBOX_HIT_AREA_CLASS } from '@/components/ui/dry-table'
 import { useBulkSelection } from '@/lib/hooks/use-bulk-selection'
-import { useMediaQuery } from '@/lib/hooks/use-media-query'
 import { GoogleMark, MicrosoftMark } from '@/components/ui/provider-marks'
 import { StartCard } from '@/components/dashboard/StartCard'
 import EditKonteringDialog from '@/components/extensions/general/EditKonteringDialog'
@@ -532,7 +531,6 @@ export default function InvoiceInboxWorkspace(_props: WorkspaceComponentProps) {
   // Seconds the upload is waiting for the per-minute upload limit to reset
   // (lib/documents/upload-pacing.ts). Null while nothing waits.
   const [uploadWaitSec, setUploadWaitSec] = useState<number | null>(null)
-  const wideLayout = useMediaQuery('(min-width: 1280px)')
   const [selected, setSelected] = useState<InboxItem | null>(null)
   const [docUrl, setDocUrl] = useState<string | null>(null)
   const [docMime, setDocMime] = useState<string | null>(null)
@@ -1484,17 +1482,18 @@ export default function InvoiceInboxWorkspace(_props: WorkspaceComponentProps) {
     }
   }, [toast, inboxAddress, addressLoadFailed, confirmRotate, t])
 
-  // On narrow screens the selected row owns the preview and fields. Mount
-  // them once, in list order, so the following row cannot look like the owner.
+  // CSS places the same mounted detail panes after the selected row below xl.
+  // Keeping their React parent stable preserves editors and pending autosaves.
   const purchaseRows = filter === 'missing' || filter === 'portal'
-  const inlineDetailsId = wideLayout ? null : purchaseRows
-    ? filteredPurchases.find((purchase) => purchase.id === selectedPurchaseId)?.id ?? null
-    : filteredItems.find((item) => item.id === selectedId)?.id ?? null
+  const selectedRowIndex = purchaseRows
+    ? filteredPurchases.findIndex(purchase => purchase.id === selectedPurchaseId)
+    : filteredItems.findIndex(item => item.id === selectedId)
+  const detailOrder = (selectedRowIndex >= 0 ? selectedRowIndex + 1 : (purchaseRows ? filteredPurchases.length : filteredItems.length) + 1) * 3 + 1
   const detailPanes = (
     <>
       <section
         className={cn(
-          'xl:overflow-hidden bg-muted/10 relative xl:block xl:min-h-0',
+          'order-[var(--inbox-preview-order)] xl:order-none xl:overflow-hidden bg-muted/10 relative xl:block xl:min-h-0',
           !selected && 'min-h-[55vh]',
           !hasAnyItem && 'hidden xl:block'
         )}
@@ -1608,7 +1607,7 @@ export default function InvoiceInboxWorkspace(_props: WorkspaceComponentProps) {
 
       <aside
         className={cn(
-          'border-t xl:border-t-0 xl:border-l xl:overflow-y-auto pt-4 xl:block pb-4',
+          'order-[var(--inbox-fields-order)] xl:order-none border-t xl:border-t-0 xl:border-l xl:overflow-y-auto pt-4 xl:block pb-4',
           !hasAnyItem && 'hidden xl:block'
         )}
       >
@@ -1934,11 +1933,11 @@ export default function InvoiceInboxWorkspace(_props: WorkspaceComponentProps) {
 
       {/* Below xl the preview and fields follow the selected row. At xl+
           they sit beside the list as three independently scrolling panes. */}
-      <div className="xl:flex-1 grid grid-cols-1 xl:grid-cols-[280px_minmax(0,1fr)_340px] xl:min-h-0 xl:overflow-hidden">
+      <div className="xl:flex-1 grid grid-cols-1 xl:grid-cols-[280px_minmax(0,1fr)_340px] xl:min-h-0 xl:overflow-hidden" style={{ '--inbox-preview-order': detailOrder, '--inbox-fields-order': detailOrder + 1 } as CSSProperties}>
         {/* List: flows naturally below xl; bounded with internal scroll at xl+ */}
-        <aside className="border-b xl:border-b-0 xl:border-r bg-muted/20 pt-3 xl:overflow-y-auto xl:block">
+        <aside className="contents xl:block xl:border-r xl:bg-muted/20 xl:pt-3 xl:overflow-y-auto">
           {items.length > 0 && (
-            <div className="px-3 pb-3 space-y-2 border-b">
+            <div className="px-3 pt-3 pb-3 space-y-2 border-b xl:pt-0">
               <div className="relative">
                 <MagnifyingGlassIcon className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
                 <Input
@@ -2064,48 +2063,40 @@ export default function InvoiceInboxWorkspace(_props: WorkspaceComponentProps) {
               </p>
             )
           ) : (
-            <ul>
+            <ul role="list" className="contents xl:block">
               {filter === 'missing' || filter === 'portal'
-                ? filteredPurchases.map((p) => (
-                    <Fragment key={p.id}>
-                      <PurchaseRow
-                        purchase={p}
-                        selected={p.id === selectedPurchaseId}
-                        onClick={() => {
-                          setSelectedPurchaseId(p.id)
-                          setSelectedId(null)
-                        }}
-                      />
-                      {inlineDetailsId === p.id && (
-                        <li data-inbox-details={p.id} className="border-b bg-background">
-                          {detailPanes}
-                        </li>
-                      )}
-                    </Fragment>
+                ? filteredPurchases.map((p, index) => (
+                    <PurchaseRow
+                      key={p.id}
+                      order={(index + 1) * 3}
+                      purchase={p}
+                      selected={p.id === selectedPurchaseId}
+                      onClick={() => {
+                        setSelectedPurchaseId(p.id)
+                        setSelectedId(null)
+                      }}
+                    />
                   ))
-                : filteredItems.map((item) => (
-                    <Fragment key={item.id}>
-                      <InboxRow
-                        item={item}
-                        hasQuestion={!!item.document_id && !!questionForDocument(arkivQuestions, item.document_id)}
-                        selected={item.id === selectedId}
-                        onClick={() => handleSelect(item.id)}
-                        isChecked={selectedIds.has(item.id)}
-                        onToggleChecked={(extend) => toggleSelected(item.id, extend)}
-                        anyChecked={selectedIds.size > 0}
-                      />
-                      {inlineDetailsId === item.id && (
-                        <li data-inbox-details={item.id} className="border-b bg-background">
-                          {detailPanes}
-                        </li>
-                      )}
-                    </Fragment>
+                : filteredItems.map((item, index) => (
+                    <InboxRow
+                      key={item.id}
+                      order={(index + 1) * 3}
+                      item={item}
+                      hasQuestion={!!item.document_id && !!questionForDocument(arkivQuestions, item.document_id)}
+                      selected={item.id === selectedId}
+                      onClick={() => handleSelect(item.id)}
+                      isChecked={selectedIds.has(item.id)}
+                      onToggleChecked={(extend) => toggleSelected(item.id, extend)}
+                      anyChecked={selectedIds.size > 0}
+                    />
                   ))}
             </ul>
           )}
         </aside>
 
-        {(wideLayout || !inlineDetailsId) && detailPanes}
+        <div className="contents" data-inbox-details={selectedId ?? selectedPurchaseId ?? undefined}>
+          {detailPanes}
+        </div>
       </div>
     </div>
 
@@ -2389,6 +2380,7 @@ function InboxAddressBar({
 // ── List row ─────────────────────────────────────────────────
 
 function InboxRow({
+  order = 0,
   item,
   hasQuestion = false,
   selected,
@@ -2397,6 +2389,7 @@ function InboxRow({
   onToggleChecked,
   anyChecked,
 }: {
+  order?: number
   item: InboxItem
   /** Arkiv has a question about this document; the rail asks it. */
   hasQuestion?: boolean
@@ -2436,8 +2429,9 @@ function InboxRow({
 
   return (
     <li
+      style={{ '--inbox-row-order': order } as CSSProperties}
       className={cn(
-        'group flex items-stretch border-b transition-colors',
+        'order-[var(--inbox-row-order)] xl:order-none group flex items-stretch border-b transition-colors',
         selected ? 'bg-background border-l-2 border-l-primary' : 'hover:bg-background',
         isErrored && !selected && 'bg-destructive/[0.03]'
       )}
@@ -2630,8 +2624,11 @@ export function DocumentPreview({
   // A bounded frame lets long PDFs scroll without pushing the fields down
   // by every page. At xl it fills the workspace pane.
   const file = (
-    <div className="h-[min(65vh,48rem)] w-full max-w-3xl overflow-hidden xl:h-full">
-      {preview('w-full h-full border-0')}
+    <div className="flex h-[min(65vh,48rem)] w-full max-w-3xl flex-col overflow-hidden xl:h-full">
+      {preview('w-full min-h-0 flex-1 border-0')}
+      <a href={docUrl} target="_blank" rel="noopener noreferrer" className="shrink-0 px-3 py-2 text-xs text-muted-foreground underline">
+        {t('open_in_new_tab')}
+      </a>
     </div>
   )
   return (
@@ -2713,17 +2710,19 @@ export interface PurchaseWithoutUnderlag {
 }
 
 function PurchaseRow({
+  order = 0,
   purchase,
   selected,
   onClick,
 }: {
+  order?: number
   purchase: PurchaseWithoutUnderlag
   selected: boolean
   onClick: () => void
 }) {
   const t = useTranslations('inbox_workspace')
   return (
-    <li>
+    <li className="order-[var(--inbox-row-order)] xl:order-none" style={{ '--inbox-row-order': order } as CSSProperties}>
       <button
         type="button"
         onClick={onClick}
