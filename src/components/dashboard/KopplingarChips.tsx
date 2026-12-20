@@ -12,8 +12,10 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
 import { AgentConnectMenu } from './AgentConnectMenu'
+import { SendClientLink, useOffersClientLink } from '@/components/client-link/SendClientLink'
 import { ENABLED_EXTENSION_IDS } from '@/lib/extensions/_generated/enabled-extensions'
 import { useBranding } from '@/lib/branding/brand-context'
+import { unfinishedBank, unfinishedBankHref, type CompanyBankState } from '@/lib/bank-sync/company-bank-state'
 import { bankLogoUrl } from '@/lib/cash-accounts/bank-logos'
 import { POPULAR_BANKS } from '@/lib/cash-accounts/popular-banks'
 import { useCapability, useCompanyOptional } from '@/contexts/CompanyContext'
@@ -23,6 +25,7 @@ import { useOmbudAppointWithToasts } from '@/components/skatteverket/ombud-appoi
 import { trackInstructions } from '@/components/skills/track'
 import { useFetchBanksEnabled } from '@/lib/hooks/use-fetch-banks-enabled'
 import { FETCH_BANKS, FETCH_BANK_IDS } from '@/lib/cash-accounts/fetch-banks'
+import { cn } from '@/lib/utils'
 
 /**
  * Kopplingar: the three things Att göra can be wired to (an AI agent, the
@@ -49,6 +52,7 @@ export function KopplingarChips({
   firstTaskOnly = false,
   agentAsked = false,
   hasBank,
+  bankState = null,
   hasSkatteverket,
   skvOmbudEnabled = false,
   skvOmbudWaiting = false,
@@ -61,6 +65,8 @@ export function KopplingarChips({
   /** Hem's next step already asks for the AI (HemNextStep): one ask, never two on a page. */
   agentAsked?: boolean
   hasBank: boolean
+  /** How far the bank connection has come: a started one says where it stopped and goes on there. */
+  bankState?: CompanyBankState | null
   hasSkatteverket: boolean
   /**
    * Accounted can be the company's ombud (system auth on): the pill appoints
@@ -75,6 +81,8 @@ export function KopplingarChips({
   skvOmbudWaiting?: boolean
 }) {
   const t = useTranslations('dashboard')
+  const tBankState = useTranslations('bank_state')
+  const tClients = useTranslations('clients')
   const { appName } = useBranding()
   const hasBankingExtension = ENABLED_EXTENSION_IDS.has('enable-banking')
   const skvExtension = ENABLED_EXTENSION_IDS.has('skatteverket')
@@ -97,6 +105,10 @@ export function KopplingarChips({
   // Connecting the bank or Skatteverket is a write: not offered to a read-only member.
   const canWrite = useCompanyOptional()?.role !== 'viewer'
   const showBank = canWrite && !firstTaskOnly && !hasBank
+  const unfinished = unfinishedBank(bankState)
+  // In a byrå's client the bank is the client's to sign for, so the link stands beside connecting it here.
+  const linkOffered = useOffersClientLink(bankState) && hasBankingExtension
+  const connectBankHref = hasBankingExtension ? '/import?mode=psd2' : '/import?mode=bank'
   const showSkvChip = canWrite && !firstTaskOnly && showSkv && !hasSkatteverket
   const firstTaskAgent = AI_CLIENTS.find((c) => c.id === firstTask)
   // Banks the private bank-browser worker fetches with BankID (no PSD2 connection exists for
@@ -159,7 +171,7 @@ export function KopplingarChips({
             icon={
               // The three banks companies here connect most. Side by side, not
               // stacked like the agents' round marks: an overlap cuts SEB's name.
-              <span className="flex items-center gap-1" aria-hidden="true">
+              <span className={cn('flex items-center gap-1', unfinished && linkOffered && 'max-sm:hidden')} aria-hidden="true">
                 {POPULAR_BANKS.slice(0, 3).map((bank) => (
                   // eslint-disable-next-line @next/next/no-img-element
                   <img key={bank.bic} src={bankLogoUrl(bank.name) ?? undefined} alt="" className="h-4 w-4 rounded-sm bg-white object-contain" />
@@ -167,44 +179,57 @@ export function KopplingarChips({
               </span>
             }
             name={t('kopplingar_bank_short')}
-            status={t('kopplingar_bank_off')}
-            action={fetchBanksEnabled ? (
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  <button type="button" className={pillClass} aria-label={t('kopplingar_bank_aria')}>
-                    {t('kopplingar_connect')}
-                  </button>
-                </DropdownMenuTrigger>
-                <DropdownMenuContent align="start">
-                  {FETCH_BANK_IDS.map((id) => {
-                    const bank = FETCH_BANKS[id]
-                    const logo = bank.logo
-                    return (
-                      // Konton's add dialog for the bank: BankID, pick or type the account, first sync.
-                      <DropdownMenuItem key={bank.id} onSelect={() => router.push(`/accounts?add=${bank.id}`)}>
-                        {logo
-                          // eslint-disable-next-line @next/next/no-img-element
-                          ? <img src={logo} alt="" className="mr-2 h-4 w-4 rounded-sm" />
-                          : <BuildingLibraryIcon className="mr-2 h-4 w-4 text-muted-foreground" aria-hidden />}
-                        {bank.name}
+            status={unfinished ? tBankState(`status_${unfinished.kind}`) : t('kopplingar_bank_off')}
+            action={
+              <span className="flex items-center whitespace-nowrap">
+                {unfinished ? (
+                  <Link href={unfinishedBankHref(unfinished, connectBankHref)} className={pillClass}>
+                    {tBankState(`action_${unfinished.kind}`)}
+                  </Link>
+                ) : fetchBanksEnabled ? (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <button type="button" className={pillClass} aria-label={t('kopplingar_bank_aria')}>
+                        {t('kopplingar_connect')}
+                      </button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start">
+                      {FETCH_BANK_IDS.map((id) => {
+                        const bank = FETCH_BANKS[id]
+                        const logo = bank.logo
+                        return (
+                          // Konton's add dialog for the bank: BankID, pick or type the account, first sync.
+                          <DropdownMenuItem key={bank.id} onSelect={() => router.push(`/accounts?add=${bank.id}`)}>
+                            {logo
+                              // eslint-disable-next-line @next/next/no-img-element
+                              ? <img src={logo} alt="" className="mr-2 h-4 w-4 rounded-sm" />
+                              : <BuildingLibraryIcon className="mr-2 h-4 w-4 text-muted-foreground" aria-hidden />}
+                            {bank.name}
+                          </DropdownMenuItem>
+                        )
+                      })}
+                      <DropdownMenuItem onSelect={() => router.push(connectBankHref)}>
+                        <BuildingLibraryIcon className="mr-2 h-4 w-4 text-muted-foreground" aria-hidden />
+                        {t('kopplingar_bank_other')}
                       </DropdownMenuItem>
-                    )
-                  })}
-                  <DropdownMenuItem onSelect={() => router.push(hasBankingExtension ? '/import?mode=psd2' : '/import?mode=bank')}>
-                    <BuildingLibraryIcon className="mr-2 h-4 w-4 text-muted-foreground" aria-hidden />
-                    {t('kopplingar_bank_other')}
-                  </DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-            ) : (
-              <Link
-                href={hasBankingExtension ? '/import?mode=psd2' : '/import?mode=bank'}
-                className={pillClass}
-                aria-label={t('kopplingar_bank_aria')}
-              >
-                {t('kopplingar_connect')}
-              </Link>
-            )}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                ) : (
+                  <Link href={connectBankHref} className={pillClass} aria-label={t('kopplingar_bank_aria')}>
+                    {t('kopplingar_connect')}
+                  </Link>
+                )}
+                {linkOffered && (
+                  <SendClientLink
+                    trigger={(open) => (
+                      <button type="button" onClick={open} className={pillClass} aria-label={tClients('connect_send_to_client')}>
+                        {tClients('connect_send')}
+                      </button>
+                    )}
+                  />
+                )}
+              </span>
+            }
           />
         )}
         {showSkvChip && (

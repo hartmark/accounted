@@ -42,6 +42,7 @@ import { isOverduePayable } from '@/lib/bookkeeping/supplier-invoice-rest-status
 import type { SupplierInvoice, Supplier } from '@/types'
 import { MATCHABLE_SUPPLIER_INVOICE_STATUSES } from '@/lib/bookkeeping/matchable-statuses'
 import type { ScopeFreeLinkBasis } from '@/lib/links/link-basis'
+import { readRejectedInvoicesOfVouchers } from '@/lib/reconciliation/rejected-pairs'
 
 const log = createLogger('bulk-reconcile-supplier-vouchers')
 
@@ -112,6 +113,7 @@ export type ReconcileReviewReason =
   | 'voucher_contested' // one voucher is the top pick for >1 invoice, or RPC rejected
   | 'paid_before_invoice' // every candidate is dated before the invoice (PH 241)
   | 'names_other_invoice' // every candidate cites another invoice's number (PH 264)
+  | 'dismissed_for_bank_row' // a person has said the best candidate's bank row did not pay the invoice
 
 export interface ReconcileLink {
   supplier_invoice_id: string
@@ -160,6 +162,15 @@ export interface ReconcileOptions {
   invoiceIds?: string[]
   /** Provider-confirmed open balances: retain them, review only once overdue. */
   sourceUnpaidInvoiceIds?: readonly string[]
+  /**
+   * For a plan that is settled later (the provider migration's settle phase):
+   * `links` holds every invoice's claim, also one that rivals another invoice
+   * of this run or that a person has dismissed, so it still counts against
+   * invoices planned in other batches. Whoever settles the plan refuses a
+   * verifikat with more than one claim, and asks readRejectedInvoicesOfVouchers
+   * itself. Only with dryRun.
+   */
+  keepClaims?: boolean
   onProgress?: (done: number, total: number) => void
 }
 
@@ -415,6 +426,9 @@ export async function reconcileSupplierInvoiceVouchers(
   // 4. Cross-invoice uniqueness: if one voucher is the top auto-pick for more
   //    than one invoice (e.g. two identical 5 000 kr invoices both grabbing the
   //    same 5 000 kr voucher), auto-link NONE of them: demote all to review.
+  //    A plan that keeps its claims leaves this to the settle phase, which sees
+  //    the claims of every batch.
+  const keepClaims = dryRun && opts.keepClaims === true
   const claimsByVoucher = new Map<string, Plan[]>()
   for (const plan of autoCandidatePlans) {
     const key = plan.top!.journal_entry_id
@@ -425,8 +439,8 @@ export async function reconcileSupplierInvoiceVouchers(
 
   const safePlans: Plan[] = []
   for (const claimants of claimsByVoucher.values()) {
-    if (claimants.length === 1) {
-      safePlans.push(claimants[0])
+    if (claimants.length === 1 || keepClaims) {
+      safePlans.push(...claimants)
     } else {
       for (const c of claimants) {
         result.ambiguous++
@@ -448,6 +462,18 @@ export async function reconcileSupplierInvoiceVouchers(
       a.invoice.id.localeCompare(b.invoice.id),
   )
 
+  // What a person has dismissed for a verifikat's bank row is never linked to
+  // that verifikat here. Asked after the uniqueness rules, so a dismissal only
+  // ever takes a link away and settles no tie. A failed read stops the run
+  // before the first link.
+  const dismissed = keepClaims
+    ? null
+    : await readRejectedInvoicesOfVouchers(
+        supabase,
+        companyId,
+        safePlans.map((plan) => plan.top!.journal_entry_id),
+      )
+
   let done = 0
   for (const plan of safePlans) {
     const top = plan.top!
@@ -460,6 +486,17 @@ export async function reconcileSupplierInvoiceVouchers(
         supplier_invoice_id: plan.invoice.id,
         supplier_invoice_number: plan.invoice.supplier_invoice_number ?? null,
         reason: 'voucher_contested',
+        candidates: plan.candidates,
+      })
+      continue
+    }
+
+    if (dismissed?.get(top.journal_entry_id)?.has(plan.invoice.id)) {
+      result.ambiguous++
+      result.review.push({
+        supplier_invoice_id: plan.invoice.id,
+        supplier_invoice_number: plan.invoice.supplier_invoice_number ?? null,
+        reason: 'dismissed_for_bank_row',
         candidates: plan.candidates,
       })
       continue
@@ -480,7 +517,8 @@ export async function reconcileSupplierInvoiceVouchers(
         match_reason: top.match_reason,
         link_basis: linkBasis,
       })
-      consumedVouchers.add(top.journal_entry_id)
+      // A kept claim is one of several, so it consumes nothing.
+      if (!keepClaims) consumedVouchers.add(top.journal_entry_id)
       done++
       opts.onProgress?.(done, safePlans.length)
       continue
