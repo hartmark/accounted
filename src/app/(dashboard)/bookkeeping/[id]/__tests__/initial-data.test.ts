@@ -35,7 +35,7 @@ describe('request-local initial voucher data', () => {
     expect(await getInitialJournalEntryDetail(id)).toEqual({ companyId: 'company-1', data })
     expect(mocks.detail).toHaveBeenCalledWith(
       { supabase, companyId: 'company-1', userId: 'user-1', log: expect.any(Object) }, id,
-      { filedVatPeriodsOfDates: expect.any(Function) },
+      { filedVatPeriodsOfDates: expect.any(Function), openingBalanceLeavesOut: expect.any(Function) },
     )
     expect(mocks.detail).toHaveBeenCalledTimes(1)
   })
