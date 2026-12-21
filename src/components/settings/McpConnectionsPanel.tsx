@@ -10,6 +10,7 @@ import {
   KeyIcon,
   SpinnerIcon,
 } from '@/components/icons'
+import { useToast } from '@/components/ui/use-toast'
 import { Button } from '@/components/ui/button'
 import { LoadError } from '@/components/ui/empty-state'
 import { useViewerLock } from '@/components/ui/viewer-lock'
@@ -274,6 +275,7 @@ export function McpConnectionsPanel({
   onRetry,
   onRevoke,
   onKeysChanged,
+  onKeyRotated,
 }: {
   keys: ApiKeyRow[]
   /** The caller's companies (useApiKeys): with two or more, each row shows and edits its company reach. */
@@ -283,11 +285,13 @@ export function McpConnectionsPanel({
   loadFailed?: boolean
   onRetry?: () => void
   onRevoke: (id: string, toastTitle: string) => Promise<void>
+  onKeyRotated?: (secret: string) => void
   /** Re-read the keys after a row's companies were edited. */
   onKeysChanged?: () => void
 }) {
   const t = useTranslations('settings_api_keys')
   const locale = useLocale()
+  const { toast } = useToast()
   const { canWrite, lockedTitle } = useViewerLock()
   const targetName = useConnectTargetName()
   const { dialogProps, confirm } = useDestructiveConfirm()
@@ -295,6 +299,7 @@ export function McpConnectionsPanel({
   const [dialogSet, setDialogSet] = useState<'claude_signin' | 'claude_team' | undefined>(undefined)
   // Which Claude the viewer is on, once they say so; until then it is guessed below.
   const [claudePlan, setClaudePlan] = useState<'personal' | 'team' | null>(null)
+  const [rotatingId, setRotatingId] = useState<string | null>(null)
   const [editingCompanies, setEditingCompanies] = useState<ApiKeyRow | null>(null)
   const [editingLimit, setEditingLimit] = useState<ApiKeyRow | null>(null)
   // A key's amount limit is set by an owner or admin of its company (the
@@ -354,7 +359,7 @@ export function McpConnectionsPanel({
   // no room, so it ran into the column beside it. A column shows from the
   // width at which its cap, the columns shown before it and the parts every
   // row has (238px: padding 8, mark 24, the name's margin 12, last used
-  // 12 + 78, the button 12 + 92) still leave the name 212px: "MCP-klient",
+  // 12 + 78, the action column 12 + 92) still leave the name 212px: "MCP-klient",
   // its quiet text (SHARED_NAME_TEXT_BUDGET) and a badge squeezed to its
   // padding. Caps with their 12px margin: limit 148, companies 156,
   // permissions 124, sign-in or key prefix 140. The least telling go first:
@@ -385,6 +390,29 @@ export function McpConnectionsPanel({
     )
     if (!ok) return
     await onRevoke(key.id, isSignin ? t('toast_disconnected', { name }) : t('toast_revoked'))
+  }
+
+  async function rotate(key: ApiKeyRow) {
+    if (!onKeyRotated || rotatingId) return
+    const ok = await confirm({
+      title: t('rotate_dialog_title'),
+      description: t('rotate_dialog_description', { name: rowName(key) }),
+      confirmLabel: t('rotate_confirm'),
+    })
+    if (!ok) return
+
+    setRotatingId(key.id)
+    try {
+      const response = await fetch(`/api/settings/api-keys/${key.id}/rotate`, { method: 'POST' })
+      if (!response.ok) throw new Error('Key rotation failed')
+      const { data } = await response.json()
+      onKeyRotated(data.key)
+      toast({ title: t('toast_rotated') })
+    } catch {
+      toast({ title: t('toast_rotate_failed'), variant: 'destructive' })
+    } finally {
+      setRotatingId(null)
+    }
   }
 
   const tiles = (exclude?: ConnectTarget) => (
@@ -655,16 +683,30 @@ export function McpConnectionsPanel({
                   <span className="col-start-7 ml-3 whitespace-nowrap text-right text-xs tabular-nums text-muted-foreground">
                     {key.last_used_at ? formatDateLong(key.last_used_at, locale) : t('never_used')}
                   </span>
-                  <Button
-                    variant="ghost"
-                    className="col-start-8 ml-3 text-muted-foreground hover:text-destructive"
-                    disabled={!canWrite}
-                    title={lockedTitle}
-                    onClick={() => disconnect(key)}
-                    aria-label={t('disconnect_aria', { name: rowName(key) })}
-                  >
-                    {key.source === 'signin' ? t('disconnect') : t('revoke_confirm')}
-                  </Button>
+                  <div className="col-start-8 ml-3 flex max-w-24 flex-wrap justify-end @min-[760px]:max-w-none">
+                    {key.can_rotate && !key.revoked_at && !key.client && key.source !== 'signin' && canWrite && onKeyRotated && (
+                      <Button
+                        variant="ghost"
+                        className="ph-no-capture text-muted-foreground"
+                        disabled={rotatingId !== null}
+                        loading={rotatingId === key.id}
+                        onClick={() => rotate(key)}
+                        aria-label={t('rotate_aria', { name: rowName(key) })}
+                      >
+                        {t('rotate_confirm')}
+                      </Button>
+                    )}
+                    <Button
+                      variant="ghost"
+                      className="text-muted-foreground hover:text-destructive"
+                      disabled={!canWrite || rotatingId === key.id}
+                      title={lockedTitle}
+                      onClick={() => disconnect(key)}
+                      aria-label={t('disconnect_aria', { name: rowName(key) })}
+                    >
+                      {key.source === 'signin' ? t('disconnect') : t('revoke_confirm')}
+                    </Button>
+                  </div>
                 </li>
               )
             })}
