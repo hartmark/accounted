@@ -23719,7 +23719,7 @@ export const tools: McpTool[] = [
 
       const { data: run, error } = await supabase
         .from('salary_runs')
-        .select('id, status, period_year, period_month, payment_date, total_net, calculation_params')
+        .select('id, status, period_year, period_month, payment_date, total_gross, total_net, calculation_params')
         .eq('id', id)
         .eq('company_id', companyId)
         .maybeSingle()
