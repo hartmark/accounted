@@ -474,15 +474,16 @@ export function PaymentFilePanel({
   // A bank that takes no payment file (Northmill): nothing to offer here,
   // settled or not; the salary is paid through the bank connection or by
   // hand. A file made before (another paying account then) stays reachable
-  // on the settled line below.
+  // on the one-line download below, and nothing new is offered.
   const noPaymentFiles = fileAccount?.account.no_payment_files === true
-  if (noPaymentFiles && !(settled && generatedFormat && paymentFileGeneratedAt)) return null
+  if (noPaymentFiles && !(generatedFormat && paymentFileGeneratedAt)) return null
 
   // Paid or booked with a file made: one line, the date and a download of the
   // same file again (the same version, so the bank's duplicate check holds).
   // The format, banklista, instructions and new-version action fold out
   // behind it.
-  if (settled && generatedFormat && paymentFileGeneratedAt) {
+  // A Northmill run with a file made earlier: that line too, nothing new.
+  if ((settled || noPaymentFiles) && generatedFormat && paymentFileGeneratedAt) {
     return foldLine(
       t('settled_label'),
       <>

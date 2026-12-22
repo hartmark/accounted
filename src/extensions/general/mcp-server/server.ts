@@ -23795,7 +23795,9 @@ export const tools: McpTool[] = [
         const what =
           verdict.uncalculated.length > 0
             ? `${verdict.uncalculated.length} employee(s) lack a calculation (${verdict.uncalculated.join(', ')})`
-            : 'the run has never been calculated'
+            : run.calculation_params != null
+              ? 'it has no employees left but still holds their pay from an earlier calculation'
+              : 'the run has never been calculated'
         throw run.status === 'review'
           ? codedRefusal('SALARY_RUN_NOT_CALCULATED', `Salary run ${id} cannot be booked yet: ${what}. ${REVIEW_RUN_EXIT}`, reviewRunExit(id))
           : codedRefusal(

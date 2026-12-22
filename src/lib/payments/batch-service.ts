@@ -242,11 +242,14 @@ export async function resolveBatchDebtor(
   if (!paying.ok) return { ok: false, missing: paying.missing, account: payingAccountSummary(paying.account) }
   const { iban, bic } = paying.account
 
+  // A bank that takes no payment file stays named on the later refusals too,
+  // so the preview says that, not only what else is missing.
+  const noFile = paying.account.no_payment_files ? { account: payingAccountSummary(paying.account) } : {}
   const orgNumber = orgNumberKey(effectiveOrgNumber(settings?.org_number, company?.org_number))
-  if (!orgNumber) return { ok: false, missing: 'org_number' }
+  if (!orgNumber) return { ok: false, missing: 'org_number', ...noFile }
 
   const fileIds = resolveBankFileIds(bic, settings)
-  if (!fileIds.ok) return { ok: false, missing: fileIds.missing }
+  if (!fileIds.ok) return { ok: false, missing: fileIds.missing, ...noFile }
   const { swedbank, nordeaSignerId, nordeaAgreementId } = fileIds.ids
 
   const bankgiroRaw = settings?.bankgiro ?? ''

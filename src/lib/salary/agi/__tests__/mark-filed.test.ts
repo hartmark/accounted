@@ -84,7 +84,7 @@ describe('markRunAgiFiled', () => {
     expect(findCall('salary_runs', 'update')).toBeUndefined()
   })
 
-  it('stamps nothing when another request filed the declaration first, and answers with its date', async () => {
+  it('keeps the date of a request that filed the declaration first, and stamps the runs with it', async () => {
     const { supabase, enqueueMany, findCall } = createQueuedMockSupabase()
     enqueueMany([
       { data: { id: 'run-1', agi_submitted_at: null }, error: null },
@@ -92,8 +92,22 @@ describe('markRunAgiFiled', () => {
       // The update matched no row: the status moved on since the read.
       { data: [], error: null },
       { data: { status: 'submitted', submitted_at: '2026-11-30T12:00:00.000Z' }, error: null },
+      { data: null, error: null },
     ])
     expect(await markRunAgiFiled(supabase as never, 'c', 'u', 'run-1', { filedOn: '2026-12-01', kvittensnummer: '9' })).toEqual({ ok: true, changed: false, submittedAt: '2026-11-30T12:00:00.000Z' })
+    // That request may have stopped before stamping: the runs get its date, never this one's.
+    expect(findCall('salary_runs', 'update')?.[0]).toEqual({ agi_submitted_at: '2026-11-30T12:00:00.000Z' })
+  })
+
+  it('refuses when the update matched no row and the declaration is still not filed', async () => {
+    const { supabase, enqueueMany, findCall } = createQueuedMockSupabase()
+    enqueueMany([
+      { data: { id: 'run-1', agi_submitted_at: null }, error: null },
+      { data: DECL, error: null },
+      { data: [], error: null },
+      { data: { status: 'generated', submitted_at: null }, error: null },
+    ])
+    expect(await markRunAgiFiled(supabase as never, 'c', 'u', 'run-1', { filedOn: '2026-12-01' })).toEqual({ ok: false, code: 'AGI_FILING_MARK_FAILED' })
     expect(findCall('salary_runs', 'update')).toBeUndefined()
   })
 })

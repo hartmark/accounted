@@ -238,6 +238,18 @@ describe('previewSupplierPaymentBatch', () => {
     expect(preview.debtor_account).toMatchObject({ no_payment_files: true })
   })
 
+  it('keeps naming a Northmill paying account when the org number is what is missing', async () => {
+    payingAccountsAre([cashAccount({ bank_name: 'Northmill Bank', clearing_number: '9750', bic: 'NOFBSESS' })])
+    const mock = createQueuedMockSupabase()
+    mock.enqueueMany([{ data: [invoiceRow()] }, { data: [] }, { data: { ...companyRow, org_number: null } }, { data: { ...settingsRow, org_number: null } }])
+
+    const preview = await previewSupplierPaymentBatch(mock.supabase as unknown as SupabaseClient, COMPANY_ID, { ids: ['inv-1'] })
+
+    expect(preview.debtor_ok).toBe(false)
+    expect(preview.debtor_missing).toBe('org_number')
+    expect(preview.debtor_account).toMatchObject({ no_payment_files: true })
+  })
+
   it('excludes an invoice a bank payment order still covers, by name', async () => {
     const mock = createQueuedMockSupabase()
     // from() order: supplier_invoices, batch items, companies, settings, open payment orders

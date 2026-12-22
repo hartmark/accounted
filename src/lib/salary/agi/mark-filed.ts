@@ -94,10 +94,15 @@ export async function markRunAgiFiled(
     if (updateError) return { ok: false, code: 'AGI_FILING_MARK_FAILED' }
     if (!updated || (updated as unknown[]).length === 0) {
       // Another mark (or a kvittens) filed it between the read and this
-      // update. Its date stands, and it stamps the runs itself.
-      return markedMeanwhile(supabase, companyId, decl.id)
+      // update. Its date stands; the runs are stamped with it below, in case
+      // that request stopped before stamping them.
+      const stored = await storedFiling(supabase, companyId, decl.id)
+      if (!stored) return { ok: false, code: 'AGI_FILING_MARK_FAILED' }
+      submittedAt = stored
+      changed = false
+    } else {
+      changed = true
     }
-    changed = true
   } else if (AGI_RECEIPT_STATUSES.includes(decl.status)) {
     // Filed already, the run's stamp missing (a kvittens reconcile saved the
     // declaration and failed before stamping): stamp the runs with the
@@ -121,12 +126,8 @@ export async function markRunAgiFiled(
   return { ok: true, changed, submittedAt }
 }
 
-/** The declaration's stored filing date, after another request filed it first. */
-async function markedMeanwhile(
-  supabase: SupabaseClient,
-  companyId: string,
-  declarationId: string,
-): Promise<MarkAgiFiledOutcome> {
+/** The declaration's stored filing date, after another request filed it first; null when it is not filed. */
+async function storedFiling(supabase: SupabaseClient, companyId: string, declarationId: string): Promise<string | null> {
   const { data, error } = await supabase
     .from('agi_declarations')
     .select('status, submitted_at')
@@ -134,8 +135,6 @@ async function markedMeanwhile(
     .eq('company_id', companyId)
     .maybeSingle()
   const row = data as { status: string; submitted_at: string | null } | null
-  if (error || !row || !AGI_RECEIPT_STATUSES.includes(row.status) || !row.submitted_at) {
-    return { ok: false, code: 'AGI_FILING_MARK_FAILED' }
-  }
-  return { ok: true, changed: false, submittedAt: row.submitted_at }
+  if (error || !row || !AGI_RECEIPT_STATUSES.includes(row.status) || !row.submitted_at) return null
+  return row.submitted_at
 }
