@@ -5720,6 +5720,7 @@
     "tax_bank_payment_not_signed": "Not signed",
     "tax_skattekonto_button": "Skattekontot",
     "tax_download_button": "Download payment file",
+    "no_payment_files": "{account} does not take payment files. Pay via the bank or in its app, then mark it as paid.",
     "tax_mark_paid_button": "Mark as paid",
     "tax_download_failed_title": "The payment file could not be generated",
     "tax_downloaded": "Tax payment file downloaded",

@@ -503,6 +503,10 @@ export function PaymentFilePanel({
   // away behind its name.
   if (settled) return foldLine(t('settled_label'))
 
+  // A bank that takes no payment file (Northmill): nothing to offer here;
+  // the salary is paid through the bank connection or by hand.
+  if (fileAccount?.account.no_payment_files) return null
+
   // Betala via banken is the way to pay: the file is the alternative, folded.
   if (folded) return foldLine(t('folded_label'))
 

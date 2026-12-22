@@ -231,6 +231,25 @@ describe('resolvePayingAccount', () => {
     })
   })
 
+  it('marks a Northmill account as taking no payment file, by bank code, clearing number or bank name', async () => {
+    // A made-up account number under Northmill's bank code 975, its check digits computed here.
+    const bban = '97500000000001234567'
+    const digits = [...`${bban}SE00`].map((c) => parseInt(c, 36)).join('')
+    const rest = [...digits].reduce((r, d) => (r * 10 + Number(d)) % 97, 0)
+    const northmillIban = `SE${String(98 - rest).padStart(2, '0')}${bban}`
+    const byIban = await resolve([account({ payee_iban: northmillIban })], null).result
+    expect(byIban.account).toMatchObject({ no_payment_files: true })
+
+    const byClearing = await resolve([account({ clearing_number: '9750' })], null).result
+    expect(byClearing).toMatchObject({ ok: false, missing: 'iban', account: { no_payment_files: true } })
+
+    const byName = await resolve([account({ bank_name: 'Northmill Bank' })], null).result
+    expect(byName.account).toMatchObject({ no_payment_files: true })
+
+    const seb = await resolve([account({ payee_iban: IBAN_1930 })], null).result
+    expect(seb.account).not.toHaveProperty('no_payment_files')
+  })
+
   it('throws on a failed account read instead of guessing an account', async () => {
     const mock = createTableMockSupabase({
       cash_accounts: (chain) =>

@@ -5720,6 +5720,7 @@
     "tax_bank_payment_not_signed": "Inte signerad",
     "tax_skattekonto_button": "Skattekontot",
     "tax_download_button": "Ladda ner betalfil",
+    "no_payment_files": "{account} tar inte emot betalfiler. Betala via banken eller i bankens app och markera sedan som betald.",
     "tax_mark_paid_button": "Markera som betald",
     "tax_download_failed_title": "Betalfil kunde inte genereras",
     "tax_downloaded": "Betalfil för skatt nedladdad",

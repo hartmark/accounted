@@ -61,6 +61,7 @@ const PAYING_ACCOUNT = z.object({
   name: z.string().nullable(),
   ledger_account: z.string().describe('The BAS account the salary verifikat credits the net pay on, e.g. 1930.'),
   iban_last4: z.string().nullable().describe('The last four characters of the IBAN the file would pay from; null when it has none.'),
+  no_payment_files: z.literal(true).optional().describe('Present when the bank takes no payment file (Northmill): pay through the bank connection or by hand.'),
 })
 
 const WARNING = z
