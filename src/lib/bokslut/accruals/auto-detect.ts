@@ -1,7 +1,8 @@
 import { belowAccrualLimit } from '@/lib/bookkeeping/accruals/stated-period'
+import { getRevenueAccount } from '@/lib/bookkeeping/invoice-accounts'
 import { OWED_INVOICE_STATUSES } from '@/lib/bookkeeping/matchable-statuses'
 import type { SupabaseClient } from '@supabase/supabase-js'
-import type { EntityType } from '@/types'
+import type { EntityType, VatTreatment } from '@/types'
 import { multiplyDivideOre } from '@/lib/money'
 import { fetchAllRows } from '@/lib/supabase/fetch-all'
 import { parseInvoiceDateRange } from './date-range-parser'
@@ -54,10 +55,15 @@ export interface PeriodiseringSuggestion {
    *  invoice number) for the wizard card. */
   source_label: string
   /** Suggested BAS accounts. For supplier invoices: prepaid (1710) ← expense
-   *  (the source line's account_number, fallback 5800). For customer
-   *  invoices: deferred revenue (2970) ← revenue (3001 default). */
+   *  (suggested_source_account). For customer invoices: deferred revenue
+   *  (2970) ← revenue (suggested_source_account). */
   suggested_prepaid_account: string | null
   suggested_deferred_account: string | null
+  /** The resultat account the invoice was booked on, which the
+   *  periodisering moves the amount out of: the expense account of a
+   *  supplier invoice, the revenue account of a customer invoice. With lines
+   *  on several accounts it is the one carrying the largest net amount. */
+  suggested_source_account: string
 }
 
 interface InvoiceRow {
@@ -69,7 +75,9 @@ interface InvoiceRow {
   subtotal_sek: number | null
   notes: string | null
   customers: { name: string } | null
-  invoice_items: { description: string }[] | null
+  vat_treatment: VatTreatment | null
+  delivery_country: string | null
+  invoice_items: { description: string; line_total: number | null; revenue_account: string | null }[] | null
 }
 
 interface SupplierInvoiceRow {
@@ -81,7 +89,32 @@ interface SupplierInvoiceRow {
   subtotal_sek: number | null
   notes: string | null
   suppliers: { name: string } | null
-  supplier_invoice_items: { description: string; account_number: string }[] | null
+  supplier_invoice_items: { description: string; account_number: string; line_total: number | null }[] | null
+}
+
+/** Supplier invoices without a line account (none expected) fall back here. */
+const FALLBACK_EXPENSE_ACCOUNT = '5800'
+
+/**
+ * The account carrying the largest net amount among `lines` (amounts summed
+ * per account, absolute so a credited line does not hide its account; a tie
+ * keeps the account met first). Null when no line names an account.
+ */
+export function dominantLineAccount(lines: { account: string | null; amount: number | null }[]): string | null {
+  const totals = new Map<string, number>()
+  for (const line of lines) {
+    if (!line.account) continue
+    totals.set(line.account, (totals.get(line.account) ?? 0) + Math.abs(Number(line.amount ?? 0)))
+  }
+  let best: string | null = null
+  let bestAmount = -1
+  for (const [account, amount] of totals) {
+    if (amount > bestAmount) {
+      best = account
+      bestAmount = amount
+    }
+  }
+  return best
 }
 
 /** Whole kronor with a space between thousands, as the wizard copy writes them ("7 000"). */
@@ -128,18 +161,19 @@ function buildSuggestion(args: {
   description: string | null
   itemDescriptions: string[]
   /** Account numbers of the source lines (supplier invoices only; customer
-   *  invoices carry no expense accounts). The first entry doubles as the
-   *  default expense account for a future manual-entry pre-fill; today the
-   *  list only drives the personnel-cost (70xx-76xx) exemption from the
-   *  materiality floor. */
+   *  invoices carry no expense accounts). Drives the personnel-cost
+   *  (70xx-76xx) exemption from the materiality floor. */
   itemAccounts: string[]
   sourceLabel: string
+  /** The resultat account the invoice was booked on (see
+   *  PeriodiseringSuggestion.suggested_source_account). */
+  sourceAccount: string
   periodEnd: string
   /** The accrual relief that applies (accrualMateriality): its limit and the
    *  regelverk the wording cites. */
   materiality: AccrualMateriality
 }): PeriodiseringSuggestion | null {
-  const { sourceId, sourceType, netAmount, currency, netAmountSek, description, itemDescriptions, itemAccounts, sourceLabel, periodEnd, materiality } = args
+  const { sourceId, sourceType, netAmount, currency, netAmountSek, description, itemDescriptions, itemAccounts, sourceLabel, sourceAccount, periodEnd, materiality } = args
   if (!Number.isFinite(netAmount) || netAmount <= 0) return null
 
   // Try the head text first, then each item: first hit wins.
@@ -223,6 +257,7 @@ function buildSuggestion(args: {
     source_label: sourceLabel,
     suggested_prepaid_account: isSupplier ? '1710' : null,
     suggested_deferred_account: isSupplier ? null : '2970',
+    suggested_source_account: sourceAccount,
   }
 }
 
@@ -293,7 +328,7 @@ export async function detectPeriodisering(
   const invoiceRows = await fetchAllRows<InvoiceRow>(({ from, to }) =>
     supabase
       .from('invoices')
-      .select('id, invoice_number, invoice_date, subtotal, currency, subtotal_sek, notes, customers(name), invoice_items(description)')
+      .select('id, invoice_number, invoice_date, subtotal, currency, subtotal_sek, notes, vat_treatment, delivery_country, customers(name), invoice_items(description, line_total, revenue_account)')
       .eq('company_id', companyId)
       .eq('document_type', 'invoice')
       .gte('invoice_date', periodStart)
@@ -309,7 +344,7 @@ export async function detectPeriodisering(
     supabase
       .from('supplier_invoices')
       .select(
-        'id, supplier_invoice_number, invoice_date, subtotal, currency, subtotal_sek, notes, suppliers(name), supplier_invoice_items(description, account_number)',
+        'id, supplier_invoice_number, invoice_date, subtotal, currency, subtotal_sek, notes, suppliers(name), supplier_invoice_items(description, account_number, line_total)',
       )
       .eq('company_id', companyId)
       .gte('invoice_date', periodStart)
@@ -337,6 +372,15 @@ export async function detectPeriodisering(
     const sourceLabel = row.invoice_number
       ? `${customerName} (faktura ${row.invoice_number})`
       : customerName
+    // A line without its own account was booked on the invoice's treatment
+    // account (invoice-lines), so that is its account here.
+    const treatmentAccount = getRevenueAccount(row.vat_treatment ?? 'standard_25', entityType ?? undefined, {
+      goods: !!row.delivery_country,
+    })
+    const sourceAccount =
+      dominantLineAccount(
+        (row.invoice_items ?? []).map((i) => ({ account: i.revenue_account ?? treatmentAccount, amount: i.line_total })),
+      ) ?? treatmentAccount
     const s = buildSuggestion({
       sourceId: row.id,
       sourceType: 'invoice',
@@ -347,6 +391,7 @@ export async function detectPeriodisering(
       itemDescriptions: itemDescs,
       itemAccounts: [],
       sourceLabel,
+      sourceAccount,
       periodEnd,
       materiality,
     })
@@ -373,6 +418,10 @@ export async function detectPeriodisering(
       itemDescriptions: itemDescs,
       itemAccounts,
       sourceLabel,
+      sourceAccount:
+        dominantLineAccount(
+          (row.supplier_invoice_items ?? []).map((i) => ({ account: i.account_number, amount: i.line_total })),
+        ) ?? FALLBACK_EXPENSE_ACCOUNT,
       periodEnd,
       materiality,
     })

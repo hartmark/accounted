@@ -227,7 +227,7 @@ export default function PeriodiseringWizardPage() {
           items.push({
             kind: 'manual_prepaid_expense',
             amount: s.periodisering_amount,
-            expense_account: '5800', // safe fallback; user can override in manual list
+            expense_account: s.suggested_source_account,
             prepaid_account: s.suggested_prepaid_account ?? '1710',
             description: s.source_label,
           })
@@ -235,7 +235,7 @@ export default function PeriodiseringWizardPage() {
           items.push({
             kind: 'deferred_revenue',
             amount: s.periodisering_amount,
-            revenue_account: '3001',
+            revenue_account: s.suggested_source_account,
             deferred_account: s.suggested_deferred_account ?? '2970',
             description: s.source_label,
           })
@@ -639,8 +639,8 @@ function AutoStep({
                   <div className="flex items-center gap-4 pt-1 text-xs">
                     <span className="text-muted-foreground">
                       {s.source_type === 'supplier_invoice'
-                        ? 'Förutbetald kostnad → 1710'
-                        : 'Förutbetald intäkt → 2970'}
+                        ? `Förutbetald kostnad ${s.suggested_source_account} → ${s.suggested_prepaid_account ?? '1710'}`
+                        : `Förutbetald intäkt ${s.suggested_source_account} → ${s.suggested_deferred_account ?? '2970'}`}
                     </span>
                     <span className="ml-auto font-display tabular-nums text-base">
                       {formatCurrency(s.periodisering_amount)}

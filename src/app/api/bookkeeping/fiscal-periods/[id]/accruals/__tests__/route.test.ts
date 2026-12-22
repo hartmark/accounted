@@ -108,6 +108,7 @@ describe('GET /api/bookkeeping/fiscal-periods/[id]/accruals', () => {
         source_label: 'Test Supplier',
         suggested_prepaid_account: '1710',
         suggested_deferred_account: null,
+        suggested_source_account: '6540',
       },
     ])
     const res = await GET(

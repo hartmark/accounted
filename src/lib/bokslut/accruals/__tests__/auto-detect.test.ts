@@ -64,6 +64,7 @@ describe('detectPeriodisering', () => {
     expect(result[0].periodisering_amount).toBeCloseTo(5950.68, 2)
     expect(result[0].suggested_prepaid_account).toBe('1710')
     expect(result[0].suggested_deferred_account).toBeNull()
+    expect(result[0].suggested_source_account).toBe('5800')
   })
 
   it('only reads fakturor: proformas, delivery notes and quotes are never booked, so nothing to periodise', async () => {
@@ -117,6 +118,8 @@ describe('detectPeriodisering', () => {
     expect(result[0].periodisering_amount).toBe(24000)
     expect(result[0].suggested_deferred_account).toBe('2970')
     expect(result[0].suggested_prepaid_account).toBeNull()
+    // No vat_treatment read and no line account: the standard 25 % account.
+    expect(result[0].suggested_source_account).toBe('3001')
   })
 
   it('downgrades confidence to "medium" when the date range comes from line items', async () => {
@@ -702,5 +705,95 @@ describe('detectPeriodisering: the floor follows the rules for the company and t
     enqueue({ period: FY_2026, subtotal: 6_000, window: ['2027-01-01', '2027-12-31'], framework: null })
     const [suggestion] = await detectPeriodisering(mock.supabase as never, 'co', 'period-1', { entityType: 'aktiebolag' })
     expect(suggestion.reason).toContain('Under 7 000 kr')
+  })
+
+  describe('the account the periodisering moves the amount out of', () => {
+    function enqueuePeriod() {
+      mock.enqueue({
+        data: { id: 'period-1', period_start: '2025-01-01', period_end: '2025-12-31' },
+        error: null,
+      })
+      mock.enqueue({ data: [], error: null }) // accrual_schedules
+    }
+
+    it('takes a supplier invoice\'s expense account from its lines, the largest amount when they differ', async () => {
+      enqueuePeriod()
+      mock.enqueue({ data: [], error: null }) // invoices
+      mock.enqueue({
+        data: [
+          {
+            id: 'sup-1',
+            supplier_invoice_number: 'LF-1',
+            invoice_date: '2025-07-01',
+            subtotal: 12000,
+            notes: 'Licens 2025-07-01 till 2026-06-30',
+            suppliers: { name: 'Acme SaaS AB' },
+            supplier_invoice_items: [
+              { description: 'Support', account_number: '6550', line_total: 2000 },
+              { description: 'Licens', account_number: '6540', line_total: 7000 },
+              { description: 'Licens tillägg', account_number: '6540', line_total: 3000 },
+            ],
+          },
+        ],
+        error: null,
+      })
+
+      const [s] = await detectPeriodisering(mock.supabase as never, 'company-1', 'period-1')
+
+      // Was always 5800, whatever the invoice was booked on: the reversal
+      // then moved the amount off an account it was never on.
+      expect(s.suggested_source_account).toBe('6540')
+      expect(mock.findCalls('supplier_invoices', 'select')[0][0]).toContain('line_total')
+    })
+
+    it('takes a customer invoice\'s revenue account from its lines\' own account', async () => {
+      enqueuePeriod()
+      mock.enqueue({
+        data: [
+          {
+            id: 'inv-1',
+            invoice_number: 'F-1',
+            invoice_date: '2025-12-01',
+            subtotal: 24000,
+            vat_treatment: 'standard_25',
+            delivery_country: null,
+            notes: 'Abonnemang 2026-01-01 till 2026-12-31',
+            customers: { name: 'Kund AB' },
+            invoice_items: [{ description: 'Abonnemang', line_total: 24000, revenue_account: '3041' }],
+          },
+        ],
+        error: null,
+      })
+      mock.enqueue({ data: [], error: null }) // supplier_invoices
+
+      const [s] = await detectPeriodisering(mock.supabase as never, 'company-1', 'period-1')
+
+      expect(s.suggested_source_account).toBe('3041')
+    })
+
+    it('falls back to the invoice\'s treatment account for lines without their own (export of services: 3305, not 3001)', async () => {
+      enqueuePeriod()
+      mock.enqueue({
+        data: [
+          {
+            id: 'inv-2',
+            invoice_number: 'F-2',
+            invoice_date: '2025-12-01',
+            subtotal: 24000,
+            vat_treatment: 'export',
+            delivery_country: null,
+            notes: 'Support 2026-01-01 till 2026-12-31',
+            customers: { name: 'Customer Inc' },
+            invoice_items: [{ description: 'Support', line_total: 24000, revenue_account: null }],
+          },
+        ],
+        error: null,
+      })
+      mock.enqueue({ data: [], error: null }) // supplier_invoices
+
+      const [s] = await detectPeriodisering(mock.supabase as never, 'company-1', 'period-1')
+
+      expect(s.suggested_source_account).toBe('3305')
+    })
   })
 })
