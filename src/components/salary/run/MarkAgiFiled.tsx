@@ -7,10 +7,10 @@
 // (lib/salary/agi/mark-filed.ts).
 
 import { useState } from 'react'
-import { useTranslations } from 'next-intl'
+import { useLocale, useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
 import { useToast } from '@/components/ui/use-toast'
-import { getErrorMessage } from '@/lib/errors/get-error-message'
+import { getErrorMessage, type ErrorLocale } from '@/lib/errors/get-error-message'
 import { todayIsoStockholm } from '@/lib/dates/iso'
 
 export const MARK_AGI_FILED_ID = 'mark-agi-filed'
@@ -26,11 +26,12 @@ const INPUT = 'h-9 rounded-md border bg-background px-2 text-sm'
 
 export function MarkAgiFiled({ salaryRunId, open, onOpenChange, onDone }: Props) {
   const t = useTranslations('salary_agi')
+  const locale = useLocale()
   const { toast } = useToast()
   const [filedOn, setFiledOn] = useState(() => todayIsoStockholm())
   const [kvittens, setKvittens] = useState('')
   const [busy, setBusy] = useState(false)
-  const [failure, setFailure] = useState<string | null>(null)
+  const [failure, setFailure] = useState<{ title: string; detail: string } | null>(null)
 
   async function submit() {
     setBusy(true)
@@ -43,15 +44,19 @@ export function MarkAgiFiled({ salaryRunId, open, onOpenChange, onDone }: Props)
       })
       const body = await res.json().catch(() => null)
       if (!res.ok) {
-        setFailure(getErrorMessage(body, { fallback: t('mark_filed_retry') }))
+        setFailure({
+          title: t('mark_filed_failed'),
+          detail: getErrorMessage(body, { statusCode: res.status, locale: locale as ErrorLocale, fallback: t('mark_filed_retry') }),
+        })
         return
       }
       toast({ title: t('mark_filed_done') })
       onOpenChange(false)
       onDone()
     } catch {
-      // The request never reached an answer (offline, aborted): say so here; nothing was recorded.
-      setFailure(t('mark_filed_retry'))
+      // No answer came back (offline, aborted, a lost response): the mark may
+      // have been saved, so say it is unconfirmed and point at the run's status.
+      setFailure({ title: t('mark_filed_unconfirmed'), detail: t('mark_filed_unconfirmed_detail') })
     } finally {
       setBusy(false)
     }
@@ -83,7 +88,7 @@ export function MarkAgiFiled({ salaryRunId, open, onOpenChange, onDone }: Props)
           </div>
           {failure && (
             <p role="alert" className="text-xs text-destructive">
-              {t('mark_filed_failed')}. {failure}
+              {failure.title}. {failure.detail}
             </p>
           )}
           <div className="flex flex-wrap justify-end gap-2">

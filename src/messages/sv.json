@@ -16491,6 +16491,8 @@
     "mark_filed_done": "AGI:n är markerad som inlämnad",
     "mark_filed_failed": "AGI:n markerades inte",
     "mark_filed_retry": "Försök igen.",
+    "mark_filed_unconfirmed": "Markeringen kunde inte bekräftas",
+    "mark_filed_unconfirmed_detail": "Svaret kom inte fram, så den kan ha sparats. Ladda om sidan och se om AGI:n står som inlämnad innan du försöker igen.",
     "title": "Arbetsgivardeklaration (AGI)",
     "loading_status": "Hämtar Skatteverket-status…",
     "disabled_before": "Skatteverket-integrationen är inaktiverad i denna miljö. Aktivera",

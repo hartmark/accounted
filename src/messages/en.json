@@ -16491,6 +16491,8 @@
     "mark_filed_done": "The AGI is marked as filed",
     "mark_filed_failed": "The AGI was not marked",
     "mark_filed_retry": "Try again.",
+    "mark_filed_unconfirmed": "The mark could not be confirmed",
+    "mark_filed_unconfirmed_detail": "No answer came back, so it may have been saved. Reload the page and check whether the AGI shows as filed before trying again.",
     "title": "Arbetsgivardeklaration (AGI)",
     "loading_status": "Fetching Skatteverket status…",
     "disabled_before": "The Skatteverket integration is disabled in this environment. Enable",
