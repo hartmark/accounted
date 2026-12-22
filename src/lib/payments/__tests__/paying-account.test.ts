@@ -248,6 +248,17 @@ describe('resolvePayingAccount', () => {
 
     const seb = await resolve([account({ payee_iban: IBAN_1930 })], null).result
     expect(seb.account).not.toHaveProperty('no_payment_files')
+
+    // The account's own name does not hide its connection's: each is read.
+    const byConnection = await resolve(
+      [account({ bank_name: 'Bank', bank_connection_id: 'conn-1', bank_connection: { bank_name: 'Northmill Bank', bic: null } })],
+      null,
+    ).result
+    expect(byConnection.account).toMatchObject({ no_payment_files: true })
+
+    // No cash account at all: the settings IBAN pays, and its bank code still tells Northmill.
+    const bySettings = await resolve([], { iban: northmillIban, bic: null }).result
+    expect(bySettings.account).toMatchObject({ cash_account_id: null, no_payment_files: true })
   })
 
   it('throws on a failed account read instead of guessing an account', async () => {
