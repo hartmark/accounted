@@ -684,6 +684,8 @@ const PAYROLL: PackageDoors = {
     'POST /api/salary/employees/:id/worked-hours/batch',
     'DELETE /api/salary/runs/:id',
     'PATCH /api/salary/runs/:id',
+    // A person's mark that the run's AGI was filed outside the app (lib/salary/agi/mark-filed.ts).
+    'POST /api/salary/runs/:id/agi/mark-filed',
     'POST /api/salary/runs/:id/approve',
     'POST /api/salary/runs/:id/book',
     'POST /api/salary/runs/:id/calculate',

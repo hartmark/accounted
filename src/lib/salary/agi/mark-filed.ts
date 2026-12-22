@@ -65,7 +65,8 @@ export async function markRunAgiFiled(
         status: 'submitted',
         submitted_at: submittedAt,
         submitted_by: userId,
-        ...(kvittens ? { kvittensnummer: kvittens } : {}),
+        // undefined is left out of the request: a mark without a number keeps the one stored.
+        kvittensnummer: kvittens ?? undefined,
       })
       .eq('id', decl.id)
       .eq('company_id', companyId)
