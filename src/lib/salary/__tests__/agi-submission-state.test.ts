@@ -3,6 +3,7 @@ import {
   deriveAgiFilingState,
   resolveRunAgiKvittensnummer,
   resolveRunAgiSubmission,
+  showsUnderlagRejection,
   type AgiFilingRun,
   type AgiSubmissionState,
 } from '../agi-submission-state'
@@ -547,5 +548,26 @@ describe('run page and AGI panel derivations', () => {
     expect(resolveRunAgiSubmission(run, lockedDraft)).toBeNull()
     expect(panelView(run, lockedDraft).awaitingSigning).toBe(true)
     expect(panelView(run, lockedDraft).isSigned).toBe(false)
+  })
+})
+
+describe('showsUnderlagRejection', () => {
+  const rejected: AgiSubmissionState = {
+    status: 'underlag_rejected',
+    meddelande: 'Redovisningsperiod 202610 är låst.',
+    updatedAt: '2026-12-22T20:08:00Z',
+  }
+
+  it('shows a refusal while the run is not filed', () => {
+    expect(showsUnderlagRejection({ agi_submitted_at: null }, rejected)).toBe(true)
+  })
+
+  it('hides a refusal once the run is marked filed by hand', () => {
+    expect(showsUnderlagRejection({ agi_submitted_at: '2026-11-12T12:00:00.000Z' }, rejected)).toBe(false)
+  })
+
+  it('shows nothing for another state or no record', () => {
+    expect(showsUnderlagRejection({ agi_submitted_at: null }, { status: 'awaiting_signing' })).toBe(false)
+    expect(showsUnderlagRejection({ agi_submitted_at: null }, null)).toBe(false)
   })
 })
