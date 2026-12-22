@@ -833,14 +833,22 @@ export default function InvoiceInboxWorkspace(_props: WorkspaceComponentProps) {
     })()
   }, [])
 
+  // The purchases could not be read: Saknas then says so instead of that
+  // every purchase has its underlag. The count beside the documents stays
+  // quiet (a missing count is better than an error there).
+  const [purchasesFailed, setPurchasesFailed] = useState(false)
   const fetchPurchases = useCallback(async () => {
     try {
       const res = await fetch('/api/extensions/ext/invoice-inbox/purchases')
-      if (!res.ok) return
+      if (!res.ok) {
+        setPurchasesFailed(true)
+        return
+      }
       const json = (await res.json()) as { data: { purchases: PurchaseWithoutUnderlag[] } }
       setPurchases(json.data.purchases ?? [])
+      setPurchasesFailed(false)
     } catch {
-      // A missing count is better than an error beside the user's documents.
+      setPurchasesFailed(true)
     }
   }, [])
 
@@ -1866,7 +1874,14 @@ export default function InvoiceInboxWorkspace(_props: WorkspaceComponentProps) {
             // would claim every purchase has its underlag while the button
             // beside it reads 50. No hits is one muted line; a handled queue
             // says so with the green check.
-            searchTerm.trim() !== '' ? (
+            (filter === 'missing' || filter === 'portal') && purchasesFailed ? (
+              <div role="alert" className="flex flex-wrap items-center gap-x-3 px-4 py-3 text-[13px] text-destructive">
+                <span>{t('purchases_failed')}</span>
+                <Button variant="link" onClick={() => void fetchPurchases()}>
+                  {tCommon('retry')}
+                </Button>
+              </div>
+            ) : searchTerm.trim() !== '' ? (
               <div className="flex flex-wrap items-center gap-x-3 px-4 py-3 text-[13px] text-muted-foreground">
                 <span data-ph-mask="">{`Inga träffar på ”${searchTerm.trim()}”.`}</span>
                 <Button variant="link" onClick={() => setSearchTerm('')}>
