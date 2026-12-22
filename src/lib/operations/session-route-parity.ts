@@ -1007,6 +1007,7 @@ export const SESSION_ROUTE_PARITY: Record<string, ParityEntry> = {
   'POST /api/salary/runs/:id/paid': covered([`POST ${V}/salary-runs/:id/mark-paid`, 'gnubok_mark_salary_run_paid']),
   'POST /api/salary/runs/:id/unmark-paid': gap('P2', 'take back Markera som betald (paid -> approved) while nothing of the run is booked or with the bank; the run menu only so far'),
   'POST /api/salary/runs/:id/book': covered([`POST ${V}/salary-runs/:id/book`, 'gnubok_book_salary_run']),
+  'POST /api/salary/runs/:id/agi/mark-filed': uiOnly("a person's confirmation, after checking Skatteverket's e-tjänst, that the run's AGI was filed where Accounted cannot see the kvittens; an agent records an outside filing with agi-filings.mark"),
   'POST /api/salary/runs/:id/correct': covered([`POST ${V}/salary-runs/:id/correct`, 'gnubok_correct_salary_run']),
   'POST /api/salary/runs/:id/payment/pain001': covered(
     [`POST ${V}/salary-runs/:id/payment-file`],

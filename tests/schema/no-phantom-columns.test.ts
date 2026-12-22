@@ -413,7 +413,12 @@ const KNOWN_STALE_ON_CONFLICT: Record<string, string> = {}
 // bankRefusedStatus so the read and the rule are one definition. Its three
 // columns (status, cancelled_by, provider_error_code) are literals in the
 // select of the same query, which the scanner does read.
-const UNRESOLVED_CEILING = 480
+// 481 (2026-12-22): +1 for the declaration a salary run's AGI is marked filed
+// on (lib/salary/agi/mark-filed.ts): its .or() names the run in either
+// salary_run_id or a summed month's salary_run_ids, interpolating the run id.
+// Both columns are literals in the select of the same query, which the
+// scanner does read.
+const UNRESOLVED_CEILING = 481
 
 /**
  * Floor on statically resolved column references. Guards the guard: if a change
