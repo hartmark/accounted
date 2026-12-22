@@ -28,6 +28,7 @@ import { useOAuthPopup } from '@/lib/hooks/use-oauth-popup'
 import { CAPABILITY } from '@/lib/entitlements/keys'
 import {
   resolveRunAgiSubmission,
+  showsUnderlagRejection,
   type AgiSubmissionState,
 } from '@/lib/salary/agi-submission-state'
 import { getErrorMessage as getUserErrorMessage, type ErrorLocale } from '@/lib/errors/get-error-message'
@@ -245,7 +246,8 @@ export function AGIPanel(props: AGIPanelProps) {
   const subState = submission?.status
   const awaitingSigning = subState === 'awaiting_signing'
   const underlagSubmitted = subState === 'underlag_submitted'
-  const underlagRejected = subState === 'underlag_rejected'
+  // A refusal the run has since been filed past (marked filed by hand) is history.
+  const underlagRejected = showsUnderlagRejection({ agi_submitted_at: agiSubmittedAt }, submission)
   // RUN scope (`runSubmission`): the filing receipt. A correction is a complete
   // replacement declaration for the same period (same specifikationsnummer per
   // employee) filed on its own, so it gets its OWN kvittens. Reading the period

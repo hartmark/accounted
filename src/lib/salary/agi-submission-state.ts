@@ -258,3 +258,18 @@ export function resolveRunAgiKvittensnummer(
   if (own?.status !== 'signed') return null
   return own.kvittensnummer ?? null
 }
+
+/**
+ * Whether the run's AGI panel shows Skatteverket's refusal of the underlag.
+ * The record is the period's in-flight cache, and a refusal in it outlives
+ * the filing when the run was filed some other way: marked filed by hand
+ * (mark-filed.ts) after the refused submission, nothing clears the cache.
+ * Once the run carries its filing stamp the refusal is history, and showing
+ * it beside "Din AGI är inlämnad" tells the person to file again.
+ */
+export function showsUnderlagRejection(
+  run: Pick<AgiFilingRun, 'agi_submitted_at'>,
+  submission: AgiSubmissionState | null | undefined,
+): boolean {
+  return submission?.status === 'underlag_rejected' && !run.agi_submitted_at
+}
