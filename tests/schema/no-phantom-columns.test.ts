@@ -418,7 +418,12 @@ const KNOWN_STALE_ON_CONFLICT: Record<string, string> = {}
 // salary_run_id or a summed month's salary_run_ids, interpolating the run id.
 // Both columns are literals in the select of the same query, which the
 // scanner does read.
-const UNRESOLVED_CEILING = 481
+// 484 (2026-12-22, BankID reference): +2 for the payout recipients route
+// (app/api/payments/northmill/recipients/route.ts): one account object both
+// looks the recipient up and is stored with it, so the two cannot differ; +1
+// for the Northmill sync (lib/payments/northmill/sync.ts), which stores the
+// bank payment as the instruction it read.
+const UNRESOLVED_CEILING = 484
 
 /**
  * Floor on statically resolved column references. Guards the guard: if a change
