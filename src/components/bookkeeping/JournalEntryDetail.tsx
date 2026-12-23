@@ -1088,7 +1088,7 @@ export default function JournalEntryDetail({ id, initialCompanyId, initialData }
                 swedish
                 showTotals
                 className="text-[13px]"
-                accountHref={(account) => verifikatAccountHref(account, entry.entry_date, fiscalPeriods)}
+                accountHref={entry.status === 'draft' ? undefined : (account) => verifikatAccountHref(account, entry.entry_date, fiscalPeriods)}
                 lines={displayRows.map((row): VoucherTableLine => {
                   if (row.kind === 'struck') {
                     const s = row.line
