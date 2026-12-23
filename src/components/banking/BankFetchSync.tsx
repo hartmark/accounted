@@ -7,7 +7,7 @@ import useSWR from 'swr'
 import { useLocale, useTranslations } from 'next-intl'
 import BankFetch from '@/components/banking/BankFetch'
 import { NorthmillSyncDialog } from '@/components/payments/NorthmillSyncDialog'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogFailure, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { ArrowUpTrayIcon } from '@/components/icons'
 import { refreshAccountLists } from '@/lib/bank-browser/refresh-account-lists'
@@ -190,8 +190,8 @@ export function FileSyncDialog({ account, onClose, onSynced }: {
               onChange={(e) => { void upload(e.target.files?.[0]); e.target.value = '' }} />
           </label>
         )}
-        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         <DialogFooter>
+          {error && <DialogFailure>{error}</DialogFailure>}
           <Button variant="ghost" onClick={close} disabled={busy}>{summary ? tCommon('close') : tCommon('cancel')}</Button>
         </DialogFooter>
       </DialogContent>
