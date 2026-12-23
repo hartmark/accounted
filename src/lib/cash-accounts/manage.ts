@@ -757,7 +757,7 @@ export async function disconnectFetchAccount(
   if (!fetchBank) return { ok: true, data: { ...preview, disconnected: false } }
 
   const { error: updateError } = await supabase.from('cash_accounts')
-    .update({ bank_name: null, external_uid: null, balance: null, available_balance: null, balance_updated_at: null, balance_reference: null })
+    .update({ bank_name: null, external_uid: null, balance: null, available_balance: null, bank_reservations: null, balance_updated_at: null, balance_reference: null })
     .eq('company_id', companyId).eq('id', cashAccountId).is('bank_connection_id', null)
   if (updateError) {
     log.error('cash account fetch disconnect failed', updateError)

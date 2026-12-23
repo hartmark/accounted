@@ -152,6 +152,8 @@ async function storeStatementBalance(
     .update({
       balance: closing.balance,
       available_balance: null,
+      // Reservations belong to the balance they were read with (the Northmill sync's).
+      bank_reservations: null,
       balance_updated_at: now,
       balance_reference: { date: closing.date, type: 'statement', fetched_at: now },
     })

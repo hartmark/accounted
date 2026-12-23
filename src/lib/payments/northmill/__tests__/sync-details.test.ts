@@ -4,7 +4,7 @@ vi.mock('../payment-details-pdf', () => ({ buildPaymentDetailsPdf: details }))
 vi.mock('server-only', () => ({}))
 vi.mock('@/lib/core/documents/document-service', () => ({ uploadDocument: upload }))
 vi.mock('@/lib/transactions/document-attach', () => ({ attachDocumentToTransaction: attach }))
-import { applyNorthmillDetails, giroOfFacts, paymentOfRow, MAX_RECEIPTS_PER_SYNC } from '../sync-details'
+import { applyNorthmillDetails, availableWithReservations, giroOfFacts, paymentOfRow, MAX_RECEIPTS_PER_SYNC, RESERVATION_BALANCE_AGE_MS } from '../sync-details'
 
 const account = '00000000-0000-4000-8000-000000000100'
 const tid = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
@@ -12,16 +12,16 @@ const pdf = Buffer.from('%PDF-1.4 receipt').toString('base64')
 const completed = (over = {}) => ({ executionDate: '2026-12-11', amount: 700, message: 'Alfa', transferMethod: 'SwedishBankAccount', recipientName: 'Exempel Person', recipientAccount: '1234-5678901', recipientAccountType: 'SwedishAccountNumber', ...over })
 const bankRow = (id: string, over = {}) => ({ id, date: '2026-12-11', amount: -700, description: 'Alfa', document_id: null, merchant_name: null, counterparty_account: null, counterparty_iban: null, journal_entry_id: null, ...over })
 
-type Chain = { eq: (column: string, value: unknown) => Chain; gte: () => Chain; order: () => Chain; is: () => Chain; in: () => Chain; limit: () => Promise<unknown>; then: (resolve: (value: unknown) => void) => void }
+type Chain = { eq: (column: string, value: unknown) => Chain; gte: () => Chain; order: () => Chain; is: () => Chain; in: () => Chain; limit: () => Promise<unknown>; maybeSingle?: () => Promise<unknown>; then: (resolve: (value: unknown) => void) => void }
 /** Bank rows (one list, or per cash account), the company's cash accounts, and every write. */
-function fakeSupabase(rows: unknown[] | Record<string, unknown[]>, cash: { id: string; iban: string | null }[] = [], documents: { id: string; file_name: string; upload_source: string | null }[] = [], links: { transaction_id: string }[] = []) {
+function fakeSupabase(rows: unknown[] | Record<string, unknown[]>, cash: { id: string; iban: string | null; balance?: number | null; balance_updated_at?: string | null }[] = [], documents: { id: string; file_name: string; upload_source: string | null }[] = [], links: { transaction_id: string }[] = []) {
   const updates: { values: unknown; id: unknown }[] = [], accountUpdates: { values: unknown; id: unknown }[] = []
   const supabase = {
     from: (table: string) => ({
       select: () => {
         const filter: Record<string, unknown> = {}
         const answer = () => ({ data: table === 'cash_accounts' ? cash : table === 'document_attachments' ? documents : table === 'transaction_voucher_links' ? links : Array.isArray(rows) ? rows : rows[filter.cash_account_id as string] ?? [], error: null })
-        const q: Chain = { eq: (column, value) => { filter[column] = value; return q }, gte: () => q, order: () => q, is: () => q, in: () => q, limit: async () => answer(), then: (resolve) => resolve(answer()) }
+        const q: Chain = { eq: (column, value) => { filter[column] = value; return q }, gte: () => q, order: () => q, is: () => q, in: () => q, limit: async () => answer(), maybeSingle: async () => ({ data: cash.find((c) => c.id === filter.id) ?? null, error: null }), then: (resolve) => resolve(answer()) }
         return q
       },
       update: (values: unknown) => {
@@ -67,7 +67,7 @@ describe('the Northmill sync\'s details', () => {
     const fetch = vi.fn(async (asked: { cashAccountId: string; transactionId: string }[]) => asked.map((a) => ({ ...a, pdf })))
     const summary = await applyNorthmillDetails({ supabase: supabase as never, companyId: 'c', userId: 'u', log: log as never },
       report([{ transactionId: tid(1), type: 'OtherClientTransfer', title: 'Alfa', date: '2026-12-11', amount: -700 }], [completed()]), fetch)
-    expect(summary).toEqual({ counterparties: 1, receipts: 1, transfers: 0 })
+    expect(summary).toEqual({ counterparties: 1, receipts: 1, transfers: 0, reservations: 0 })
     expect(updates).toEqual([{ values: { merchant_name: 'Exempel Person', counterparty_account: '1234-5678901' }, id: 'r1' }])
     expect(fetch).toHaveBeenCalledWith([{ cashAccountId: account, transactionId: tid(1) }])
     // Where the money went, then the bank's receipt: one underlag.
@@ -103,7 +103,7 @@ describe('the Northmill sync\'s details', () => {
 
   it('does nothing with an answer it cannot read', async () => {
     const fetch = vi.fn()
-    expect(await applyNorthmillDetails({ supabase: {} as never, companyId: 'c', userId: 'u', log: log as never }, { accounts: 'x' }, fetch)).toEqual({ counterparties: 0, receipts: 0, transfers: 0 })
+    expect(await applyNorthmillDetails({ supabase: {} as never, companyId: 'c', userId: 'u', log: log as never }, { accounts: 'x' }, fetch)).toEqual({ counterparties: 0, receipts: 0, transfers: 0, reservations: 0 })
     expect(fetch).not.toHaveBeenCalled()
   })
 })
@@ -228,5 +228,44 @@ describe('the underlag of a row the sync can say more about', () => {
     await applyNorthmillDetails({ supabase: supabase as never, companyId: 'c', userId: 'u', log: log as never },
       report([{ transactionId: tid(1), type: null, title: 'Alfa', date: '2026-12-11', amount: -700, facts: giroFacts }]), fetchAll)
     expect(upload).not.toHaveBeenCalled()
+  })
+})
+
+describe('the bank\'s reservations', () => {
+  const ctx = (supabase: unknown) => ({ supabase: supabase as never, companyId: 'c', userId: 'u', log: log as never })
+  const lon = { title: 'Lön', date: '2026-12-22', amount: -8400, status: 'Pågående' }
+  const kort = { title: 'Kortköp', date: '2026-12-22', amount: -190, status: 'Pågående' }
+  const withReservations = (reservations: unknown[] | undefined) => ({ from: '2026-10-15', to: '2026-12-14', accounts: [{ cashAccountId: account, transactions: [], completed: [], ...(reservations ? { reservations } : {}) }] })
+
+  it('counts the available balance as the bank shows it: booked less what is reserved, in öre', () => {
+    expect(availableWithReservations(43110.55, [lon, kort])).toBe(34520.55)
+    expect(availableWithReservations(0.3, [{ ...lon, amount: -0.1 }, { ...lon, amount: -0.1 }])).toBe(0.1)
+    expect(availableWithReservations(100, [])).toBe(100)
+  })
+
+  it('stores the rows and the available balance from the balance this sync stored, and imports nothing', async () => {
+    const { supabase, updates, accountUpdates } = fakeSupabase([], [{ id: account, iban: null, balance: 43110.55, balance_updated_at: new Date().toISOString() }])
+    const fetch = vi.fn(async () => [])
+    const summary = await applyNorthmillDetails(ctx(supabase), withReservations([lon, kort]), fetch)
+    expect(summary.reservations).toBe(2)
+    expect(updates).toEqual([])
+    expect(accountUpdates).toEqual([{ id: account, values: { bank_reservations: { read_at: expect.any(String), rows: [lon, kort] }, available_balance: 34520.55 } }])
+  })
+
+  it('clears the available balance instead of combining today\'s rows with an older balance', async () => {
+    const old = new Date(Date.now() - RESERVATION_BALANCE_AGE_MS - 60_000).toISOString()
+    const { supabase, accountUpdates } = fakeSupabase([], [{ id: account, iban: null, balance: 43110.55, balance_updated_at: old }])
+    await applyNorthmillDetails(ctx(supabase), withReservations([lon]), vi.fn(async () => []))
+    expect(accountUpdates).toEqual([{ id: account, values: { bank_reservations: { read_at: expect.any(String), rows: [lon] }, available_balance: null } }])
+  })
+
+  it('stores an empty list (nothing reserved any more), and leaves the account alone when the list was not read', async () => {
+    const now = new Date().toISOString()
+    const empty = fakeSupabase([], [{ id: account, iban: null, balance: 100, balance_updated_at: now }])
+    expect((await applyNorthmillDetails(ctx(empty.supabase), withReservations([]), vi.fn(async () => []))).reservations).toBe(0)
+    expect(empty.accountUpdates).toEqual([{ id: account, values: { bank_reservations: { read_at: expect.any(String), rows: [] }, available_balance: 100 } }])
+    const unread = fakeSupabase([], [{ id: account, iban: null, balance: 100, balance_updated_at: now }])
+    await applyNorthmillDetails(ctx(unread.supabase), withReservations(undefined), vi.fn(async () => []))
+    expect(unread.accountUpdates).toEqual([])
   })
 })

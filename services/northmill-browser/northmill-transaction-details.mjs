@@ -8,7 +8,11 @@ import { PAYMENT_LIST, PAYMENT_LIST_READ } from './northmill-native-documents.mj
 export const TRANSACTION_LIST = 'b2b_shared_accountTransactions'
 export const TRANSACTION_PDF = 'bankAccounts_private_accountsTransactionDetailsPdf'
 export const TRANSACTION_DETAIL = 'b2b_shared_transactionDetailsModalContent'
+/** The portal's Reservationer screen of an account: money the bank holds that no statement row shows yet. */
+export const RESERVATIONS = 'b2b_shared_transactionalAndCreditAccountsReservations'
 export const TRANSACTION_READS = Object.freeze({
+  // Read 2026-12-23 from the published index-CE_8DGZ1.js (the account-reserved-transactions screen).
+  [RESERVATIONS]: '\n  query b2b_shared_transactionalAndCreditAccountsReservations(\n    $accountId: String!\n    $dateFrom: String!\n    $dateTo: String!\n  ) {\n    screen: b2b_shared_transactionalAndCreditAccountsReservations(\n      accountId: $accountId\n      dateFrom: $dateFrom\n      dateTo: $dateTo\n    ) {\n      content\n      metadata\n    }\n  }\n',
   [TRANSACTION_LIST]: 'query b2b_shared_accountTransactions(\n    $accountId: String!\n    $pageNumber: Int!\n    $dateFrom: String!\n    $dateTo: String!\n    $productType: String!\n  ) {\n    screen: b2b_shared_accountTransactions(\n      accountId: $accountId\n      pageNumber: $pageNumber\n      dateFrom: $dateFrom\n      dateTo: $dateTo\n      productType: $productType\n    ) {\n      items\n      metadata\n      actions\n    }\n  }',
   [TRANSACTION_DETAIL]: 'query b2b_shared_transactionDetailsModalContent($accountId: String!, $transactionId: String!, $productType: String!) {\n    screen: b2b_shared_transactionDetailsModalContent(\n      accountId: $accountId\n      transactionId: $transactionId\n      productType: $productType\n    ) {\n      content\n      metadata\n    }\n  }',
   [TRANSACTION_PDF]: 'query bankAccounts_private_accountsTransactionDetailsPdf($accountId: String!, $transactionId: String!) {\n    data: bankAccounts_private_accountsTransactionDetailsPdf(accountId: $accountId, transactionId: $transactionId) {\n      statementPdf\n    }\n  }',
@@ -136,4 +140,50 @@ export async function readReceipt(execute, accountId, transactionId) {
   if (answer?.errors?.length || typeof body !== 'string' || body.length > MAX_RECEIPT_BYTES * 1.4) return null
   const bytes = Buffer.from(body.replace(/^data:[^,]*,/, ''), 'base64')
   return bytes.length > 0 && bytes.length <= MAX_RECEIPT_BYTES && bytes.subarray(0, 5).toString() === '%PDF-' ? bytes : null
+}
+
+/** Reservations one answer lists at most: the portal shows the last 90 days. */
+export const MAX_RESERVATIONS = 200
+
+/** "− 8 400,00 kr" (the portal's minus is U+2212, its spaces may be U+00A0/U+202F) as -8400; null for anything else. */
+export function screenAmount(value) {
+  const match = /^([-\u2212])?\s*(\d{1,3}(?:[\s\u00a0\u202f]\d{3})*|\d+)(?:,(\d{1,2}))?\s*kr$/i.exec(String(value ?? '').trim())
+  if (!match) return null
+  const amount = Number(`${match[2].replace(/[\s\u00a0\u202f]/g, '')}.${match[3] ?? '0'}`)
+  return Number.isFinite(amount) ? (match[1] ? -amount : amount) : null
+}
+
+/**
+ * The rows of the Reservationer screen: text, date, signed amount and the status line
+ * ("Pågående"), from its server-driven content. Each row is an Item whose leading part holds the
+ * text and date and whose trailing part the amount and status, as on the account's dashboard.
+ * Null when the answer is not that screen.
+ */
+export function reservationRows(answer) {
+  let content = answer?.data?.screen?.content
+  if (typeof content === 'string') { try { content = JSON.parse(content) } catch { return null } }
+  if (!content || typeof content !== 'object') return null
+  const rows = []
+  const walk = (node, depth) => {
+    if (depth > 16 || rows.length >= MAX_RESERVATIONS || !node || typeof node !== 'object') return
+    if (Array.isArray(node)) { for (const child of node) walk(child, depth + 1); return }
+    if (node.type === 'Item') {
+      const props = node.props ?? {}, params = props.onPress?.params ?? {}
+      const date = swedishDate(props.leading?.description)
+      const amount = Number.isFinite(params.amount) ? params.amount : screenAmount(props.trailing?.title)
+      if (date && amount !== null) {
+        rows.push({ title: text(props.leading?.title), date, amount, status: text(props.trailing?.description, 60) })
+        return
+      }
+    }
+    for (const child of Object.values(node)) walk(child, depth + 1)
+  }
+  walk(content, 0)
+  return rows
+}
+
+/** The account's reservations between two dates; null when they cannot be read. */
+export async function readReservations(execute, accountId, { from, to }) {
+  const answer = await execute(RESERVATIONS, TRANSACTION_READS[RESERVATIONS], { accountId, dateFrom: from, dateTo: to })
+  return answer?.errors?.length ? null : reservationRows(answer)
 }

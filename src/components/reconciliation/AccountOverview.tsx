@@ -21,6 +21,7 @@ import type {
   ReconciliationItem,
   ReconciliationItemBucket,
   ReconciliationStatus,
+  ReservedOnAccount,
 } from '@/lib/reconciliation/schemas'
 import type { BankBalanceCheck } from '@/lib/reconciliation/bank-balance-check'
 import { dropProposedLedgerDuplicates } from '@/lib/reconciliation/overview-rows'
@@ -661,6 +662,7 @@ export function AccountOverview({ account, otherBankAccounts = [], window, onCha
           bank_reported_balance?: number | null
           bank_reported_available_balance?: number | null
           bank_balance_updated_at?: string | null
+          bank_reserved?: ReservedOnAccount | null
         } | null)
       : null
   // Both the amount and its fetch timestamp must exist: a balance of unknown
@@ -681,6 +683,8 @@ export function AccountOverview({ account, otherBankAccounts = [], window, onCha
             date: formatDate(bankReportedRaw.bank_balance_updated_at),
           })
       : null
+  // The bank's reserved rows behind its available balance, with the day they were read.
+  const reserved = bankReportedLine ? (bankReportedRaw?.bank_reserved ?? null) : null
 
   // The bank's balance against the books on the bank's own day
   // (lib/reconciliation/bank-balance-check.ts). The tiles compare movements
@@ -848,6 +852,22 @@ export function AccountOverview({ account, otherBankAccounts = [], window, onCha
               <p className="text-xs text-muted-foreground" data-ph-mask>
                 {bankReportedLine}
               </p>
+            )}
+            {reserved && (
+              <div className="text-xs text-muted-foreground" data-ph-mask>
+                <p>{t('bank_reserved_line', { amount: formatCurrency(reserved.total, currency), date: formatDate(reserved.read_at) })}</p>
+                <ul className="mt-0.5 space-y-0.5 pl-3">
+                  {reserved.rows.map((row, i) => (
+                    <li key={i}>
+                      {t('bank_reserved_row', {
+                        date: row.date ? formatDate(row.date) : '–',
+                        title: row.title ?? '–',
+                        amount: formatCurrency(row.amount, currency),
+                      })}
+                    </li>
+                  ))}
+                </ul>
+              </div>
             )}
             {/* Where the books stood when the bank's history begins: part of
                 the bridge's story, so it waits behind the bridge. */}

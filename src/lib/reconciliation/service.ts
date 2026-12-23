@@ -15,6 +15,7 @@ import {
   type BridgeLine,
   type ReconciliationAccount,
   type ReconciliationStatus,
+  type ReservedOnAccount,
 } from './schemas'
 import { getLatestSignoff, getLatestSignoffs } from './signoff-store'
 import { bankLogoUrl } from '@/lib/cash-accounts/bank-logos'
@@ -77,7 +78,28 @@ interface CashAccountRow {
   available_balance: number | null
   balance_updated_at: string | null
   balance_reference: unknown
+  /** The bank's reserved, not yet booked rows at the last read (the Northmill sync); null when never read. */
+  bank_reservations?: unknown
   created_at: string
+}
+
+/**
+ * What the bank holds reserved on top of its booked balance, from the last read: only while
+ * there is a booked balance to set it against, and only rows it could read.
+ */
+export function reservedOnAccount(account: Pick<CashAccountRow, 'balance' | 'available_balance' | 'bank_reservations'>): ReservedOnAccount | null {
+  if (account.balance == null || !account.bank_reservations || typeof account.bank_reservations !== 'object') return null
+  const stored = account.bank_reservations as { read_at?: unknown; rows?: unknown }
+  if (typeof stored.read_at !== 'string' || !Array.isArray(stored.rows)) return null
+  const rows = stored.rows.flatMap((row) => {
+    const r = (row ?? {}) as Record<string, unknown>
+    return typeof r.amount === 'number' && Number.isFinite(r.amount)
+      ? [{ title: typeof r.title === 'string' ? r.title : null, date: typeof r.date === 'string' ? r.date : null, amount: r.amount, status: typeof r.status === 'string' ? r.status : null }]
+      : []
+  })
+  if (rows.length === 0) return null
+  const total = roundOre(rows.reduce((sum, row) => sum + row.amount, 0))
+  return { read_at: stored.read_at, total, available: account.available_balance == null ? null : Number(account.available_balance), rows }
 }
 
 function defaultWindow(today: string): { from: string; to: string } {
@@ -271,6 +293,8 @@ async function bankStatus(
       bank_reported_balance: reportedBalance,
       bank_reported_available_balance: reportedAvailable,
       bank_balance_updated_at: reportedBalance == null ? null : account.balance_updated_at,
+      // The bank's reserved rows behind the available balance (the Northmill sync reads them).
+      bank_reserved: reportedBalance == null ? null : reservedOnAccount(account),
       // True when the account holds no bank row at all: the page says that
       // instead of a verdict, and the status is never avstämt (PH 195).
       no_bank_rows: noBankRows,
@@ -317,7 +341,7 @@ export async function listReconciliationAccounts(
 
   const cashAccountsRead = supabase
     .from('cash_accounts')
-    .select('id, name, ledger_account, currency, iban, enabled, is_primary, source, bank_connection_id, bank_name, balance, available_balance, balance_updated_at, balance_reference, created_at')
+    .select('id, name, ledger_account, currency, iban, enabled, is_primary, source, bank_connection_id, bank_name, balance, available_balance, balance_updated_at, balance_reference, bank_reservations, created_at')
     .eq('company_id', companyId)
     .eq('enabled', true)
     .order('is_primary', { ascending: false })
@@ -417,6 +441,7 @@ export async function listReconciliationAccounts(
         signed_off_through: signoffs.get(bankAccountKey(a.id))?.through_date ?? null,
         balance: a.balance ?? statement?.balance ?? null,
         balance_at: a.balance != null ? (a.balance_updated_at ?? null) : (statement?.date ?? null),
+        reserved: reservedOnAccount(a),
       }
     }),
   )
@@ -569,7 +594,7 @@ export async function getAccountStatus(
   if (parsed.kind === 'bank') {
     const { data, error } = await supabase
       .from('cash_accounts')
-      .select('id, name, ledger_account, currency, iban, enabled, is_primary, source, bank_connection_id, balance, available_balance, balance_updated_at, balance_reference, created_at')
+      .select('id, name, ledger_account, currency, iban, enabled, is_primary, source, bank_connection_id, balance, available_balance, balance_updated_at, balance_reference, bank_reservations, created_at')
       .eq('company_id', companyId)
       .eq('id', parsed.cashAccountId)
       .maybeSingle()
