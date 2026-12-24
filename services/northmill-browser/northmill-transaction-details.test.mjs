@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { swedishDate, listedTransactions, readTransactions, completedPayments, readCompleted, readReceipt, readFacts, detailFacts, MAX_FACTS, TRANSACTION_LIST, TRANSACTION_PDF } from './northmill-transaction-details.mjs'
+import { swedishDate, listedTransactions, readTransactions, completedPayments, readCompleted, readReceipt, readFacts, detailFacts, MAX_FACTS, TRANSACTION_LIST, TRANSACTION_PDF, RESERVATIONS, screenAmount, reservationRows, readReservations, MAX_RESERVATIONS } from './northmill-transaction-details.mjs'
 import { NativePaymentPage, MAX_RECEIPTS } from './northmill-payment-session.mjs'
 
 const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
@@ -86,4 +86,53 @@ test('the detail view\'s lines are read as label and text, in order, and nothing
   assert.equal(await readFacts(async () => ({ errors: [{ message: 'x' }] }), 'native', 'tid'), null)
   const many = { type: 'View', props: { children: Array.from({ length: MAX_FACTS + 5 }, (_, i) => item(`L${i}`, 'v')) } }
   assert.equal(detailFacts({ data: { screen: { content: many } } }).length, MAX_FACTS)
+})
+
+test('a screen amount reads the portal\'s minus and grouping spaces', () => {
+  assert.equal(screenAmount('\u2212 8\u00a0400,00 kr'), -8400)
+  assert.equal(screenAmount('- 190,00 kr'), -190)
+  assert.equal(screenAmount('60 000,00 kr'), 60000)
+  assert.equal(screenAmount('12,5 kr'), 12.5)
+  assert.equal(screenAmount('Pågående'), null)
+  assert.equal(screenAmount('8 400'), null)
+})
+
+test('the Reservationer screen is read as text, date, amount and status per row', async () => {
+  const row = (title, date, amount, status = 'Pågående') => ({ type: 'Item', props: { IconComponent: { type: 'icon', value: 'PendingIcon' },
+    leading: { title, description: date }, trailing: { title: amount, description: status } } })
+  const content = { type: 'View', props: { children: [{ type: 'MainContent', props: { children: [row('Elva siffror 1', '22 dec. 2026', '\u2212 190,00 kr'), row('Lön', '23 dec. 2026', '\u2212 8 400,00 kr')] } },
+    { type: 'Item', props: { leading: { title: 'Tidszon: Svensk tid' } } }] } }
+  const expected = [
+    { title: 'Elva siffror 1', date: '2026-12-22', amount: -190, status: 'Pågående' },
+    { title: 'Lön', date: '2026-12-23', amount: -8400, status: 'Pågående' },
+  ]
+  assert.deepEqual(reservationRows({ data: { screen: { content } } }), expected)
+  assert.deepEqual(reservationRows({ data: { screen: { content: JSON.stringify(content) } } }), expected)
+  // An amount the row carries as a number wins over its text.
+  assert.equal(reservationRows({ data: { screen: { content: [{ type: 'Item', props: { leading: { title: 'X', description: '01 dec. 2026' }, trailing: { title: 'whatever' }, onPress: { params: { amount: -5 } } } }] } } })[0].amount, -5)
+  assert.deepEqual(reservationRows({ data: { screen: { content: { type: 'View' } } } }), [])
+  assert.equal(reservationRows({ data: { screen: { content: 'not json' } } }), null)
+  assert.equal(reservationRows({ data: {} }), null)
+  const many = Array.from({ length: MAX_RESERVATIONS + 5 }, (_, i) => row(`r${i}`, '01 dec. 2026', '\u2212 1,00 kr'))
+  assert.equal(reservationRows({ data: { screen: { content: many } } }).length, MAX_RESERVATIONS)
+
+  const asked = []
+  const rows = await readReservations(async (op, query, vars) => { asked.push({ op, query, vars }); return { data: { screen: { content } } } }, 'acc', { from: '2026-09-24', to: '2026-12-23' })
+  assert.equal(rows.length, 2)
+  assert.equal(asked[0].op, RESERVATIONS)
+  assert.match(asked[0].query, /^\s*query b2b_shared_transactionalAndCreditAccountsReservations\(/)
+  assert.deepEqual(asked[0].vars, { accountId: 'acc', dateFrom: '2026-09-24', dateTo: '2026-12-23' })
+  assert.equal(await readReservations(async () => ({ errors: [{ message: 'x' }] }), 'acc', { from: 'a', to: 'b' }), null)
+})
+
+test('the details report carries an account\'s reservations, and none when they were not read', () => {
+  const page = Object.create(NativePaymentPage.prototype)
+  page.details = { from: 'a', to: 'b', accounts: [
+    { cashAccountId: id(100), accountId: 'bank-acc', iban: null, transactions: [], completed: [], reservations: [{ title: 'Lön', date: '2026-12-23', amount: -8400, status: 'Pågående' }] },
+    { cashAccountId: id(101), accountId: 'bank-acc-2', iban: null, transactions: [], completed: [] },
+  ] }
+  const report = page.detailsReport()
+  assert.deepEqual(report.accounts[0].reservations, [{ title: 'Lön', date: '2026-12-23', amount: -8400, status: 'Pågående' }])
+  assert.equal('reservations' in report.accounts[1], false)
+  assert.equal(JSON.stringify(report).includes('bank-acc'), false)
 })

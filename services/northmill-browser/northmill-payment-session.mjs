@@ -8,7 +8,7 @@ import { NATIVE_PAYMENT_READS } from './northmill-native-documents.mjs'
 import { PaymentJournal } from './northmill-payment-journal.mjs'
 import { NativePaymentJob } from './northmill-payment-job.mjs'
 import { cancelListedPayment, paymentSyncOptions, readPaymentList } from './northmill-payment-list.mjs'
-import { readCompleted, readFacts, readReceipt, readTransactions } from './northmill-transaction-details.mjs'
+import { readCompleted, readFacts, readReceipt, readReservations, readTransactions } from './northmill-transaction-details.mjs'
 const BANK_API = 'https://bff-api.web.prod.northmill.tech/**'
 // Nobody is signing: the login can serve another payment. A signed payment the bank still processes stands on its own.
 const SETTLED = ['prepared', 'draft_created', 'processing', 'accepted', 'cancelled', 'signature_failed', 'needs_review']
@@ -19,6 +19,8 @@ const SIGNED_GRACE_MS = 20_000, PROCESSING_GRACE_MS = 60_000
 const MAX_PAYMENTS = 20
 /** How far back a sync reads what each row is and where it went. */
 const DETAIL_DAYS = 60
+/** How far back the Reservationer screen reads: the portal's own default. */
+const RESERVATION_DAYS = 90
 /** Outgoing rows per account whose detail view (the payee's giro) is read, the newest first. */
 const MAX_DETAIL_VIEWS = 30
 /** Receipts one sync may ask for: the rows still without underlag, newest first. */
@@ -161,15 +163,19 @@ export class NativePaymentPage {
         const facts = await readFacts(execute, accountId, row.transactionId, { savings: isSavings }).catch(() => null)
         if (facts?.length) row.facts = facts
       }
-      accounts.push({ cashAccountId, accountId, iban: ibanOf(accountId), transactions, completed: isSavings ? [] : await readCompleted(execute, accountId, { from }) })
+      // What the bank holds that the statement does not show yet: a business account's Reservationer.
+      const reservations = isSavings ? null : await readReservations(execute, accountId, { from: isoDay(Date.now() - RESERVATION_DAYS * 86_400_000), to }).catch(() => null)
+      if (!isSavings && !reservations) console.warn('Northmill reservations not read')
+      accounts.push({ cashAccountId, accountId, iban: ibanOf(accountId), transactions, completed: isSavings ? [] : await readCompleted(execute, accountId, { from }),
+        ...(reservations ? { reservations } : {}) })
     }
     this.details = { from, to, accounts }
-    console.info('Northmill details read', { accounts: accounts.length, transactions: accounts.reduce((n, a) => n + a.transactions.length, 0), completed: accounts.reduce((n, a) => n + a.completed.length, 0) })
+    console.info('Northmill details read', { accounts: accounts.length, transactions: accounts.reduce((n, a) => n + a.transactions.length, 0), completed: accounts.reduce((n, a) => n + a.completed.length, 0), reservations: accounts.reduce((n, a) => n + (a.reservations?.length ?? 0), 0) })
   }
   /** What the app may read of the details: no bank account ids. */
   detailsReport() {
     if (!this.details) return null
-    return { from: this.details.from, to: this.details.to, accounts: this.details.accounts.map(({ cashAccountId, iban, transactions, completed }) => ({ cashAccountId, iban, transactions, completed })) }
+    return { from: this.details.from, to: this.details.to, accounts: this.details.accounts.map(({ cashAccountId, iban, transactions, completed, reservations }) => ({ cashAccountId, iban, transactions, completed, ...(reservations ? { reservations } : {}) })) }
   }
   /** The bank's receipt for each asked transaction this sync listed; one that cannot be read is left out. */
   async receipts(body) {

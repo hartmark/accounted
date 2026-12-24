@@ -64,7 +64,9 @@ export async function chooseFetchAccount(ctx: Ctx, bank: FetchBankId, cashAccoun
 
 /**
  * Store the balance the bank showed at export time (Avanza) on the account with that number, as a
- * bank-reported balance with its time. Anything that is not a plain amount is ignored.
+ * bank-reported balance with its time. Anything that is not a plain amount is ignored. The
+ * available balance and the reservations of an older read go with the old balance; the Northmill
+ * sync stores this read's right after (sync-details.ts, storeReservations).
  */
 export async function storeFetchedBalance(ctx: Ctx, bank: FetchBankId, balance: string | null, accountNumber: string | null) {
   if (!balance || !/^-?\d{1,12}(?:\.\d{1,4})?$/.test(balance) || !accountNumber || !/^\d{4,25}$/.test(accountNumber)) return false
@@ -73,7 +75,7 @@ export async function storeFetchedBalance(ctx: Ctx, bank: FetchBankId, balance: 
   const account = listed.accounts.find((a) => a.number === accountNumber)
   if (!account) return false
   const { error } = await ctx.supabase.from('cash_accounts')
-    .update({ balance: Number(balance), balance_updated_at: new Date().toISOString() })
+    .update({ balance: Number(balance), available_balance: null, bank_reservations: null, balance_updated_at: new Date().toISOString() })
     .eq('company_id', ctx.companyId).eq('id', account.id).is('bank_connection_id', null)
   return !error
 }

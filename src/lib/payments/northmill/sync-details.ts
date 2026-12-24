@@ -31,6 +31,14 @@ export const northmillDetails = z.object({
       executionDate: isoDate, amount: z.number().finite(), message: text, transferMethod: z.string().max(40).nullable(),
       recipientName: text, recipientAccount: z.string().max(40).nullable(), recipientAccountType: z.string().max(40).nullable(),
     })).max(500),
+    /**
+     * The portal's "Reservationer": money that has left the available balance but is on no
+     * statement row yet (a payment signed outside the bank's hours, a card purchase). Absent when
+     * the list was not read.
+     */
+    reservations: z.array(z.object({
+      title: text, date: isoDate, amount: z.number().finite(), status: z.string().max(60).nullable(),
+    })).max(200).optional(),
   })).max(6),
 })
 export type NorthmillDetails = z.infer<typeof northmillDetails>
@@ -46,6 +54,49 @@ export interface NorthmillDetailsSummary {
   receipts: number
   /** Rows that now name the other of the company's own accounts the money moved to or from. */
   transfers: number
+  /** The bank's reserved, not yet booked rows stored on the accounts. */
+  reservations: number
+}
+
+/**
+ * How long a stored balance counts as the one this sync read: the statement step stores it just
+ * before the details step runs. An older balance is not combined with today's reservations.
+ */
+export const RESERVATION_BALANCE_AGE_MS = 15 * 60 * 1000
+
+type Reservation = NonNullable<NorthmillDetails['accounts'][number]['reservations']>[number]
+
+/** The available balance the bank shows: the booked balance less what is reserved on top of it. */
+export function availableWithReservations(balance: number, rows: readonly Reservation[]): number {
+  return (toOre(balance) + rows.reduce((sum, row) => sum + toOre(row.amount), 0)) / 100
+}
+
+/**
+ * Each listed account's reservations, replacing the last read. The available balance follows
+ * from the balance the statement step stored in this sync; without such a balance it is cleared
+ * rather than left from an older day. The rows are never imported: each one comes back as an
+ * ordinary statement row once booked.
+ */
+async function storeReservations(ctx: ArchiveContext, accounts: NorthmillDetails['accounts'], readAt: string): Promise<number> {
+  let stored = 0
+  for (const account of accounts) {
+    if (!account.reservations) continue
+    const { data, error } = await ctx.supabase.from('cash_accounts').select('balance, balance_updated_at')
+      .eq('company_id', ctx.companyId).eq('id', account.cashAccountId).maybeSingle()
+    if (error || !data) { ctx.log.warn('northmill reservations: account not read', { code: error?.code }); continue }
+    const row = data as { balance: number | string | null; balance_updated_at: string | null }
+    const fresh = row.balance !== null && row.balance_updated_at !== null
+      && Date.parse(readAt) - Date.parse(row.balance_updated_at) <= RESERVATION_BALANCE_AGE_MS
+    const { error: storeError } = await ctx.supabase.from('cash_accounts')
+      .update({
+        bank_reservations: { read_at: readAt, rows: account.reservations },
+        available_balance: fresh ? availableWithReservations(Number(row.balance), account.reservations) : null,
+      })
+      .eq('company_id', ctx.companyId).eq('id', account.cashAccountId)
+    if (storeError) ctx.log.warn('northmill reservations not stored', { code: storeError.code })
+    else stored += account.reservations.length
+  }
+  return stored
 }
 
 export type ReceiptRequest = { cashAccountId: string; transactionId: string }
@@ -149,13 +200,14 @@ async function syncReceipts(ctx: ArchiveContext, rows: readonly BankRow[]): Prom
 }
 
 export async function applyNorthmillDetails(ctx: ArchiveContext, report: unknown, fetchReceipts: FetchReceipts): Promise<NorthmillDetailsSummary> {
-  const summary: NorthmillDetailsSummary = { counterparties: 0, receipts: 0, transfers: 0 }
+  const summary: NorthmillDetailsSummary = { counterparties: 0, receipts: 0, transfers: 0, reservations: 0 }
   const parsed = northmillDetails.safeParse(report)
   if (!parsed.success) { ctx.log.warn('northmill details unreadable'); return summary }
   type Wanted = ReceiptRequest & { row: BankRow; title: string | null; payment: Completed | null; facts: Facts; details: boolean }
   const wanted: Wanted[] = []
   const read: Read[] = []
   const readAt = new Date().toISOString()
+  summary.reservations = await storeReservations(ctx, parsed.data.accounts, readAt)
   for (const account of parsed.data.accounts) {
     const rows = await bankRowsSince(ctx.supabase, ctx.companyId, account.cashAccountId, parsed.data.from)
     const plainReceipts = await syncReceipts(ctx, rows)

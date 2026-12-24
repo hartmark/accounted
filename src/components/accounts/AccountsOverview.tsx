@@ -246,6 +246,18 @@ export default function AccountsOverview({ autorun = false }: { autorun?: boolea
             withUnbooked={a.balance_with_unbooked}
             format={(n) => formatRowAmount(n, a.currency)}
           />
+          {/* The bank's reserved, not yet booked money (Northmill's "Reservationer"):
+              visible text, a phone shows no tooltip. It may wrap: the amounts stay whole. */}
+          {a.reserved && (
+            <span className="block whitespace-normal text-[12px] text-muted-foreground">
+              {a.reserved.available != null
+                ? t('reserved_short', {
+                    amount: formatRowAmount(a.reserved.total, a.currency),
+                    available: formatRowAmount(a.reserved.available, a.currency),
+                  })
+                : t('reserved_short_plain', { amount: formatRowAmount(a.reserved.total, a.currency) })}
+            </span>
+          )}
         </td>
         <td className={cn(TD_CLASS, 'w-0 !pr-0')} onClick={(e) => e.stopPropagation()}>
           <span className="flex items-center justify-end gap-0.5">

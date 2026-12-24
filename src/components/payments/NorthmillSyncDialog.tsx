@@ -135,6 +135,7 @@ export function NorthmillSyncDialog({ cancelOrderId = null, cashAccountId, onUna
         {(summary?.documents?.counterparties ?? 0) > 0 && <p>{t('sync_counterparties', { count: summary?.documents?.counterparties ?? 0 })}</p>}
         {(summary?.documents?.receipts ?? 0) > 0 && <p>{t('sync_receipts', { count: summary?.documents?.receipts ?? 0 })}</p>}
         {(summary?.documents?.transfers ?? 0) > 0 && <p>{t('sync_transfers', { count: summary?.documents?.transfers ?? 0 })}</p>}
+        {(summary?.documents?.reservations ?? 0) > 0 && <p>{t('sync_reservations', { count: summary?.documents?.reservations ?? 0 })}</p>}
         {statement && statement.failed.length > 0 && <p className="text-destructive">{t('sync_rows_failed', { accounts: statement.failed.join(', ') })}</p>}
       </div>}
       {taken && <NorthmillSessionActive onClosed={retry} />}
