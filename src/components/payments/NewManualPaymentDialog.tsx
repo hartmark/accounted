@@ -13,6 +13,8 @@ import { useAccounts } from '@/lib/reference-data/hooks'
 import { DraftPaymentDialogFrame, useBankPaymentDialog, useDraftPaymentCreate } from './bank-payment-dialog'
 import { PaymentAccountPicker } from './PaymentAccountPicker'
 import { prepareManualPayment, type ManualPaymentInput } from './payments-client'
+import { FIELD_CLASS, FIELD_LINE_CLASS } from '@/components/ui/field-classes'
+import { cn } from '@/lib/utils'
 
 type PayeeKind = ManualPaymentInput['payee']['type']
 
@@ -43,7 +45,7 @@ export default function NewManualPaymentDialog({
   const [kind, setKind] = useState<PayeeKind>('bank_account')
   const setup = useBankPaymentDialog(open, { toGiro: kind !== 'bank_account' })
   const { availability, payableAccounts, accountId, setAccountId } = setup
-  const { busy, create: createDraft } = useDraftPaymentCreate('manual_payment', setup, { onCreated, onOpenChange })
+  const { busy, create: createDraft, failure: createFailure } = useDraftPaymentCreate('manual_payment', setup, { open, onCreated, onOpenChange })
   const { accounts } = useAccounts(true)
 
   // One key per opened form: a second send of the same form returns the same draft.
@@ -95,6 +97,7 @@ export default function NewManualPaymentDialog({
       onOpenChange={onOpenChange}
       setup={setup}
       busy={busy}
+      failure={createFailure}
       ready={ready}
       onCreate={() => void create()}
     >
@@ -119,7 +122,7 @@ export default function NewManualPaymentDialog({
           <dd>
             <select
               id="manual-payment-kind"
-              className="h-8 w-[220px] max-w-full rounded-lg bg-control px-2 text-[13px] shadow-raised"
+              className={cn(FIELD_CLASS, FIELD_LINE_CLASS, 'w-[220px] max-w-full')}
               value={kind}
               onChange={(e) => setKind(e.target.value as PayeeKind)}
             >

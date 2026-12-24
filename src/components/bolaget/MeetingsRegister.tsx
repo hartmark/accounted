@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
 import { useLocale, useTranslations } from 'next-intl'
 import { PageHeader } from '@/components/ui/page-header'
@@ -15,8 +15,9 @@ import { Badge } from '@/components/ui/badge'
 import { LateReveal, Skeleton } from '@/components/ui/skeleton'
 import { EmptyState, LoadError } from '@/components/ui/empty-state'
 import { AttnLine } from '@/components/ui/attn-line'
+import { RowFailure, useRowFailure } from '@/components/ui/row-failure'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogFailure, DialogFooter, DialogHeader, DialogTitle, useDialogFailure, DialogConsequence } from '@/components/ui/dialog'
 import { SlideOver, SlideOverBody, SlideOverContent, SlideOverFooter, SlideOverHeader } from '@/components/ui/slide-over'
 import { LIST_BLEED_CLASS, TD_CLASS, TH_CLASS, QUIET_LINK_CLASS } from '@/components/ui/dry-table'
 import { PHONE_HIDDEN, SUM_ROW_CLASS } from './register-table'
@@ -227,11 +228,15 @@ export function MeetingsRegister() {
   const [deletingDecision, setDeletingDecision] = useState<DecisionRow | null>(null)
   const [signForm, setSignForm] = useState<{ mode: 'bankid' | 'manual'; signedOn: string; names: string; file: File | null } | null>(null)
   const [signerLinks, setSignerLinks] = useState<Array<{ name: string; url: string }>>([])
+  // Why a dialog's last save failed, said in its footer (never a toast).
+  const [createFailure, setCreateFailure] = useDialogFailure(createForm !== null)
+  const [editFailure, setEditFailure] = useDialogFailure(editForm !== null)
+  const [decisionFailure, setDecisionFailure] = useDialogFailure(decisionForm !== null)
+  const [signFailure, setSignFailure] = useDialogFailure(signForm !== null)
 
-  const fail = useCallback(
-    (title: string, body: unknown) => toast({ title, description: getErrorMessage(body, { locale, fallback: title }), variant: 'destructive' }),
-    [locale, toast],
-  )
+  // Why a change made on the page itself failed (a present tick, Uppdatera
+  // röstlängden): said under its row (RowFailure), never in a toast.
+  const { failureFor, fail: failRow, clear: clearRow } = useRowFailure()
 
   const select = useCallback((id: string | null) => {
     setSelectedId(id)
@@ -305,13 +310,15 @@ export function MeetingsRegister() {
     if (selectedId) void loadMeeting(selectedId)
   }, [selectedId, loadMeeting])
 
-  async function send(url: string, init: RequestInit, failTitle: string): Promise<Record<string, unknown> | null> {
+  /** The answer's body, or null when it failed: said through sayFailure (a dialog's footer, a confirm, a row). */
+  async function send(url: string, init: RequestInit, failTitle: string, sayFailure: (text: string) => void): Promise<Record<string, unknown> | null> {
     setBusy(true)
+    clearRow()
     try {
       const res = await fetch(url, init)
       const body = await res.json().catch(() => ({}))
       if (!res.ok) {
-        fail(failTitle, body)
+        sayFailure(`${failTitle}: ${getErrorMessage(body, { locale, fallback: failTitle })}`)
         return null
       }
       const warnings = (body.warnings ?? []) as Array<{ message_sv: string; message_en: string }>
@@ -336,7 +343,8 @@ export function MeetingsRegister() {
     if (createForm.kind === 'arsstamma') body.fiscal_period_id = createForm.fiscal_period_id || null
     if (createForm.place.trim()) body.place = createForm.place.trim()
     if (createForm.meeting_time) body.meeting_time = createForm.meeting_time
-    const result = await send('/api/bolaget/meetings', json('POST', body), t('save_failed'))
+    setCreateFailure(null)
+    const result = await send('/api/bolaget/meetings', json('POST', body), t('save_failed'), setCreateFailure)
     if (!result) return
     toast({ title: t('created') })
     setCreateForm(null)
@@ -344,9 +352,9 @@ export function MeetingsRegister() {
     select(((result.data as { corporate_meeting_id: string }) ?? {}).corporate_meeting_id)
   }
 
-  async function patch(body: Record<string, unknown>, successTitle?: string): Promise<boolean> {
+  async function patch(body: Record<string, unknown>, sayFailure: (text: string) => void, successTitle?: string): Promise<boolean> {
     if (!meeting) return false
-    const result = await send(`/api/bolaget/meetings/${meeting.corporate_meeting_id}`, json('PATCH', body), t('save_failed'))
+    const result = await send(`/api/bolaget/meetings/${meeting.corporate_meeting_id}`, json('PATCH', body), t('save_failed'), sayFailure)
     if (!result) return false
     if (successTitle) toast({ title: successTitle })
     await refresh()
@@ -375,7 +383,8 @@ export function MeetingsRegister() {
         body[`${role}_party_id`] = value || null
       }
     }
-    if (await patch(body, t('saved'))) setEditForm(null)
+    setEditFailure(null)
+    if (await patch(body, setEditFailure, t('saved'))) setEditForm(null)
   }
 
   async function saveDecision() {
@@ -393,7 +402,8 @@ export function MeetingsRegister() {
       reservations: decisionForm.reservations.trim() || null,
     }
     if (decisionForm.id) body.corporate_decision_id = decisionForm.id
-    const result = await send(`/api/bolaget/meetings/${meeting.corporate_meeting_id}/decisions`, json('POST', body), t('save_failed'))
+    setDecisionFailure(null)
+    const result = await send(`/api/bolaget/meetings/${meeting.corporate_meeting_id}/decisions`, json('POST', body), t('save_failed'), setDecisionFailure)
     if (!result) return
     toast({ title: t('decision_saved') })
     setDecisionForm(null)
@@ -402,23 +412,28 @@ export function MeetingsRegister() {
 
   async function removeDecision() {
     if (!deletingDecision || !meeting) return
-    const result = await send(`/api/bolaget/meetings/${meeting.corporate_meeting_id}/decisions/${deletingDecision.corporate_decision_id}`, { method: 'DELETE' }, t('save_failed'))
+    // A refusal stays in the confirm, said in its footer.
+    let failure = ''
+    const result = await send(`/api/bolaget/meetings/${meeting.corporate_meeting_id}/decisions/${deletingDecision.corporate_decision_id}`, { method: 'DELETE' }, t('save_failed'), (text) => (failure = text))
+    if (!result) return failure
     setDeletingDecision(null)
-    if (result) await refresh()
+    await refresh()
   }
 
   async function hold() {
     if (!meeting) return
-    const result = await send(`/api/bolaget/meetings/${meeting.corporate_meeting_id}/hold`, { method: 'POST' }, t('hold_failed'))
-    if (!result) return
+    let failure = ''
+    const result = await send(`/api/bolaget/meetings/${meeting.corporate_meeting_id}/hold`, { method: 'POST' }, t('hold_failed'), (text) => (failure = text))
+    if (!result) return failure
     toast({ title: t('held') })
     await refresh()
   }
 
   async function removeMeeting() {
     if (!meeting) return
-    const result = await send(`/api/bolaget/meetings/${meeting.corporate_meeting_id}`, { method: 'DELETE' }, t('delete_failed'))
-    if (!result) return
+    let failure = ''
+    const result = await send(`/api/bolaget/meetings/${meeting.corporate_meeting_id}`, { method: 'DELETE' }, t('delete_failed'), (text) => (failure = text))
+    if (!result) return failure
     toast({ title: t('deleted') })
     select(null)
     await loadList()
@@ -426,8 +441,9 @@ export function MeetingsRegister() {
 
   async function sign() {
     if (!signForm || !meeting) return
+    setSignFailure(null)
     if (signForm.mode === 'bankid') {
-      const result = await send(`/api/bolaget/meetings/${meeting.corporate_meeting_id}/bankid`, { method: 'POST' }, t('sign_failed'))
+      const result = await send(`/api/bolaget/meetings/${meeting.corporate_meeting_id}/bankid`, { method: 'POST' }, t('sign_failed'), setSignFailure)
       if (!result) return
       const signers = ((result.data as { signers?: Array<{ name: string; url: string | null }> })?.signers ?? []).filter((s): s is { name: string; url: string } => Boolean(s.url))
       setSignerLinks(signers)
@@ -437,7 +453,7 @@ export function MeetingsRegister() {
       data.set('signed_on', signForm.signedOn)
       data.set('signature_names', signForm.names)
       if (signForm.file) data.set('file', signForm.file)
-      const result = await send(`/api/bolaget/meetings/${meeting.corporate_meeting_id}/sign`, { method: 'POST', body: data }, t('sign_failed'))
+      const result = await send(`/api/bolaget/meetings/${meeting.corporate_meeting_id}/sign`, { method: 'POST', body: data }, t('sign_failed'), setSignFailure)
       if (!result) return
       toast({ title: t('signed') })
     }
@@ -446,12 +462,15 @@ export function MeetingsRegister() {
   }
 
   async function togglePresence(partyId: string, present: boolean) {
-    await patch({ presence: [{ party_id: partyId, present }] })
+    await patch({ presence: [{ party_id: partyId, present }] }, (text) => failRow(`presence:${partyId}`, text))
   }
 
   async function toggleAttendee(index: number, present: boolean) {
     if (!meeting) return
-    await patch({ attendees: meeting.attendees.map((a, i) => (i === index ? { ...a, present } : a)) })
+    await patch(
+      { attendees: meeting.attendees.map((a, i) => (i === index ? { ...a, present } : a)) },
+      (text) => failRow(`attendee:${index}`, text),
+    )
   }
 
   const open = meeting ? meeting.status !== 'signed' && !meeting.signing_pending : false
@@ -625,6 +644,7 @@ export function MeetingsRegister() {
             )}
             </SlideOverBody>
             <SlideOverFooter>
+              {createFailure && <DialogFailure>{createFailure}</DialogFailure>}
               <Button variant="ghost" onClick={() => setCreateForm(null)} disabled={busy}>
                 {t('cancel')}
               </Button>
@@ -817,11 +837,15 @@ export function MeetingsRegister() {
               <div className="flex items-center justify-between gap-4">
                 <h2 className="text-[15px] font-medium leading-[22px] text-strong">{t('section_voting_list')}</h2>
                 {editable && (
-                  <Button variant="ghost" onClick={() => void patch({ refresh_voting_list: true }, t('voting_list_refreshed'))}>
+                  <Button
+                    variant="ghost"
+                    onClick={() => void patch({ refresh_voting_list: true }, (text) => failRow('voting_list', text), t('voting_list_refreshed'))}
+                  >
                     {t('refresh_voting_list')}
                   </Button>
                 )}
               </div>
+              <RowFailure className="text-right">{failureFor('voting_list')}</RowFailure>
               {m.voting_list.holders.length === 0 ? (
                 <p className="text-sm text-muted-foreground">{t('voting_list_empty')}</p>
               ) : (
@@ -837,7 +861,8 @@ export function MeetingsRegister() {
                     </thead>
                     <tbody>
                       {m.voting_list.holders.map((h) => (
-                        <tr key={h.party_id} className="hover:bg-secondary/35">
+                        <Fragment key={h.party_id}>
+                        <tr className="hover:bg-secondary/35">
                           <td className={TD_CLASS} data-ph-mask="">
                             {h.name}
                             {h.proxy_name ? <span className="ml-2 text-xs text-muted-foreground">{t('proxy', { name: h.proxy_name })}</span> : null}
@@ -848,6 +873,14 @@ export function MeetingsRegister() {
                             <Checkbox checked={h.present} disabled={!editable || busy} aria-label={t('col_present')} onCheckedChange={(v) => void togglePresence(h.party_id, v === true)} />
                           </td>
                         </tr>
+                        {failureFor(`presence:${h.party_id}`) && (
+                          <tr>
+                            <td colSpan={4} className="px-2 pb-2">
+                              <RowFailure>{failureFor(`presence:${h.party_id}`)}</RowFailure>
+                            </td>
+                          </tr>
+                        )}
+                        </Fragment>
                       ))}
                       <tr className={SUM_ROW_CLASS}>
                         <td className={TD_CLASS}>{t('total_row')}</td>
@@ -867,11 +900,14 @@ export function MeetingsRegister() {
               <h2 className="text-[15px] font-medium leading-[22px] text-strong">{t('section_attendees')}</h2>
               <div className="space-y-2">
                 {m.attendees.map((a, i) => (
-                  <label key={`${a.party_id ?? a.name}-${i}`} className="flex items-center gap-2 text-sm">
-                    <Checkbox checked={a.present} disabled={!editable || busy} onCheckedChange={(v) => void toggleAttendee(i, v === true)} />
-                    <span data-ph-mask="">{a.name}</span>
-                    <span className="text-xs text-muted-foreground">{t(`capacity_${a.capacity}`)}</span>
-                  </label>
+                  <div key={`${a.party_id ?? a.name}-${i}`}>
+                    <label className="flex items-center gap-2 text-sm">
+                      <Checkbox checked={a.present} disabled={!editable || busy} onCheckedChange={(v) => void toggleAttendee(i, v === true)} />
+                      <span data-ph-mask="">{a.name}</span>
+                      <span className="text-xs text-muted-foreground">{t(`capacity_${a.capacity}`)}</span>
+                    </label>
+                    <RowFailure className="mt-1">{failureFor(`attendee:${i}`)}</RowFailure>
+                  </div>
                 ))}
               </div>
             </section>
@@ -1056,7 +1092,8 @@ export function MeetingsRegister() {
             </div>
           )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setEditForm(null)} disabled={busy}>
+            {editFailure && <DialogFailure>{editFailure}</DialogFailure>}
+            <Button variant="ghost" onClick={() => setEditForm(null)} disabled={busy}>
               {t('cancel')}
             </Button>
             <Button onClick={saveEdit} loading={busy}>
@@ -1230,7 +1267,8 @@ export function MeetingsRegister() {
             </div>
           )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setDecisionForm(null)} disabled={busy}>
+            {decisionFailure && <DialogFailure>{decisionFailure}</DialogFailure>}
+            <Button variant="ghost" onClick={() => setDecisionForm(null)} disabled={busy}>
               {t('cancel')}
             </Button>
             <Button onClick={saveDecision} loading={busy}>
@@ -1282,7 +1320,12 @@ export function MeetingsRegister() {
             </div>
           )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setSignForm(null)} disabled={busy}>
+            {signFailure ? (
+              <DialogFailure>{signFailure}</DialogFailure>
+            ) : (
+              <DialogConsequence>{t(signForm?.mode === 'bankid' ? 'sign_bankid_consequence' : 'sign_manual_consequence')}</DialogConsequence>
+            )}
+            <Button variant="ghost" onClick={() => setSignForm(null)} disabled={busy}>
               {t('cancel')}
             </Button>
             <Button onClick={sign} loading={busy} disabled={signForm?.mode === 'manual' && !signForm.names.trim()}>

@@ -8,7 +8,7 @@ import { Badge } from '@/components/ui/badge'
 import { BrandMark } from '@/components/parties/BrandMark'
 import { Button } from '@/components/ui/button'
 import { DetailSection } from '@/components/ui/detail-section'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogFailure, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { useToast } from '@/components/ui/use-toast'
@@ -44,6 +44,7 @@ import {
   useCaseWords,
   type InvoiceCollectionAvailability,
 } from './case-client'
+import { RowFailure, useRowFailure } from '@/components/ui/row-failure'
 
 /**
  * The invoice's collection case (build spec 3.5), in owner words: who has
@@ -99,6 +100,8 @@ export function CollectionCaseCard({
   // The service answered that the free days have passed since the page loaded.
   const [feeForced, setFeeForced] = useState(false)
   const [busy, setBusy] = useState(false)
+  // A row action that failed says so under its row (RowFailure), never in a toast.
+  const { failureFor, fail: failRow, clear: clearRowFailure } = useRowFailure()
   const [error, setError] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [showAllEvents, setShowAllEvents] = useState(false)
@@ -118,11 +121,12 @@ export function CollectionCaseCard({
   const errorText = (code: string) => collectionsErrorMessage(code, { provider: availability.displayName, locale })
 
   async function forwardAction(forwardId: string, action: 'retry' | 'resolve') {
+    clearRowFailure()
     setBusy(true)
     const result = await postForwardAction(invoiceId, forwardId, action, locale)
     setBusy(false)
     if (!result.ok) {
-      toast({ title: result.message, variant: 'destructive' })
+      failRow(forwardId, result.message)
       return
     }
     onChanged(result.data.case)
@@ -130,11 +134,12 @@ export function CollectionCaseCard({
   }
 
   async function dismissPossiblePayment(hitId: string) {
+    clearRowFailure()
     setBusy(true)
     const result = await postPossiblePaymentDismiss(invoiceId, hitId, locale)
     setBusy(false)
     if (!result.ok) {
-      toast({ title: result.message, variant: 'destructive' })
+      failRow(hitId, result.message)
       return
     }
     onChanged(result.data.case)
@@ -217,12 +222,12 @@ export function CollectionCaseCard({
             <span className="tabular-nums">{tp('card_last_synced', { time: formatDateTime(view.lastSyncedAt) })}</span>
           )}
           {view.isOpen && (
-            <button type="button" onClick={() => void refresh()} disabled={refreshing} className="underline underline-offset-2">
+            <button type="button" onClick={() => void refresh()} disabled={refreshing} className="underline underline-offset-[3px]">
               {tp('card_refresh')}
             </button>
           )}
           {availability.portalUrl && view.submissionStatus === 'registered' && (
-            <a href={availability.portalUrl} target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">
+            <a href={availability.portalUrl} target="_blank" rel="noopener noreferrer" className="underline underline-offset-[3px]">
               {tp('card_open_provider')}
             </a>
           )}
@@ -309,7 +314,7 @@ export function CollectionCaseCard({
               </p>
               {canWrite && (
                 <div className="flex flex-wrap items-center gap-3 pt-1.5">
-                  <Link href={`/transactions?highlight=${encodeURIComponent(payment.transactionId)}`} className="underline underline-offset-2">
+                  <Link href={`/transactions?highlight=${encodeURIComponent(payment.transactionId)}`} className="underline underline-offset-[3px]">
                     {tp('possible_payment_book')}
                   </Link>
                   <Button variant="ghost" disabled={busy} onClick={() => void dismissPossiblePayment(payment.id)}>
@@ -317,6 +322,7 @@ export function CollectionCaseCard({
                   </Button>
                 </div>
               )}
+              <RowFailure className="pt-1">{failureFor(payment.id)}</RowFailure>
             </div>
           ))}
           {view.forwardIssues.map((issue) => (
@@ -340,6 +346,7 @@ export function CollectionCaseCard({
                   </Button>
                 </div>
               )}
+              <RowFailure className="pt-1">{failureFor(issue.id)}</RowFailure>
             </div>
           ))}
 
@@ -364,7 +371,7 @@ export function CollectionCaseCard({
               {(timeline.hidden > 0 || showAllEvents) && view.events.length > 1 && (
                 <button
                   type="button"
-                  className="text-xs underline underline-offset-2"
+                  className="text-xs underline underline-offset-[3px]"
                   aria-expanded={showAllEvents}
                   onClick={() => setShowAllEvents((v) => !v)}
                 >
@@ -375,7 +382,7 @@ export function CollectionCaseCard({
             {view.events.length === 0 ? (
               <p className="py-2 text-[13px] text-muted-foreground">{tp('card_no_events')}</p>
             ) : (
-              <ul className="divide-y divide-border text-[13px]" data-ph-mask="">
+              <ul className="divide-y-hairline text-[13px]" data-ph-mask="">
                 {timeline.shown.map((event) => (
                   <li key={event.id} className="flex flex-wrap items-baseline gap-x-4 gap-y-1 py-2">
                     <span className="tabular-nums text-muted-foreground">
@@ -401,7 +408,7 @@ export function CollectionCaseCard({
         {dialog && spec && (
           <DialogContent size="confirm">
             <DialogHeader>
-              <DialogTitle className="text-lg">{tp(spec.titleKey)}</DialogTitle>
+              <DialogTitle>{tp(spec.titleKey)}</DialogTitle>
               {spec.bodyKeys.map((key) => (
                 <DialogDescription key={key} className="text-[13px] leading-relaxed">
                   {tp(key)}
@@ -459,9 +466,9 @@ export function CollectionCaseCard({
                 {untilProblem && <span className="text-xs text-muted-foreground">{tp(untilProblem)}</span>}
               </label>
             )}
-            {error && <p className="text-[13px] text-destructive">{error}</p>}
             <DialogFooter>
-              <Button variant="outline" onClick={() => setDialog(null)} disabled={busy}>
+              {error && <DialogFailure>{error}</DialogFailure>}
+              <Button variant="ghost" onClick={() => setDialog(null)} disabled={busy}>
                 {tp('send_cancel')}
               </Button>
               <Button variant={spec.destructive ? 'destructive' : 'default'} onClick={() => void confirm()} loading={busy} disabled={!canConfirm}>

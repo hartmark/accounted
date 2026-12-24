@@ -46,7 +46,7 @@ import {
   type VatCheckReviewInputs,
 } from '@/lib/vat/check-reviews'
 import type { VatPeriodType } from '@/types'
-import { formatAmount, formatDate } from '@/lib/utils'
+import { formatCurrency, formatDate } from '@/lib/utils'
 import { useCanWrite } from '@/lib/hooks/use-can-write'
 import { QUIET_LINK_CLASS } from '@/components/ui/dry-table'
 import { cn } from '@/lib/utils'
@@ -294,12 +294,12 @@ export function VatChecksCard({
         return {
           ok: false,
           resolved: json?.error?.code === 'VAT_RC_BASIS_NOTHING_MISSING',
-          message: getErrorMessage(json, { locale: errorLocale, fallback: 'Kunde inte korrigera verifikationen' }),
+          message: getErrorMessage(json, { locale: errorLocale, fallback: 'Kunde inte korrigera verifikatet' }),
         }
       }
       return { ok: true, correctedId: json?.data?.correctedId }
     } catch {
-      return { ok: false, resolved: false, message: 'Kunde inte korrigera verifikationen' }
+      return { ok: false, resolved: false, message: 'Kunde inte korrigera verifikatet' }
     }
   }
 
@@ -332,8 +332,8 @@ export function VatChecksCard({
     setRemovedIds((prev) => new Set(prev).add(gap.entryId))
     const correctedId = result.correctedId
     toast({
-      title: `Verifikation ${formatVoucher({ voucher_series: gap.voucherSeries, voucher_number: gap.voucherNumber })} korrigerad`,
-      description: 'Storno + ny verifikation skapad.',
+      title: `Verifikat ${formatVoucher({ voucher_series: gap.voucherSeries, voucher_number: gap.voucherNumber })} korrigerad`,
+      description: 'Storno + nytt verifikat skapat.',
       action: correctedId ? (
         <ToastAction altText="Visa verifikat" asChild>
           <Link href={`/bookkeeping/${correctedId}`}>Visa verifikat</Link>
@@ -366,7 +366,7 @@ export function VatChecksCard({
     const preselectedCount = gaps.filter((g) => !overrides[rowKey(g)]?.supplierType && g.supplierDefault).length
     const sharedCount = gaps.length - ownCount - preselectedCount
     const ok = await confirm({
-      title: `Korrigera ${targets.length} verifikationer?`,
+      title: `Korrigera ${targets.length} verifikat?`,
       description: [
         t('vat_basis_fix_all_confirm', { count: targets.length }),
         sharedCount > 0 && sharedSel.supplierType
@@ -641,13 +641,13 @@ export function VatChecksCard({
               >
                 {rcBasisAdvisory
                   ? t('vat_basis_advisory_heading', { count: verifikatCount })
-                  : `Verifikationer som saknar basbelopp (${verifikatCount})`}
+                  : `Verifikat som saknar basbelopp (${verifikatCount})`}
               </h3>
               <div className="h-px flex-1 bg-border/60" />
             </div>
 
             {gapsLoading ? (
-              <LateReveal aria-label="Söker berörda verifikationer">
+              <LateReveal aria-label="Söker berörda verifikat">
                 {[1, 2, 3].map((i) => (
                   <div key={i} className="flex h-11 items-center gap-6 border-b-hairline">
                     <Skeleton className="h-3.5 w-16" />
@@ -657,10 +657,10 @@ export function VatChecksCard({
                 ))}
               </LateReveal>
             ) : gapsFailed ? (
-              <LoadError title="Kunde inte hämta verifikationslistan" onRetry={() => setGapsResult(null)} />
+              <LoadError title="Kunde inte hämta verifikatlistan" onRetry={() => setGapsResult(null)} />
             ) : gaps.length === 0 ? (
               <p className="text-sm text-muted-foreground">
-                Inga verifikationer hittades. Bristen kan ligga utanför perioden eller i
+                Inga verifikat hittades. Bristen kan ligga utanför perioden eller i
                 bokföring som inte är bokförd.
               </p>
             ) : (
@@ -753,7 +753,7 @@ export function VatChecksCard({
                         trailing={
                           <>
                             <span className="text-sm tabular-nums text-muted-foreground">
-                              {formatAmount(gap.missingBasisAmount)} kr
+                              {formatCurrency(gap.missingBasisAmount)}
                             </span>
                             {!rcBasisAdvisory && (
                             <button
@@ -777,8 +777,8 @@ export function VatChecksCard({
                               aria-expanded={expanded}
                               aria-label={
                                 expanded
-                                  ? `Dölj detaljer för verifikation ${formatVoucher({ voucher_series: gap.voucherSeries, voucher_number: gap.voucherNumber })}`
-                                  : `Visa detaljer för verifikation ${formatVoucher({ voucher_series: gap.voucherSeries, voucher_number: gap.voucherNumber })}`
+                                  ? `Dölj detaljer för verifikat ${formatVoucher({ voucher_series: gap.voucherSeries, voucher_number: gap.voucherNumber })}`
+                                  : `Visa detaljer för verifikat ${formatVoucher({ voucher_series: gap.voucherSeries, voucher_number: gap.voucherNumber })}`
                               }
                               onClick={(e) => {
                                 e.stopPropagation()
@@ -796,9 +796,9 @@ export function VatChecksCard({
                         expandedContent={
                           <div className="space-y-3 px-1">
                             <p className="text-sm tabular-nums">
-                              {gap.rcOutputAccount} har {formatAmount(gap.rcOutputAmount)} kr
+                              {gap.rcOutputAccount} har {formatCurrency(gap.rcOutputAmount)}{' '}
                               fiktiv moms: saknar basbelopp{' '}
-                              {formatAmount(gap.missingBasisAmount)} kr
+                              {formatCurrency(gap.missingBasisAmount)}
                             </p>
                             {/* Same chips as the toolbar, scoped to this row:
                                 a changed value becomes a per-row override.
@@ -875,7 +875,7 @@ export function VatChecksCard({
 
                 {verifikatCount > GAP_PREVIEW_COUNT && (
                   <button type="button" onClick={() => setShowAll((v) => !v)} className={QUIET_LINK_CLASS}>
-                    {showAll ? 'Visa färre' : `Visa alla ${verifikatCount} verifikationer`}
+                    {showAll ? 'Visa färre' : `Visa alla ${verifikatCount} verifikat`}
                   </button>
                 )}
               </>

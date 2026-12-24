@@ -171,7 +171,7 @@ export const inboxItemsGet = defineOperation({
     doNotUseFor: 'Scanning the queue (GET /inbox-items) or downloading the file (GET /documents/{id}/download).',
     pitfalls: [
       'extracted_data is what was read, not what was booked: check it against the document before converting.',
-      'extracted_data.sellerIsOwnCompany true (with documentKind other and an empty supplier) means the seller on the document is the company itself: its own sales invoice, not a purchase. Never convert it to a supplier invoice or book a cost from it; link it to the payment it brought in, or leave it. If the reading got it wrong and the document is a purchase, say so through PATCH /inbox-items/{id}: the seller it really names and its documentKind. The other way round, a självfaktura the customer issued in the company\'s name that reads with the customer as the seller is no purchase either: PATCH /inbox-items/{id} with sellerIsOwnCompany true.',
+      'extracted_data.sellerIsOwnCompany true (with documentKind other and an empty supplier) means the seller on the document is the company itself: its own sales invoice, not a purchase. Never convert it to a supplier invoice or book a cost from it; link it to the payment it brought in, or leave it. If the reading got it wrong and the document is a purchase, say so through PATCH /inbox-items/{id}: the seller it really names and its documentKind. The other way round, a självfaktura the customer issued in the company\'s name that reads with the customer as the seller is no purchase either: PATCH /inbox-items/{id} with sellerIsOwnCompany true. extracted_data.buyerIsOtherCompany true means the buyer the document names (extracted_data.buyer) carries another company\'s organisationsnummer or VAT number: it was most likely received for someone else (a personal mailbox, another of the owner\'s companies). Ask the person before booking or registering it; if it is not the company\'s, remove it from the Inkorg.',
       'email_body_text can carry personal data: do not copy it into notes or descriptions.',
       'An id from another company answers 404 INBOX_ITEM_NOT_FOUND.',
       'reading.fields holds only fields something read; evidence is never the model\'s own confidence, and a value a person cleared is null with source person.',
@@ -334,6 +334,12 @@ const RemovedInboxItemOut = z.object({
       user_id: z.string().uuid().nullable().describe('The person who deleted it, or whom the key or agent acted for.'),
     })
     .describe('Who deleted it.'),
+  removed_because: z
+    .enum(['copy_of_booked', 'private_purchase', 'not_a_document'])
+    .nullable()
+    .describe(
+      'Why the system took it out: a copy of a purchase already booked, a private purchase from a personal mailbox, or a mail that reads as no business document (a conversation, a notification). Null for any other removal.',
+    ),
 })
 
 export const inboxItemsListRemoved = defineOperation({
@@ -366,6 +372,7 @@ export const inboxItemsListRemoved = defineOperation({
               email_subject: 'Ditt kvitto',
               removed_at: '2026-11-16T09:12:44Z',
               removed_by: { actor_type: 'user', user_id: '8a3e…' },
+              removed_because: null,
             },
           ],
         },
@@ -634,6 +641,7 @@ export const inboxItemsConvertToSupplierInvoice = defineOperation({
     pitfalls: [
       'An item already converted returns 409 INBOX_ITEM_ALREADY_CONVERTED; a supplier invoice number the supplier already has returns 409 SI_CREATE_DUPLICATE_INVOICE_NUMBER with details.existing: that invoice\'s id, status, paid_at (null until it is paid in full), remaining_amount and voucher (the verifikat it is booked on), so you can tell whether it is paid already.',
       'Where registering posts a verifikat, an item a live verifikat books already, by its stamp or because that verifikat holds its document, returns 409 INBOX_ITEM_ALREADY_BOOKED with details.journal_entry_id: a second verifikat would book the purchase twice.',
+
       'A credit note (read as one, or with a negative net or VAT) returns 409 INBOX_ITEM_IS_CREDIT_NOTE with details.credit_target: the invoice it credits, or the candidates to choose from.',
       'amount is per line EXCLUDING VAT. VAT is booked per rate as the document states it: on the summed base of each rate, or the figure in vat_breakdown when it is within half an öre per line of that (else 400 VAT_BREAKDOWN_MISMATCH), spread over the lines. items[].vat_amount books a line\'s own VAT as given. Private-payment fields are not accepted here.',
       'Reverse charge follows POST /supplier-invoices: an EU or non-EU supplier without reverse_charge defaults to it, vat_treatment follows the flag, the payable is the net, and a line with a vat_rate other than 0 returns 400 VALIDATION_ERROR. Send reverse_charge: false for a foreign supplier that charged its own or no VAT. Goods from an EU supplier take reverse_charge_kind: "eu_goods" (basis 4515, ruta 20); omitted books services (4535, ruta 21).',

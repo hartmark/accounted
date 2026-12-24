@@ -3,7 +3,7 @@
 import { useState, useEffect, useMemo } from 'react'
 import { useParams, useRouter } from 'next/navigation'
 import { useTranslations } from 'next-intl'
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogHeader, DialogTitle, useDialogFailure } from '@/components/ui/dialog'
 import { DetailSection, DefRow, DefEmpty } from '@/components/ui/detail-section'
 import { QUIET_LINK_CLASS } from '@/components/ui/dry-table'
 import { useToast } from '@/components/ui/use-toast'
@@ -108,6 +108,8 @@ export default function SupplierDetailPage() {
   )
   const [isEditOpen, setIsEditOpen] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
+  // A refused edit says so beside the form's save (FormSubmitRow), never in a toast.
+  const [editFailure, setEditFailure] = useDialogFailure(isEditOpen)
   const { dialogProps: confirmDialogProps, confirm: confirmAction } = useDestructiveConfirm()
 
   const supplierTypeLabels = useMemo<Record<SupplierType, string>>(() => ({
@@ -172,6 +174,7 @@ export default function SupplierDetailPage() {
   }, [params.id])
 
   async function handleUpdate(data: CreateSupplierInput) {
+    setEditFailure(null)
     setIsSaving(true)
     // try/finally: a dropped connection or a non-JSON error page threw out of
     // here and left Spara spinning with nothing said.
@@ -183,7 +186,7 @@ export default function SupplierDetailPage() {
       })
       const result = await res.json().catch(() => null)
       if (!res.ok) {
-        toast({ title: t('update_failed_title'), description: getErrorMessage(result, { context: 'supplier', statusCode: res.status }), variant: 'destructive' })
+        setEditFailure(`${t('update_failed_title')}: ${getErrorMessage(result, { context: 'supplier', statusCode: res.status })}`)
       } else {
         toast({ title: t('saved_title'), description: t('saved_description') })
         // Every supplier picker reads the cached roster: refresh it now, not
@@ -193,30 +196,30 @@ export default function SupplierDetailPage() {
         setIsEditOpen(false)
       }
     } catch (err) {
-      toast({ title: t('update_failed_title'), description: getErrorMessage(err, { context: 'supplier' }), variant: 'destructive' })
+      setEditFailure(`${t('update_failed_title')}: ${getErrorMessage(err, { context: 'supplier' })}`)
     } finally {
       setIsSaving(false)
     }
   }
 
   async function handleDelete() {
-    const ok = await confirmAction({
-      title: t('delete_confirm_title'),
-      description: t('delete_confirm_description', { name: supplier?.name ?? '' }),
-      confirmLabel: t('delete_confirm_label'),
-      variant: 'destructive',
-    })
-    if (!ok) return
-
-    const res = await fetch(`/api/suppliers/${params.id}`, { method: 'DELETE' })
-    const result = await res.json()
-    if (!res.ok) {
-      toast({ title: t('delete_failed_title'), description: getErrorMessage(result, { context: 'supplier' }), variant: 'destructive' })
-    } else {
-      toast({ title: t('deleted_title'), description: t('deleted_description') })
-      void invalidateReferenceData('ref:suppliers')
-      router.push('/suppliers')
-    }
+    // The action runs inside the confirm: a refusal stays there, said in its footer.
+    await confirmAction(
+      {
+        title: t('delete_confirm_title'),
+        description: t('delete_confirm_description', { name: supplier?.name ?? '' }),
+        confirmLabel: t('delete_confirm_label'),
+        variant: 'destructive',
+      },
+      async () => {
+        const res = await fetch(`/api/suppliers/${params.id}`, { method: 'DELETE' })
+        const result = await res.json()
+        if (!res.ok) return `${t('delete_failed_title')}: ${getErrorMessage(result, { context: 'supplier' })}`
+        toast({ title: t('deleted_title'), description: t('deleted_description') })
+        void invalidateReferenceData('ref:suppliers')
+        router.push('/suppliers')
+      },
+    )
   }
 
   if (isLoading) {
@@ -432,7 +435,7 @@ export default function SupplierDetailPage() {
                column is too narrow for a seven-column table, and arrival
                number and invoice date live on the invoice itself.
                Chips mark exceptions: paid and to pay render as muted text. */
-            <div className="divide-y divide-border">
+            <div className="divide-y-hairline">
               {invoices.map((inv) => {
                 // Paid or not, in the words of the supplier invoice list and
                 // the invoice itself (lib/supplier-invoices/payment-state.ts).
@@ -484,6 +487,7 @@ export default function SupplierDetailPage() {
           </DialogHeader>
           <SupplierForm
             onSubmit={handleUpdate}
+            failure={editFailure}
             isLoading={isSaving}
             initialData={{
               name: supplier.name,

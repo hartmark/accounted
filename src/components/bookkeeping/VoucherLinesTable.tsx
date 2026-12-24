@@ -1,6 +1,9 @@
 'use client'
 
 import type { ReactNode } from 'react'
+import { useAccounts } from '@/lib/reference-data/hooks'
+import { useBasReference } from '@/lib/bookkeeping/use-bas-reference'
+import Link from 'next/link'
 import { useTranslations } from 'next-intl'
 import { AccountNumber } from '@/components/ui/account-number'
 import { TOTAL_TD_CLASS, VTD_CLASS, VTH_CLASS } from '@/components/ui/dry-table'
@@ -52,6 +55,12 @@ interface VoucherLinesTableProps {
    * to their content.
    */
   amountColumnWidths?: AmountColumnWidths | null
+  /**
+   * Where an account opens (its huvudbok, verifikatAccountHref): the number
+   * and name become a link to it. Left out on previews and approval cards,
+   * which show an operation not yet booked.
+   */
+  accountHref?: (accountNumber: string) => string
   'aria-label'?: string
   className?: string
 }
@@ -107,10 +116,14 @@ export function VoucherLinesTable({
   withCurrency = false,
   swedish = false,
   amountColumnWidths,
+  accountHref,
   'aria-label': ariaLabel,
   className,
 }: VoucherLinesTableProps) {
   const tVoucher = useTranslations('voucher_lines')
+  useBasReference()
+  // One chart subscription for the whole table, so the AccountNumber cells below share it.
+  useAccounts(false, { enabled: accountNames === undefined })
   const head = (key: keyof typeof SWEDISH_HEADS) => (swedish ? SWEDISH_HEADS[key] : tVoucher(key))
   const moreRows = (count: number) =>
     swedish ? `+ ${count} ${count === 1 ? 'rad' : 'rader'} till` : tVoucher('more_rows', { count })
@@ -124,6 +137,15 @@ export function VoucherLinesTable({
     const accountName = givenName || (accountNames ? null : getAccountDescription(line.account_number)?.name)
     return { line, text, givenName, showText: lineTextAddsSomething(text, accountName, redundantTexts) }
   })
+  const accountCell = (number: string, givenName: string | null) =>
+    accountNames ? (
+      <>
+        <span translate="no" className="font-mono text-sm">{number}</span>
+        {givenName && <span className="ml-1">{givenName}</span>}
+      </>
+    ) : (
+      <AccountNumber number={number} name={givenName || undefined} showName />
+    )
   // The text column only when some line has a text of its own (or an extra):
   // a head over an empty column says nothing.
   const showTextColumn = rows.some(({ line, showText }) => showText || Boolean(line.extra))
@@ -175,13 +197,15 @@ export function VoucherLinesTable({
             return (
               <tr key={line.key ?? i} className={line.struck ? 'text-muted-foreground' : undefined}>
                 <td className={cn(VTD_CLASS, strike)}>
-                  {accountNames ? (
-                    <>
-                      <span translate="no" className="font-mono text-sm">{line.account_number}</span>
-                      {givenName && <span className="ml-1">{givenName}</span>}
-                    </>
+                  {accountHref ? (
+                    <Link
+                      href={accountHref(line.account_number)}
+                      className="rounded-sm cursor-pointer hover:text-strong [&_*]:cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      {accountCell(line.account_number, givenName)}
+                    </Link>
                   ) : (
-                    <AccountNumber number={line.account_number} name={givenName || undefined} showName />
+                    accountCell(line.account_number, givenName)
                   )}
                 </td>
                 {showTextColumn && (

@@ -75,7 +75,7 @@ import {
   applyVatTreatmentReviewAll,
   enrichChangedAccountMappingWithVat,
   enrichAccountMappingsWithVat,
-  vatReviewForRegistration,
+  vatReviewToAsk,
 } from '@/lib/import/account-vat-treatment'
 import {
   applySourceChartCsv,
@@ -91,8 +91,10 @@ import dynamic from 'next/dynamic'
 import { ImportDropZone, type ImportDropTarget } from '@/components/import/ImportDropZone'
 import { ImportRow, LogoChip } from '@/components/import/ImportRow'
 import { MIGRATION_PROVIDERS } from '@/lib/providers/catalog'
+import { WAYS_IN_HREF } from '@/lib/navigation/settings-sections'
 import { useViewerLock } from '@/components/ui/viewer-lock'
 import BankSyncStatusChip from '@/components/transactions/BankSyncStatusChip'
+import { useCameFrom } from '@/components/dashboard/use-came-from'
 
 const MigrationWizard = dynamic(
   () => import('@/components/extensions/general/ArcimMigrationWorkspace'),
@@ -225,6 +227,8 @@ function BankFileImportWizard({ onBack, initialFile, onInitialFileTaken }: {
   // a failed check leaves this null and the wizard proceeds without warning
   // (execute-side dedup still skips, and the result step reports the count).
   const [duplicateInfo, setDuplicateInfo] = useState<BankFileDuplicateInfo | null>(null)
+  // A neutral note on the upload step (e.g. a bank fetch with nothing new), not an error.
+  const [bankInfo, setBankInfo] = useState<string | null>(null)
 
   // The cash account the file's own bank account already is (crm#1204), from
   // the parse route. The confirm step pre-selects it and offers no other;
@@ -237,7 +241,7 @@ function BankFileImportWizard({ onBack, initialFile, onInitialFileTaken }: {
     settlementAccount?: string,
   ) => {
     setDuplicateInfo(null)
-    if (transactions.length === 0) return
+    if (transactions.length === 0) return null
     try {
       const res = await fetch('/api/import/bank-file/check-duplicates', {
         method: 'POST',
@@ -246,20 +250,23 @@ function BankFileImportWizard({ onBack, initialFile, onInitialFileTaken }: {
         // execute does, so rows of another bank account are not flagged.
         body: JSON.stringify({ transactions, format, settlement_account: settlementAccount }),
       })
-      if (!res.ok) return
+      if (!res.ok) return null
       const data = await res.json()
       const preview = data?.data
       if (preview && Array.isArray(preview.duplicate_row_indexes)) {
+        const duplicateCount: number = typeof preview.duplicate_count === 'number'
+          ? preview.duplicate_count
+          : preview.duplicate_row_indexes.length
         setDuplicateInfo({
           duplicate_row_indexes: preview.duplicate_row_indexes,
-          duplicate_count: typeof preview.duplicate_count === 'number'
-            ? preview.duplicate_count
-            : preview.duplicate_row_indexes.length,
+          duplicate_count: duplicateCount,
         })
+        return duplicateCount
       }
     } catch {
       // Advisory only: never block the wizard on a failed preview.
     }
+    return null
   }, [])
 
   // Active PSD2 connections: drives an overlap warning so users don't
@@ -305,9 +312,10 @@ function BankFileImportWizard({ onBack, initialFile, onInitialFileTaken }: {
     void checkDuplicates(stored.transactions, stored.format, cardTarget.ledger_account)
   }, [parsedResult, cardTarget, checkDuplicates])
 
-  const handleFileSelect = useCallback(async (file: File, formatOverride?: BankFileFormatId) => {
+  const handleFileSelect = useCallback(async (file: File, formatOverride?: BankFileFormatId, origin?: { fetched?: boolean }) => {
     setBankError(null)
     setBankErrorTitle(null)
+    setBankInfo(null)
     setSkattekontoDetected(false)
     setBankIsLoading(true)
 
@@ -329,7 +337,10 @@ function BankFileImportWizard({ onBack, initialFile, onInitialFileTaken }: {
         // Structured error envelope: { error: { code, message, message_en, details } }
         const err = data?.error
         if (err && typeof err === 'object') {
-          if (err.code === 'BANK_FILE_DUPLICATE') {
+          if (err.code === 'BANK_FILE_DUPLICATE' && origin?.fetched) {
+            // A fetch from the bank that brought back exactly what was imported before: nothing new.
+            setBankInfo(t('no_new_fetched_rows'))
+          } else if (err.code === 'BANK_FILE_DUPLICATE') {
             const importedAt = err.details?.importedAt ? formatDate(err.details.importedAt) : null
             const count = typeof err.details?.importedCount === 'number' ? err.details.importedCount : null
             const when = importedAt
@@ -382,6 +393,17 @@ function BankFileImportWizard({ onBack, initialFile, onInitialFileTaken }: {
         // lands; the wizard never waits for it.
         if (cardTarget) {
           checkCardStatement(data.data.parse_result)
+        } else if (origin?.fetched) {
+          // A bank fetch is reviewed only when it holds something new: wait for the duplicate check.
+          const duplicates = await checkDuplicates(
+            data.data.parse_result.transactions,
+            data.data.parse_result.format,
+            match?.ledger_account,
+          )
+          if (duplicates !== null && duplicates >= txCount) {
+            setBankInfo(t('no_new_fetched_rows'))
+            return
+          }
         } else {
           void checkDuplicates(
             data.data.parse_result.transactions,
@@ -577,6 +599,7 @@ function BankFileImportWizard({ onBack, initialFile, onInitialFileTaken }: {
           isLoading={bankIsLoading}
           error={bankError}
           errorTitle={bankErrorTitle}
+          info={bankInfo}
           detectedFormat={detectedFormat}
           detectedFormatName={detectedFormatName}
           skattekontoDetected={skattekontoDetected}
@@ -935,7 +958,7 @@ function SIEImportWizard({
   )
   const leavesOutUnused = onlyUsedAccounts && unusedSourceAccounts.size > 0
   const effectiveMappings = useMemo(
-    () => vatReviewForRegistration(
+    () => vatReviewToAsk(
       leavesOutUnused ? mappings.filter((m) => !unusedSourceAccounts.has(m.sourceAccount)) : mappings,
       vatRegistered,
     ),
@@ -1801,7 +1824,7 @@ function OpeningBalanceFlow({ onBack, entityPicker, onResumeSieImport, initialFi
       const ok = await confirm({
         title: 'Ersätt ingående balanser?',
         description:
-          'Den befintliga IB-verifikationen makuleras (stornas) och en ny bokförs med beloppen du angett. Detta går inte att ångra automatiskt.',
+          'Det befintliga IB-verifikatet makuleras (stornas) och ett nytt bokförs med beloppen du angett. Detta går inte att ångra automatiskt.',
         confirmLabel: 'Ersätt',
         variant: 'warning',
       })
@@ -2129,6 +2152,8 @@ export default function ImportPage() {
   // The top bar says what the menu row says (design.md convention 2).
   const tNav = useTranslations('nav')
   const router = useRouter()
+  // Opened from Källor's tiles (?fran=kallor): Källor is the way back, not this page's own list of choices.
+  const cameFrom = useCameFrom()
 
   // Sync mode from URL search params (reacts to client-side navigation changes)
   useEffect(() => {
@@ -2184,6 +2209,10 @@ export default function ImportPage() {
   }, [router])
 
   const backToChoices = () => {
+    if (cameFrom) {
+      router.push(cameFrom.href)
+      return
+    }
     setMode(null)
     // Mode is client state (not URL-synced), so the deep-linked
     // preselect must be cleared here too or a re-entered migration
@@ -2347,11 +2376,11 @@ export default function ImportPage() {
               />
             )}
             {/* What arrives on its own (bank, Stripe, a webshop) is set up
-                under Kopplingar: one line where five rows used to be. */}
+                under Källor: one line where five rows used to be. */}
             <p className="pt-3 text-xs leading-5 text-muted-foreground">
               {t.rich('connections_pointer', {
                 link: (chunks) => (
-                  <Link href="/settings/connections" className="text-foreground underline underline-offset-[3px]">
+                  <Link href={WAYS_IN_HREF} className="text-foreground underline underline-offset-[3px]">
                     {chunks}
                   </Link>
                 ),
@@ -2385,7 +2414,7 @@ export default function ImportPage() {
       {mode !== null && !WIZARD_MODES.has(mode) && (
         <Button variant="ghost" size="toolbar" onClick={backToChoices}>
           <ArrowLeftIcon className="h-4 w-4" />
-          {t('back_to_choices')}
+          {cameFrom?.label ?? t('back_to_choices')}
         </Button>
       )}
 

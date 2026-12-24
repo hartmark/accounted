@@ -6,7 +6,6 @@ import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import { useTranslations, useLocale } from 'next-intl'
 import {
-  CheckIcon,
   ChevronDownIcon,
   CodeBracketSquareIcon,
   DocumentArrowDownIcon,
@@ -15,12 +14,14 @@ import {
 } from '@/components/icons'
 import { useFiscalPeriods } from '@/lib/reference-data/hooks'
 import { Button } from '@/components/ui/button'
+import { RowFailure, useRowFailure } from '@/components/ui/row-failure'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { ToastAction } from '@/components/ui/toast'
 import { useToast } from '@/components/ui/use-toast'
 import { Skeleton, LateReveal } from '@/components/ui/skeleton'
 import { EmptyState, LoadError } from '@/components/ui/empty-state'
 import { PageHeader } from '@/components/ui/page-header'
+import { Stepper } from '@/components/ui/stepper'
 import { StepBar, StepBarSkeleton } from '@/components/ui/step-bar'
 import { Table, TableBody } from '@/components/ui/table'
 import { Dialog, DialogContent, DialogHeader, DialogTitle, holdEscapeWhileUnsaved, useEditedSinceOpen } from '@/components/ui/dialog'
@@ -63,7 +64,7 @@ import {
 } from '@/lib/vat/filing-record'
 import type { VatFilingRecordWithChange } from '@/lib/vat/filed-period-changes'
 import { bookedDeclarationFor, type BookedDeclaration } from '@/lib/tax/skattekonto-declared-periods'
-import { cn, formatAmount, formatDate } from '@/lib/utils'
+import { formatAmount, formatCurrency, formatDate } from '@/lib/utils'
 import { getErrorMessage, type ErrorLocale } from '@/lib/errors/get-error-message'
 import { formatVoucher } from '@/lib/bookkeeping/voucher-series-resolver'
 import { passedVatDeclarationChecks, runVatDeclarationChecks } from '@/lib/reports/vat-declaration-checks'
@@ -189,7 +190,7 @@ function VatFilingHelp({ markPrompt }: { markPrompt: string }) {
             href={SKATTEVERKET_MOMS_URL}
             target="_blank"
             rel="noopener noreferrer"
-            className="underline underline-offset-2 hover:opacity-80"
+            className="underline underline-offset-[3px] hover:opacity-80"
           >
             Öppna skatteverket.se
           </a>
@@ -217,7 +218,7 @@ function VoucherLinks({ entries, locale }: { entries: VatSettlementExistingEntry
       {parts.map((part, i) => {
         const entry = part.type === 'element' ? entries[Number(part.value)] : undefined
         return entry ? (
-          <Link key={i} href={`/bookkeeping/${entry.id}`} className="underline underline-offset-2 hover:text-foreground">
+          <Link key={i} href={`/bookkeeping/${entry.id}`} className="underline underline-offset-[3px] hover:text-foreground">
             {formatVoucher(entry)} ({formatDate(entry.entry_date)})
           </Link>
         ) : (
@@ -279,6 +280,7 @@ function VatBookingCard({
   const { toast } = useToast()
   const [dialogOpen, setDialogOpen] = useState(false)
   const [markOpen, setMarkOpen] = useState(false)
+  const { failureFor, fail: failRow, clear: clearRowFailure } = useRowFailure()
   // Only a verifikat the shapes caught in the period can be a correction: the
   // app's own momsredovisning (source_type vat_settlement) is annulled
   // instead, and one dated later that clears exactly this period's balances
@@ -307,7 +309,9 @@ function VatBookingCard({
     }
   }, [periodQuery, marksKey])
 
+  // A failed undo says so under that marked verifikat's line (RowFailure), wherever Ångra was pressed.
   const undoMark = async (entryId: string) => {
+    clearRowFailure()
     try {
       const res = await fetch(
         `/api/reports/vat-declaration/not-momsredovisning?journal_entry_id=${encodeURIComponent(entryId)}`,
@@ -315,23 +319,20 @@ function VatBookingCard({
       )
       const json = await res.json().catch(() => null)
       if (!res.ok || json?.error) {
-        toast({
-          title: t('vat_not_settlement_undo_failed'),
-          description: getErrorMessage(json, { locale: errorLocale, fallback: t('vat_not_settlement_undo_failed') }),
-          variant: 'destructive',
-        })
+        failRow(entryId, getErrorMessage(json, { locale: errorLocale, fallback: t('vat_not_settlement_undo_failed') }))
         return
       }
       toast({ title: t('vat_not_settlement_undone') })
       setMarksKey((k) => k + 1)
       onMarkChanged()
     } catch {
-      toast({ title: t('vat_not_settlement_undo_failed'), variant: 'destructive' })
+      failRow(entryId, t('vat_not_settlement_undo_failed'))
     }
   }
 
-  const markNotSettlement = async () => {
-    if (!markable) return
+  /** Marks it; answers why it failed (the confirm says it in its footer), null when done. */
+  const markNotSettlement = async (): Promise<string | null> => {
+    if (!markable) return null
     const voucher = formatVoucher(markable)
     try {
       const res = await fetch('/api/reports/vat-declaration/not-momsredovisning', {
@@ -341,12 +342,7 @@ function VatBookingCard({
       })
       const json = await res.json().catch(() => null)
       if (!res.ok || json?.error) {
-        toast({
-          title: t('vat_not_settlement_failed'),
-          description: getErrorMessage(json, { locale: errorLocale, fallback: t('vat_not_settlement_failed') }),
-          variant: 'destructive',
-        })
-        return
+        return getErrorMessage(json, { locale: errorLocale, fallback: t('vat_not_settlement_failed') })
       }
       setMarkOpen(false)
       toast({
@@ -359,8 +355,10 @@ function VatBookingCard({
       })
       setMarksKey((k) => k + 1)
       onMarkChanged()
+      return null
     } catch {
-      toast({ title: t('vat_not_settlement_failed'), variant: 'destructive' })
+      // A request that never answered: the confirm stays open and says so.
+      return t('vat_not_settlement_failed')
     }
   }
   const { edited, editProps } = useEditedSinceOpen()
@@ -465,6 +463,7 @@ function VatBookingCard({
                     {t('vat_not_settlement_undo')}
                   </Button>
                 )}
+                <RowFailure className="basis-full">{failureFor(entry.journal_entry_id)}</RowFailure>
               </div>
             ))}
           </div>
@@ -476,7 +475,7 @@ function VatBookingCard({
               Det finns redan ett{' '}
               <Link
                 href={`/bookkeeping/${draft.id}`}
-                className="underline underline-offset-2 hover:text-foreground"
+                className="underline underline-offset-[3px] hover:text-foreground"
               >
                 utkast för momsen i perioden
               </Link>
@@ -627,7 +626,6 @@ function VatStepper({
 }) {
   const steps = [
     {
-      n: 1,
       label: 'Kontrollera',
       sub:
         errorCount > 0
@@ -639,19 +637,17 @@ function VatStepper({
       warn: errorCount > 0,
     },
     {
-      n: 2,
       label: 'Granska',
       sub:
         ruta49 > 0
-          ? `${formatAmount(ruta49)} kr att betala`
+          ? `${formatCurrency(ruta49)} att betala`
           : ruta49 < 0
-            ? `${formatAmount(Math.abs(ruta49))} kr att återfå`
+            ? `${formatCurrency(Math.abs(ruta49))} att återfå`
             : 'ingen moms',
       done: false,
       warn: false,
     },
     {
-      n: 3,
       label: 'Bokför',
       sub:
         bookingStatus === 'booked' && partlySettled
@@ -667,7 +663,6 @@ function VatStepper({
       warn: bookingStatus === 'booked' && partlySettled,
     },
     {
-      n: 4,
       label: 'Lämna in',
       sub: filed ? 'inlämnad' : booked ? 'bokförd av Skatteverket' : 'till Skatteverket',
       done: filed,
@@ -675,61 +670,7 @@ function VatStepper({
     },
   ]
 
-  return (
-    <div
-      className="flex w-full items-center gap-3 overflow-x-auto px-1"
-      role="tablist"
-      aria-label="Momsdeklarationens steg"
-    >
-      {steps.map((step, i) => (
-        <React.Fragment key={step.n}>
-          {i > 0 && <span className="h-px min-w-4 flex-1 bg-border" aria-hidden="true" />}
-          <button
-            type="button"
-            role="tab"
-            aria-selected={active === step.n}
-            onClick={() => onSelect(step.n)}
-            className="group flex shrink-0 items-center gap-2 text-left"
-          >
-            <span
-              className={cn(
-                'flex h-7 w-7 shrink-0 items-center justify-center rounded-full border text-xs tabular-nums transition-colors duration-150',
-                step.done
-                  ? 'border-success/40 text-success'
-                  : active === step.n
-                    ? 'border-foreground bg-foreground text-background'
-                    : 'border-border text-muted-foreground group-hover:border-foreground/30',
-              )}
-            >
-              {step.done ? <CheckIcon className="h-3.5 w-3.5" aria-hidden="true" /> : step.n}
-            </span>
-            <span className="leading-tight">
-              <span
-                className={cn(
-                  'block text-xs transition-colors duration-150',
-                  active === step.n
-                    ? 'font-medium'
-                    : 'text-muted-foreground group-hover:text-foreground',
-                )}
-              >
-                {step.label}
-              </span>
-              {step.sub && (
-                <span
-                  className={cn(
-                    'block text-xs tabular-nums',
-                    step.warn ? 'text-attn' : 'text-muted-foreground',
-                  )}
-                >
-                  {step.sub}
-                </span>
-              )}
-            </span>
-          </button>
-        </React.Fragment>
-      ))}
-    </div>
-  )
+  return <Stepper steps={steps} active={active} onSelect={onSelect} label="Momsdeklarationens steg" />
 }
 
 const MONTH_NAMES = [
@@ -1412,7 +1353,7 @@ export default function VatDeclarationView({ pageTitle }: { pageTitle?: string }
             />
             <p className="text-xs text-muted-foreground">
               Du kan alltid ändra den i{' '}
-              <Link href="/settings/tax" className="underline underline-offset-2 hover:text-foreground">
+              <Link href="/settings/tax" className="underline underline-offset-[3px] hover:text-foreground">
                 skatteinställningarna
               </Link>
               .
@@ -1707,7 +1648,7 @@ export default function VatDeclarationView({ pageTitle }: { pageTitle?: string }
                       )}
                       <VatRutaRow
                         ruta="10"
-                        label="Utgående moms 25%"
+                        label="Utgående moms 25 %"
                         amount={data.rutor.ruta10}
                         baseAmount={data.breakdown.invoices.base25}
                         periodType={periodType}
@@ -1716,7 +1657,7 @@ export default function VatDeclarationView({ pageTitle }: { pageTitle?: string }
                       />
                       <VatRutaRow
                         ruta="11"
-                        label="Utgående moms 12%"
+                        label="Utgående moms 12 %"
                         amount={data.rutor.ruta11}
                         baseAmount={data.breakdown.invoices.base12}
                         periodType={periodType}
@@ -1725,7 +1666,7 @@ export default function VatDeclarationView({ pageTitle }: { pageTitle?: string }
                       />
                       <VatRutaRow
                         ruta="12"
-                        label="Utgående moms 6%"
+                        label="Utgående moms 6 %"
                         amount={data.rutor.ruta12}
                         baseAmount={data.breakdown.invoices.base6}
                         periodType={periodType}
@@ -1734,14 +1675,14 @@ export default function VatDeclarationView({ pageTitle }: { pageTitle?: string }
                       />
                     </TableBody>
                     <tfoot>
-                      <tr className="border-t font-medium">
+                      <tr className="border-t-total font-medium">
                         <td className="py-2">Summa utgående moms</td>
                         <td className="py-2 text-right tabular-nums">
-                          {formatAmount(
+                          {formatCurrency(
                             data.rutor.ruta10 + data.rutor.ruta11 + data.rutor.ruta12 +
                             data.rutor.ruta30 + data.rutor.ruta31 + data.rutor.ruta32 +
                             data.rutor.ruta60 + data.rutor.ruta61 + data.rutor.ruta62
-                          )} kr
+                          )}
                         </td>
                       </tr>
                     </tfoot>
@@ -1852,7 +1793,7 @@ export default function VatDeclarationView({ pageTitle }: { pageTitle?: string }
                         <tr className="text-muted-foreground">
                           <td className="py-1 pl-6 text-xs">- från transaktioner</td>
                           <td className="py-1 text-right text-xs">
-                            {formatAmount(data.breakdown.transactions.ruta48)} kr
+                            {formatCurrency(data.breakdown.transactions.ruta48)}
                           </td>
                         </tr>
                       )}
@@ -1860,15 +1801,15 @@ export default function VatDeclarationView({ pageTitle }: { pageTitle?: string }
                         <tr className="text-muted-foreground">
                           <td className="py-1 pl-6 text-xs">- från kvitton</td>
                           <td className="py-1 text-right text-xs">
-                            {formatAmount(data.breakdown.receipts.ruta48)} kr
+                            {formatCurrency(data.breakdown.receipts.ruta48)}
                           </td>
                         </tr>
                       )}
                     </TableBody>
                     <tfoot>
-                      <tr className="border-t font-medium">
+                      <tr className="border-t-total font-medium">
                         <td className="py-2">Summa ingående moms</td>
-                        <td className="py-2 text-right tabular-nums">{formatAmount(data.rutor.ruta48)} kr</td>
+                        <td className="py-2 text-right tabular-nums">{formatCurrency(data.rutor.ruta48)}</td>
                       </tr>
                     </tfoot>
                   </Table>
@@ -1886,13 +1827,13 @@ export default function VatDeclarationView({ pageTitle }: { pageTitle?: string }
                 {buildFiledAmounts(data.rutor).net >= 0 ? 'Moms att betala' : 'Moms att återfå'}
               </span>
               <span className="text-sm font-semibold tabular-nums">
-                {formatAmount(Math.abs(buildFiledAmounts(data.rutor).net))} kr
+                {formatCurrency(Math.abs(buildFiledAmounts(data.rutor).net))}
               </span>
             </div>
             {buildFiledAmounts(data.rutor).net !== data.rutor.ruta49 && (
               <p className="mt-1 text-xs text-muted-foreground">
                 Varje ruta lämnas i hela kronor (öretal faller bort) och ruta 49 är
-                summan av dem. Exakt i ören: {formatAmount(Math.abs(data.rutor.ruta49))} kr.
+                summan av dem. Exakt i ören: {formatCurrency(Math.abs(data.rutor.ruta49))}.
               </p>
             )}
           </div>
@@ -2131,7 +2072,7 @@ function VatRutaRow({
 
   return (
     <>
-      <tr className="border-b">
+      <tr className="border-b-hairline">
         <td className="py-2">
           {canDrill && (
             <span className="inline-block align-middle mr-1">
@@ -2141,12 +2082,12 @@ function VatRutaRow({
           <span className="font-mono text-xs bg-muted px-1 rounded-sm mr-2">{ruta}</span>
           {label}
         </td>
-        <td className="py-2 text-right tabular-nums">{noVat ? `${formatAmount(baseAmount)} kr` : `${formatAmount(amount)} kr`}</td>
+        <td className="py-2 text-right tabular-nums">{noVat ? formatCurrency(baseAmount) : formatCurrency(amount)}</td>
       </tr>
       {!noVat && baseAmount > 0 && (
         <tr className="text-muted-foreground">
           <td className="py-1 pl-6 text-xs">Underlag</td>
-          <td className="py-1 text-right text-xs tabular-nums">{formatAmount(baseAmount)} kr</td>
+          <td className="py-1 text-right text-xs tabular-nums">{formatCurrency(baseAmount)}</td>
         </tr>
       )}
       {canDrill && expansion.panel(2)}

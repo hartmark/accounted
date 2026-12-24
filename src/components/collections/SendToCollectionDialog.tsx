@@ -6,7 +6,7 @@ import { CheckIcon, ChevronRightIcon, ExclamationCircleIcon } from '@/components
 import { UpgradeNote } from '@/components/billing/UpgradeNote'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogFailure, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { BrandMark } from '@/components/parties/BrandMark'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useToast } from '@/components/ui/use-toast'
@@ -144,7 +144,7 @@ export function SendToCollectionDialog({ invoiceId, invoiceNumber, currency, ope
     <Dialog open={open} onOpenChange={(next) => !sending && onOpenChange(next)}>
       <DialogContent size="form">
         <DialogHeader>
-          <DialogTitle data-ph-mask="" className="flex items-center gap-2.5 text-lg">
+          <DialogTitle data-ph-mask="" className="flex items-center gap-2.5">
             {availability.displayName && (
               <BrandMark name={availability.displayName} variant="mark" size={28} logoUrl={availability.markUrl} />
             )}
@@ -168,7 +168,7 @@ export function SendToCollectionDialog({ invoiceId, invoiceNumber, currency, ope
         {availability.start === 'activate' && (
           <p className="text-[13px] text-muted-foreground">
             {tp('activate_intro')}{' '}
-            <Link href="/settings/collections" className="text-foreground underline underline-offset-2">
+            <Link href="/settings/collections" className="text-foreground underline underline-offset-[3px]">
               {tp('activate_cta')}
             </Link>
           </p>
@@ -186,7 +186,7 @@ export function SendToCollectionDialog({ invoiceId, invoiceNumber, currency, ope
             {loadFailed && (
               <p className="text-[13px] text-muted-foreground">
                 {tp('load_failed')}{' '}
-                <button type="button" onClick={() => void load()} className="text-foreground underline underline-offset-2">
+                <button type="button" onClick={() => void load()} className="text-foreground underline underline-offset-[3px]">
                   {tp('card_retry')}
                 </button>
               </p>
@@ -206,7 +206,7 @@ export function SendToCollectionDialog({ invoiceId, invoiceNumber, currency, ope
                             {block.code.startsWith('debtor_') && readiness.customer.id && (
                               <>
                                 {' '}
-                                <Link href={`/customers/${readiness.customer.id}`} className="underline underline-offset-2">
+                                <Link href={`/customers/${readiness.customer.id}`} className="underline underline-offset-[3px]">
                                   {tp('debtor_fix_link')}
                                 </Link>
                               </>
@@ -218,7 +218,7 @@ export function SendToCollectionDialog({ invoiceId, invoiceNumber, currency, ope
                   </div>
                 )}
 
-                <ul className="divide-y divide-border border-y border-border text-[13px]" data-ph-mask="">
+                <ul className="divide-y-hairline border-y-hairline text-[13px]" data-ph-mask="">
                   <CheckLine ok={readiness.customer.missingAddress.length === 0}>
                     {readiness.customer.missingAddress.length === 0
                       ? tp('send_check_address_ok')
@@ -234,7 +234,7 @@ export function SendToCollectionDialog({ invoiceId, invoiceNumber, currency, ope
                       {readiness.customer.identity !== 'ok' && readiness.customer.id && (
                         <>
                           {' '}
-                          <Link href={`/customers/${readiness.customer.id}`} className="underline underline-offset-2">
+                          <Link href={`/customers/${readiness.customer.id}`} className="underline underline-offset-[3px]">
                             {tp('send_identity_add')}
                           </Link>
                         </>
@@ -335,12 +335,12 @@ export function SendToCollectionDialog({ invoiceId, invoiceNumber, currency, ope
                 </details>
               </>
             )}
-            {error && <p className="text-[13px] text-destructive">{error}</p>}
           </div>
         )}
 
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={sending}>
+          {error && <DialogFailure>{error}</DialogFailure>}
+          <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={sending}>
             {tp('send_cancel')}
           </Button>
           {availability.start === 'ready' && (

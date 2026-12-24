@@ -10,6 +10,7 @@ import {
 } from '@/lib/reconciliation/item-sort'
 import { useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
+import { RowFailure } from '@/components/ui/row-failure'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Skeleton, LateReveal } from '@/components/ui/skeleton'
 import { LoadError } from '@/components/ui/empty-state'
@@ -24,6 +25,7 @@ import { roundOre } from '@/lib/money'
 import type { ReconciliationAccount, ReconciliationItem } from '@/lib/reconciliation/schemas'
 import type { ReconciliationWindow } from './AccountOverview'
 import type { ResidualKind } from '@/lib/reconciliation/residual'
+import { FIELD_CLASS, FIELD_LINE_CLASS } from '@/components/ui/field-classes'
 
 /**
  * "Matcha manuellt": the two-pane worksheet from the approved design. Left:
@@ -78,6 +80,8 @@ export function ManualMatchMode({ account, window, onChanged }: ManualMatchModeP
   const [pickedExternal, setPickedExternal] = useState<Set<string>>(new Set())
   const [pickedEntries, setPickedEntries] = useState<Set<string>>(new Set())
   const [busy, setBusy] = useState(false)
+  // A failed match, settle or residual says so in the action bar, where it was pressed (never a toast).
+  const [failure, setFailure] = useState<string | null>(null)
   const [residualKind, setResidualKind] = useState<ResidualKind | ''>('')
 
   // One sort per table, not one shared: the two sides hold different rows and
@@ -236,6 +240,7 @@ export function ManualMatchMode({ account, window, onChanged }: ManualMatchModeP
 
   async function link(allowRemainder = false) {
     if (entries.length === 0 || pickedExternal.size === 0) return
+    setFailure(null)
     setBusy(true)
     try {
       // The split sends no allocations: each slice defaults to the voucher's
@@ -248,13 +253,13 @@ export function ManualMatchMode({ account, window, onChanged }: ManualMatchModeP
       })
       const json = await res.json().catch(() => ({}))
       if (!res.ok) {
-        toast({ title: t('toast_failed'), description: getUserErrorMessage(json, { statusCode: res.status }), variant: 'destructive' })
+        setFailure(`${t('toast_failed')}: ${getUserErrorMessage(json, { statusCode: res.status })}`)
         return
       }
       const applied = (json.data?.applied as unknown[] | undefined)?.length ?? 0
       const skipped = (json.data?.skipped as Array<{ message: string }> | undefined) ?? []
       if (applied === 0 && skipped.length > 0) {
-        toast({ title: t('toast_failed'), description: skipped[0].message, variant: 'destructive' })
+        setFailure(`${t('toast_failed')}: ${skipped[0].message}`)
       } else if (isSplit) {
         toast({ title: t('toast_split_matched', { count: applied }) })
       } else {
@@ -275,6 +280,7 @@ export function ManualMatchMode({ account, window, onChanged }: ManualMatchModeP
   // external_ids and the engine refuses anything that does not sum to zero.
   async function settle() {
     if (!settleMode) return
+    setFailure(null)
     setBusy(true)
     try {
       const res = await fetch(`${base}/links`, {
@@ -284,13 +290,13 @@ export function ManualMatchMode({ account, window, onChanged }: ManualMatchModeP
       })
       const json = await res.json().catch(() => ({}))
       if (!res.ok) {
-        toast({ title: t('toast_failed'), description: getUserErrorMessage(json, { statusCode: res.status }), variant: 'destructive' })
+        setFailure(`${t('toast_failed')}: ${getUserErrorMessage(json, { statusCode: res.status })}`)
         return
       }
       const settled = (json.data?.settled as unknown[] | undefined)?.length ?? 0
       const skipped = (json.data?.skipped as Array<{ message: string }> | undefined) ?? []
       if (settled === 0) {
-        toast({ title: t('toast_failed'), description: skipped[0]?.message, variant: 'destructive' })
+        setFailure(skipped[0]?.message ? `${t('toast_failed')}: ${skipped[0].message}` : t('toast_failed'))
       } else {
         toast({ title: t('toast_settled', { count: entries.length }) })
       }
@@ -304,6 +310,7 @@ export function ManualMatchMode({ account, window, onChanged }: ManualMatchModeP
 
   async function bookResidual() {
     if (!entry || pickedExternal.size === 0 || !residualKind) return
+    setFailure(null)
     setBusy(true)
     try {
       const res = await fetch(`${base}/residual`, {
@@ -313,7 +320,7 @@ export function ManualMatchMode({ account, window, onChanged }: ManualMatchModeP
       })
       const json = await res.json().catch(() => ({}))
       if (!res.ok) {
-        toast({ title: t('toast_failed'), description: getUserErrorMessage(json, { statusCode: res.status }), variant: 'destructive' })
+        setFailure(`${t('toast_failed')}: ${getUserErrorMessage(json, { statusCode: res.status })}`)
         return
       }
       toast({ title: t('toast_residual_booked', { amount: formatCurrency(Math.abs(Number(json.data?.residual_amount ?? 0)), currency) }) })
@@ -349,7 +356,7 @@ export function ManualMatchMode({ account, window, onChanged }: ManualMatchModeP
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         {/* Left: outside rows, multi-select. */}
         <section aria-label={t(isSkv ? 'bucket_unmatched_external_skv' : 'bucket_unmatched_external_bank')}>
-          <h2 className="mb-2 text-xs font-semibold text-muted-foreground">
+          <h2 className="mb-2 text-xs font-medium text-muted-foreground">
             {t(isSkv ? 'bucket_unmatched_external_skv' : 'bucket_unmatched_external_bank')}
             <span className="ml-1.5 font-normal tabular-nums text-muted-foreground">{external.length}</span>
           </h2>
@@ -410,7 +417,7 @@ export function ManualMatchMode({ account, window, onChanged }: ManualMatchModeP
         {/* Right: verifikat without an outside row. Single-select for N:1,
             multi-select while exactly one bank row is picked (1:N). */}
         <section aria-label={t(isSkv ? 'bucket_unmatched_ledger_skv' : 'bucket_unmatched_ledger_bank')}>
-          <h2 className="mb-2 text-xs font-semibold text-muted-foreground">
+          <h2 className="mb-2 text-xs font-medium text-muted-foreground">
             {t(isSkv ? 'bucket_unmatched_ledger_skv' : 'bucket_unmatched_ledger_bank')}
             <span className="ml-1.5 font-normal tabular-nums text-muted-foreground">{ledger.length}</span>
           </h2>
@@ -459,7 +466,7 @@ export function ManualMatchMode({ account, window, onChanged }: ManualMatchModeP
                             onChange={() => toggleEntry(item.item_id)}
                             onClick={(e) => e.stopPropagation()}
                             aria-label={item.description}
-                            className="h-3.5 w-3.5 accent-foreground"
+                            className="h-4 w-4 shrink-0 accent-foreground"
                           />
                         )}
                       </td>
@@ -549,7 +556,7 @@ export function ManualMatchMode({ account, window, onChanged }: ManualMatchModeP
                 id="residual-kind"
                 value={residualKind}
                 onChange={(e) => setResidualKind(e.target.value as ResidualKind | '')}
-                className="h-8 rounded-lg px-2 text-xs bg-control shadow-raised"
+                className={cn(FIELD_CLASS, FIELD_LINE_CLASS, 'w-auto')}
               >
                 <option value="">{t('match_residual_pick')}</option>
                 {(difference < 0 ? ['bank_fee', 'interest_expense', 'rounding'] : ['interest_income', 'rounding']).map((k) => (
@@ -573,6 +580,7 @@ export function ManualMatchMode({ account, window, onChanged }: ManualMatchModeP
             </Button>
           )}
         </span>
+        <RowFailure className="basis-full text-right">{failure}</RowFailure>
       </div>
     </div>
   )

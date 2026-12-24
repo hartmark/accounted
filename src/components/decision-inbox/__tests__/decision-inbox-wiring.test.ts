@@ -251,7 +251,7 @@ describe('the list, one place at a time', () => {
 
   it('says the ask the rows share once, over them, and a row only what differs', () => {
     expect(LIST).toContain('const shared = sharedAsk(faces.map((entry) => entry.ask))')
-    expect(LIST).toContain('{ask && ask !== shared && ')
+    expect(LIST).toContain('ask={ask && ask !== shared ? ask : null}')
   })
 
   it("is one inbox: no way to Inkommande from the page's head", () => {
@@ -278,7 +278,9 @@ describe('one inbox: what Inkommande did, in Inkorg', () => {
   it("lists one way in's rows, as Inkommande's door views did, through its picker", () => {
     expect(PAGE).toContain('const shownList = useMemo(() => fromSource(list, source, doorOfItem), [list, source, doorOfItem])')
     expect(LIST).toContain('<ContextPicker')
-    expect(LIST).toContain("triggerLabel={source ? doorName(source) : tGroups('all_sources')}")
+    // A connected mailbox is named by its address, every other way in by its door's name.
+    expect(LIST).toContain("triggerLabel={source ? sourceName(source) : tGroups('all_sources')}")
+    expect(LIST).toContain('const sourceName = (key: SourceKey): string => mailboxOfSourceKey(key) ?? doorName(key as IntakeSourceId)')
   })
 
   it("removes several documents through Inkommande's own bar, and puts them back through its Borttagna", () => {
@@ -297,14 +299,35 @@ describe("the inbox's groups in the menu", () => {
   const NAV = read('../../dashboard/DashboardNav.tsx')
   const SIDEBAR = read('../../dashboard/AreaSidebar.tsx')
 
-  it('draws them under Inkorg while it is open, from what the inbox published, the shown one lit', () => {
-    expect(NAV).toContain('if (!item.requiresDecisionInbox || cockpitMode || !isActive(item.href) || !inboxPlaces) return undefined')
-    expect(NAV).toContain('active: place === inboxPlaces.shown,')
+  it('draws them under Inkorg on every page, from what the inbox published, the shown one lit on the Inkorg', () => {
+    expect(NAV).toContain('if (!item.requiresDecisionInbox || cockpitMode || !inboxPlaces) return undefined')
+    expect(NAV).toContain('active: onInbox && place === inboxPlaces.shown,')
     expect(NAV).toContain('const active = isActive(item.href) && !children?.some((child) => child.active)')
+  })
+
+  it('reads the list in the background until a count is known, as the inbox reads it', () => {
+    const WARMUP = read('../../dashboard/InboxListWarmup.tsx')
+    expect(NAV).toContain("dynamic(() => import('./InboxListWarmup').then((mod) => mod.InboxListWarmup), { ssr: false })")
+    expect(NAV).toContain('navGate.decisionInboxEnabled === true && inboxDecisions === null')
+    expect(NAV).toContain('{warmInbox && <InboxListWarmup companyId={warmInbox} questionsEnabled={navGate.companyQuestionsEnabled === true} />}')
+    expect(WARMUP).toContain('const read = useNextStepRows({ questionsEnabled })')
+    expect(WARMUP).toContain('usePublishInboxCount(companyId, ready ? decisionCount(read.list, read.proposalCount) : null)')
   })
 
   it('as items of the same list after the row, so its star and focus stay its own', () => {
     expect(SIDEBAR).toContain('if (!item.children?.length) return parent')
     expect(SIDEBAR).toContain("className={cn(navRowClass(child.active, { quiet: child.quiet }), 'h-7 pl-[34px]')}")
+  })
+})
+
+describe('the rows lay out by the list, not the screen', () => {
+  it("measures the list, and puts a row's ask under its name where the list is narrow", () => {
+    expect(LIST).toContain('<ul className="stagger-enter @container border-t-hairline">')
+    expect(LIST).toContain('<span className="block truncate text-xs text-muted-foreground @xl:inline @xl:text-[13px]">')
+  })
+
+  it('keeps the selection column on every group, so the dates line up from group to group', () => {
+    expect(LIST).not.toContain('selectColumn')
+    expect(LIST.match(/hidden w-6 shrink-0/g)?.length).toBe(2)
   })
 })

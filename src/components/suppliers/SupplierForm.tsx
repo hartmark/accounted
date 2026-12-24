@@ -34,6 +34,8 @@ interface SupplierFormProps {
   initialData?: Partial<CreateSupplierInput>
   /** Set by a host that owns the primary (a drawer's fixed footer): the form takes this id and renders no submit row of its own; the host's button submits it through the `form` attribute. */
   formId?: string
+  /** Why the last save was refused, said beside the submit (its own submit row only). */
+  failure?: string | null
 }
 
 type GiroField = 'bankgiro' | 'plusgiro'
@@ -48,6 +50,7 @@ export default function SupplierForm({
   isLoading,
   initialData,
   formId,
+  failure = null,
 }: SupplierFormProps) {
   const { canWrite } = useCanWrite()
   const t = useTranslations('form_supplier')
@@ -344,7 +347,7 @@ export default function SupplierForm({
       </div>
 
       {/* Address */}
-      <div className="space-y-4 pt-4 border-t">
+      <div className="space-y-4 pt-4 border-t-hairline">
         <h3>{t('address_section')}</h3>
         <div className="space-y-2">
           <Label htmlFor="address_line1" optional>{t('street_label')}</Label>
@@ -406,7 +409,7 @@ export default function SupplierForm({
       </div>
 
       {/* Payment details */}
-      <div className="space-y-4 pt-4 border-t">
+      <div className="space-y-4 pt-4 border-t-hairline">
         <h3>{t('payment_section')}</h3>
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div className="space-y-2">
@@ -461,7 +464,7 @@ export default function SupplierForm({
       </div>
 
       {/* Defaults */}
-      <div className="space-y-4 pt-4 border-t">
+      <div className="space-y-4 pt-4 border-t-hairline">
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div className="space-y-2">
             <Label>{t('default_account_label')}</Label>
@@ -609,6 +612,7 @@ export default function SupplierForm({
           label={t('submit_save')}
           savingLabel={t('submit_saving')}
           viewerTitle={t('viewer_disabled_tooltip')}
+          failure={failure}
         />
       )}
     </form>

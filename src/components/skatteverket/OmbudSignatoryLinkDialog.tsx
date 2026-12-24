@@ -22,7 +22,8 @@ type Issued = { alreadyAppointed: true } | { alreadyAppointed: false; url: strin
  * signs with BankID at Skatteverket and needs no login here. Minting the link
  * records the company's opt-in (the deep link route), so the hourly ombud
  * sync finds the grant once it is signed. `onClose` hears whether anything
- * changed, so the page can reload its status.
+ * changed, so the page can reload its status: a link was asked for, also one
+ * the server refused, as its check before the link records the opt-in first.
  */
 export function OmbudSignatoryLinkDialog({ open, onClose }: { open: boolean; onClose: (changed: boolean) => void }) {
   if (!open) return null
@@ -37,12 +38,14 @@ function OmbudSignatoryLinkDialogInner({ onClose }: { onClose: (changed: boolean
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [issued, setIssued] = useState<Issued | null>(null)
+  const [asked, setAsked] = useState(false)
 
   async function create() {
     setBusy(true)
     setError(null)
     const link = await requestOmbudDeepLink(locale as ErrorLocale, t('create_failed'))
     setBusy(false)
+    setAsked(true)
     if (!link.ok) {
       setError(link.error)
       return
@@ -52,15 +55,21 @@ function OmbudSignatoryLinkDialogInner({ onClose }: { onClose: (changed: boolean
 
   async function copy() {
     if (!issued || issued.alreadyAppointed) return
+    setError(null)
     try {
       await navigator.clipboard.writeText(issued.url)
       toast({ title: t('copied') })
     } catch {
-      toast({ title: t('copy_failed'), variant: 'destructive' })
+      // Said on the line under the link, where the copy was asked for.
+      setError(t('copy_failed'))
     }
   }
 
-  const close = () => onClose(issued !== null)
+  // Not while a link is being asked for: closing then would unmount the
+  // dialog before the answer, and the page would not reload its status.
+  const close = () => {
+    if (!busy) onClose(asked)
+  }
 
   return (
     <Dialog open onOpenChange={(next) => !next && close()}>
@@ -92,6 +101,7 @@ function OmbudSignatoryLinkDialogInner({ onClose }: { onClose: (changed: boolean
                 {t('copy')}
               </Button>
             </div>
+            {error && <AttnLine>{error}</AttnLine>}
             <p className="text-xs leading-relaxed text-muted-foreground">
               {issued.expiresOn ? t('valid_until', { date: formatDateLong(issued.expiresOn, locale) }) : t('valid_weeks')}{' '}
               {t('after_signing', { appName })}
@@ -105,7 +115,7 @@ function OmbudSignatoryLinkDialogInner({ onClose }: { onClose: (changed: boolean
             <p className="text-xs leading-relaxed text-muted-foreground">{t('valid_weeks')}</p>
             {error && <AttnLine>{error}</AttnLine>}
             <DialogFooter>
-              <Button variant="outline" onClick={close}>
+              <Button variant="ghost" onClick={close} disabled={busy}>
                 {t('cancel')}
               </Button>
               <Button onClick={() => void create()} loading={busy}>

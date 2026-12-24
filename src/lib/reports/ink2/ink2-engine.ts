@@ -6,6 +6,7 @@ import {
   MEMBERSHIP_FEE_ACCOUNT,
 } from '@/lib/bokslut/tax-provision/tax-adjustment-service'
 import { isYearTaxAccount } from '@/lib/bookkeeping/bas-data/result-accounts'
+import { ink2rFieldChoice } from './field-choices'
 import { generateTrialBalance } from '@/lib/reports/trial-balance'
 import { fetchAllRows } from '@/lib/supabase/fetch-all'
 import { roundOre, sumOre, truncateToWholeKronor } from '@/lib/money'
@@ -40,6 +41,8 @@ import type {
   INK2SRutor,
   INK2AccountMapping,
   INK2RSRUCode,
+  Ink2Check,
+  Ink2UnmappedAccount,
 } from './types'
 import {
   INK2R_ASSET_CODES,
@@ -65,6 +68,7 @@ import { arsredovisningUpplysningarFrom } from './arsredovisning-upplysningar'
 import { confirmedFigureWarnings, gavaOvrigUpplysningWarning, ink2ConfirmedFigures } from './confirmed-figures'
 import { loadInk2Inputs } from './inputs'
 import { companyIdentityFrom } from '@/lib/company/org-number'
+import { readRegisteredFormNotice } from '@/lib/company/registered-form'
 import { sruSubmitterAddressProblem } from '@/lib/reports/sru/submitter-address'
 import { ink2FieldTableWarning, resolveInk2FieldTable } from './field-table'
 import { outsideFileWarnings } from './outside-file'
@@ -328,7 +332,7 @@ export async function generateINK2Declaration(
 
   // The balance sheet reads the closed books, the income statement the
   // pre-closing books. See the module docblock for why the two differ.
-  const [taxAdjustments, closedTrialBalance, preClosingTrialBalance, buildingTax, chartAccounts, inputs, realProperty] =
+  const [taxAdjustments, closedTrialBalance, preClosingTrialBalance, buildingTax, chartAccounts, inputs, realProperty, registeredForm] =
     await Promise.all([
       loadTaxAdjustmentSnapshot(supabase, companyId, fiscalPeriodId, entityType),
       generateTrialBalance(supabase, companyId, fiscalPeriodId, { closingEntry: 'include' }),
@@ -350,6 +354,8 @@ export async function generateINK2Declaration(
       loadInk2Inputs(supabase, companyId, fiscalPeriodId),
       // INK2S 4.17 and 4.18: the deductions on the register's tax plans.
       loadAccumulatedTaxDeductions(supabase, companyId, period as FiscalPeriod),
+      // The register names a form whose return is not INK2 (a handelsbolag set up as an aktiebolag).
+      readRegisteredFormNotice(supabase, companyId, orgNumber, entityType),
     ])
 
   // INK2S 4.7 and 4.8 a/c: each verifikat that books a result on a
@@ -407,6 +413,11 @@ export async function generateINK2Declaration(
   if (gavaWarning) warnings.push(gavaWarning)
   // The warnings that also refuse the SRU file (see INK2Declaration.sruBlockers).
   const sruBlockers: string[] = []
+  const unmappedAccounts: Ink2UnmappedAccount[] = []
+  // The register's form stops the file only where both forms' profiles settle
+  // it; otherwise its text leads the warnings that follow the reasons.
+  if (registeredForm?.stops) sruBlockers.push(registeredForm.text)
+  else if (registeredForm) warnings.unshift(registeredForm.text)
 
   // Collect each account's contribution to its SRU code, keeping the raw
   // balance so a reclassified account can be re-oriented under its new code.
@@ -432,10 +443,28 @@ export async function generateINK2Declaration(
       const classChar = accountNumber.charAt(0)
       if (hasBalance && classChar >= '1' && classChar <= '8') {
         // Only warn for standard BAS range accounts that weren't mapped. The
-        // amount is then on no field, so the form cannot be the books.
-        const unmappedWarning = `Konto ${accountNumber} (${accountNameMap.get(accountNumber) || 'okänt'}) kunde inte mappas till ett SRU-fält. Ange kontots SRU-kod under Kontoplan, eller boka om beloppet till ett BAS-konto med SRU-kod, så kommer beloppet med i deklarationen.`
+        // amount is then on no field, so the form cannot be the books. An
+        // account in a kontogrupp whose field only a BAS range gives is
+        // rebooked (field-choices.ts rebook): a code typed for it would put it
+        // on a field other figures miss.
+        const fieldChoice = ink2rFieldChoice(accountNumber, entityType)
+        const unmappedWarning =
+          `Konto ${accountNumber} (${accountNameMap.get(accountNumber) || 'okänt'}) kunde inte mappas till ett SRU-fält. ` +
+          (fieldChoice.rebook
+            ? 'Boka om beloppet till ett BAS-konto med SRU-kod, så kommer beloppet med i deklarationen.'
+            : 'Ange kontots SRU-kod under Kontoplan, eller boka om beloppet till ett BAS-konto med SRU-kod, så kommer beloppet med i deklarationen.')
         warnings.push(unmappedWarning)
         sruBlockers.push(unmappedWarning)
+        unmappedAccounts.push({
+          accountNumber,
+          accountName: accountNameMap.get(accountNumber) || '',
+          balance: roundOre(
+            classChar <= '2' ? (balanceSheetBalances.get(accountNumber) ?? 0) : (incomeBalances.get(accountNumber) ?? 0),
+          ),
+          inChart: savedSruCodes.has(accountNumber),
+          choices: fieldChoice.choices,
+          suggested: fieldChoice.suggested,
+        })
       }
       continue
     }
@@ -794,6 +823,20 @@ export async function generateINK2Declaration(
     }
   }
 
+  // The balance sheet as it is filed: the result added above, to follow an
+  // open year by, is not in it.
+  // No warning is not enough: it keeps quiet when neither side is above zero.
+  const tiesAsFiled =
+    partTransferred === null &&
+    !balanceWarning &&
+    agreesInBooks(withOre.totalAssets, withOre.totalEquityLiabilities) &&
+    agreesInBooks(resultNotInEquity, 0)
+  const passedChecks: Ink2Check[] = [
+    ...(tiesAsFiled ? (['balance'] as const) : []),
+    ...(resultClosedIntoEquity && !mismatch && !emptiedWarning ? (['result'] as const) : []),
+    ...(unmappedAccounts.length === 0 && !class9 ? (['accounts'] as const) : []),
+  ]
+
   // INFO.SRU names the submitter's postnummer and postort (both mandatory).
   const addressProblem = sruSubmitterAddressProblem({ postalCode: settings?.postal_code, city: settings?.city })
   if (addressProblem) {
@@ -846,5 +889,7 @@ export async function generateINK2Declaration(
     // The reasons the file is refused come first, as on the NE-bilaga.
     warnings: [...sruBlockers, ...warnings.filter((warning) => !sruBlockers.includes(warning))],
     sruBlockers,
+    unmappedAccounts,
+    passedChecks,
   }
 }

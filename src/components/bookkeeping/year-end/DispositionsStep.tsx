@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react'
 import Link from 'next/link'
 import { useTranslations } from 'next-intl'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { RowFailure } from '@/components/ui/row-failure'
 import { Button } from '@/components/ui/button'
 import { useViewerLock } from '@/components/ui/viewer-lock'
 import { StepBar } from '@/components/ui/step-bar'
@@ -14,9 +15,10 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { ArrowRightIcon, CheckCircleIcon, ExclamationTriangleIcon } from '@/components/icons'
-import { formatCurrency } from '@/lib/utils'
+import { formatCurrency, formatDate } from '@/lib/utils'
 import { useToast } from '@/components/ui/use-toast'
 import { AttnLine } from '@/components/ui/attn-line'
+import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { DepreciationPanel } from './DepreciationPanel'
 import { EfDeclarationSection } from './EfDeclarationSection'
 import { DeferredTaxCard } from './DeferredTaxCard'
@@ -25,6 +27,7 @@ import { Ink2ShareSales } from '@/components/reports/Ink2ShareSales'
 import { LossCarryforwardRegister, LossRegisterDeficitHint } from './LossCarryforwardRegister'
 import type {
   BolagsskattBasis,
+  CompletedDisposition,
   DispositionsProposal,
   ProposedDisposition,
   DispositionKind,
@@ -96,6 +99,8 @@ export function DispositionsStep({
   // A failed recompute, with the choices it was for: shown only while they still are.
   const [previewError, setPreviewError] = useState<{ query: string; message: string } | null>(null)
   const [previewAttempt, setPreviewAttempt] = useState(0)
+  // The booked tax the user has asked to storno, while the confirm is open.
+  const [reverseTarget, setReverseTarget] = useState<CompletedDisposition | null>(null)
   const wantedQuery = proposal ? previewQuery(proposal, ui) : ''
   const previewStale = wantedQuery !== previewedQuery
 
@@ -248,9 +253,7 @@ export function DispositionsStep({
       }
       const created = body.data?.created ?? []
       toast({
-        title: `${created.length} verifikation${created.length === 1 ? '' : 'er'} bokförd${
-          created.length === 1 ? '' : 'a'
-        }`,
+        title: `${created.length} verifikat bokför${created.length === 1 ? 't' : 'da'}`,
         description: 'Dispositionerna ligger nu i bokföringen.',
       })
       onContinue()
@@ -260,6 +263,24 @@ export function DispositionsStep({
       setPosting(false)
     }
   }, [proposal, ui, periodId, onContinue, toast, taxDepreciationDirty, previewStale])
+
+  // ---- Storno of the step's own tax voucher; the tax is then proposed again ----
+  const reverseBookedTax = useCallback(async (): Promise<string | null> => {
+    const voucher = reverseTarget?.reversibleVoucher
+    if (!voucher) return null
+    try {
+      const res = await fetch(`/api/bookkeeping/journal-entries/${voucher.id}/reverse`, { method: 'POST' })
+      const body = await res.json().catch(() => null)
+      if (!res.ok) return getUserErrorMessage(body?.error) ?? t('reverse_tax_failed')
+    } catch (err) {
+      return getUserErrorMessage(err, { fallback: t('reverse_tax_failed') })
+    }
+    toast({ title: t('reverse_tax_done', { voucher: voucher.voucher }), description: t('reverse_tax_done_next') })
+    setPostError(null)
+    // Not awaited: the dialog closes now, the step shows its own loading.
+    void loadProposals()
+    return null
+  }, [reverseTarget, loadProposals, t, toast])
 
   // ---- Render branches ----
   if (loading) {
@@ -278,9 +299,11 @@ export function DispositionsStep({
 
   if (!proposal) return null
 
-  const hasCorrectionRequired = proposal.completedDispositions?.some(
+  const correctionRequired = proposal.completedDispositions?.find(
     (item) => item.status === 'needs_correction',
-  ) ?? false
+  )
+  const hasCorrectionRequired = correctionRequired !== undefined
+  const correctionHint = correctionRequired?.reversibleVoucher ? t('reverse_tax_first') : TAX_CORRECTION_REQUIRED
 
   // By capability, never by form name. Depreciation applies to every form
   // (skattemässig hanteras separat). A form that files an NE return replaces
@@ -314,7 +337,7 @@ export function DispositionsStep({
               förhandsgranska bokslutet.{' '}
               <Link
                 href="/reports/ink3-declaration"
-                className="text-foreground underline underline-offset-2"
+                className="text-foreground underline underline-offset-[3px]"
               >
                 Öppna INK3-underlaget
               </Link>
@@ -457,10 +480,40 @@ export function DispositionsStep({
               {completed.warnings.map((warning) => (
                 <p key={warning} className="text-sm text-attn">{warning}</p>
               ))}
+              {completed.reversibleVoucher && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setReverseTarget(completed)}
+                  disabled={!canWrite}
+                  title={lockedTitle}
+                >
+                  {t('reverse_tax')}
+                </Button>
+              )}
             </CardContent>
           )}
         </Card>
       ))}
+
+      <ConfirmDialog
+        open={reverseTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setReverseTarget(null)
+        }}
+        title={t('reverse_tax_confirm_title')}
+        description={
+          reverseTarget?.reversibleVoucher
+            ? t('reverse_tax_confirm', {
+                voucher: reverseTarget.reversibleVoucher.voucher,
+                amount: formatCurrency(reverseTarget.amount),
+                date: formatDate(reverseTarget.reversibleVoucher.date),
+              })
+            : undefined
+        }
+        confirmLabel={t('reverse_tax')}
+        onConfirm={reverseBookedTax}
+      />
 
       {proposal.proposals.length === 0
         && (proposal.completedDispositions ?? []).length === 0 && (
@@ -518,7 +571,7 @@ export function DispositionsStep({
 
       {hasCorrectionRequired && postError !== TAX_CORRECTION_REQUIRED && (
         <p className="text-sm text-attn" role="status">
-          {TAX_CORRECTION_REQUIRED}
+          {correctionHint}
         </p>
       )}
 
@@ -539,7 +592,7 @@ export function DispositionsStep({
             (taxDepreciationDirty
               ? 'Spara ändringarna i skattemässig avskrivning innan du fortsätter.'
               : hasCorrectionRequired
-                ? TAX_CORRECTION_REQUIRED
+                ? correctionHint
                 : undefined)
           }
         >
@@ -676,7 +729,7 @@ function TaxAdjustmentsCard({
         </div>
 
         {computation && (
-          <div className="rounded-lg bg-muted/50 p-4 text-sm space-y-1">
+          <div className="border-t-hairline pt-3 text-sm space-y-1">
             {taxBasis && pending.length > 0 && (
               <>
                 <CalculationRow label={t('booked_result')} amount={taxBasis.bookedResultBeforeTax} />
@@ -701,7 +754,7 @@ function TaxAdjustmentsCard({
           </div>
         )}
 
-        {error && <p className="text-sm text-destructive">{error}</p>}
+        <RowFailure>{error}</RowFailure>
         <Button type="button" variant="outline" onClick={onSave} loading={saving} disabled={!canWrite} title={lockedTitle}>
           Spara och räkna om
         </Button>

@@ -6,6 +6,7 @@ import Link from 'next/link'
 import { useLocale, useTranslations } from 'next-intl'
 import { CheckIcon, EllipsisHorizontalIcon, Square2StackIcon } from '@/components/icons'
 import { Badge } from '@/components/ui/badge'
+import { RowFailure } from '@/components/ui/row-failure'
 import { Button } from '@/components/ui/button'
 import { AttnLine } from '@/components/ui/attn-line'
 import { Input } from '@/components/ui/input'
@@ -181,6 +182,8 @@ export interface DoorRowFrameProps {
   door: MailboxDoor
   /** The door's state in one line (the address, a linked number); the door's own description when absent. */
   status?: ReactNode
+  /** The state as a frame that marks the door connected on its own says it: without the word Kopplad. */
+  statusConnected?: ReactNode
   /** The door is in use. */
   connected?: boolean
   /** Lines under the state: an earlier address, a failed copy. */
@@ -228,6 +231,8 @@ export function IntakeAddressRow({
   const [copy, setCopy] = useState<AddressCopyState>('idle')
   const [creating, setCreating] = useState(false)
   const [renaming, setRenaming] = useState(false)
+  // A create or rename of the address that failed says so under the address (RowFailure), never in a toast.
+  const [addressFailure, setAddressFailure] = useState<string | null>(null)
 
   const load = useCallback(async () => {
     let next: AddressState = { status: 'failed' }
@@ -266,13 +271,14 @@ export function IntakeAddressRow({
   }
 
   async function onCreate() {
+    setAddressFailure(null)
     setCreating(true)
     try {
       // The same call the workspace makes to activate an address. Only offered on a 404,
       // where there is no live address for it to retire.
       const res = await fetch('/api/extensions/ext/invoice-inbox/inbox/rotate', { method: 'POST' })
       if (!res.ok) {
-        toast({ title: t('address_create_failed'), description: await getResponseErrorMessage(res, undefined, locale === 'en' ? 'en' : 'sv'), variant: 'destructive' })
+        setAddressFailure(`${t('address_create_failed')}: ${await getResponseErrorMessage(res, undefined, locale === 'en' ? 'en' : 'sv')}`)
         return
       }
       await load()
@@ -283,6 +289,7 @@ export function IntakeAddressRow({
 
   async function onRename() {
     if (renaming) return
+    setAddressFailure(null)
     setRenaming(true)
     try {
       // A new address with the company's current name; the old one keeps
@@ -293,7 +300,7 @@ export function IntakeAddressRow({
         body: JSON.stringify({ keep_previous: true }),
       })
       if (!res.ok) {
-        toast({ title: t('address_rename_failed'), description: await getResponseErrorMessage(res, undefined, locale === 'en' ? 'en' : 'sv'), variant: 'destructive' })
+        setAddressFailure(`${t('address_rename_failed')}: ${await getResponseErrorMessage(res, undefined, locale === 'en' ? 'en' : 'sv')}`)
         return
       }
       setCopy('idle')
@@ -320,11 +327,9 @@ export function IntakeAddressRow({
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ address }),
         })
+        // Refused: the confirm stays open and says why in its footer.
         if (!res.ok) {
-          const message = await getResponseErrorMessage(res, undefined, locale === 'en' ? 'en' : 'sv')
-          toast({ title: t('address_previous_stop_failed'), description: message, variant: 'destructive' })
-          // Keeps the confirm from resolving as done.
-          throw new Error(message)
+          return `${t('address_previous_stop_failed')}: ${await getResponseErrorMessage(res, undefined, locale === 'en' ? 'en' : 'sv')}`
         }
       },
     )
@@ -344,7 +349,7 @@ export function IntakeAddressRow({
   }
   if (state.status === 'none') {
     return (
-      <Row door="intake_email">
+      <Row door="intake_email" notes={<RowFailure>{addressFailure}</RowFailure>}>
         <Button variant={actionVariant} onClick={() => void onCreate()} loading={creating}>
           {t('address_create')}
         </Button>
@@ -374,7 +379,7 @@ export function IntakeAddressRow({
                 type="button"
                 onClick={() => void onStopPrevious(previous)}
                 aria-label={t('address_previous_stop_aria', { address: previous })}
-                className="text-muted-foreground underline decoration-foreground/25 underline-offset-2 hover:text-foreground"
+                className="text-muted-foreground underline decoration-foreground/25 underline-offset-[3px] hover:text-foreground"
               >
                 {t('address_previous_stop')}
               </button>
@@ -388,6 +393,7 @@ export function IntakeAddressRow({
               {t('address_old_name')}
             </AttnLine>
           )}
+          <RowFailure className="mt-0.5">{addressFailure}</RowFailure>
         </>
       }
     >
@@ -404,7 +410,19 @@ export function IntakeAddressRow({
 }
 
 /** WhatsApp: the linked number, and the WhatsApp page that links one. `actionVariant` as on IntakeAddressRow. */
-export function WhatsAppRow({ Row = ListDoorRow, actionVariant }: { Row?: ComponentType<DoorRowFrameProps>; actionVariant?: 'row' } = {}) {
+export function WhatsAppRow({
+  Row = ListDoorRow,
+  actionVariant,
+  connectedLabel,
+  href = '/settings/whatsapp',
+}: {
+  Row?: ComponentType<DoorRowFrameProps>
+  actionVariant?: 'row'
+  /** The linked number's button where the frame names it as its siblings do (Hantera); Öppna otherwise. */
+  connectedLabel?: string
+  /** The WhatsApp page, with where it was opened from where a page says it (lib/navigation/came-from.ts). */
+  href?: string
+} = {}) {
   const t = useTranslations('inkorg')
   const [linked, setLinked] = useState<{ linked: boolean; phoneMasked?: string } | null>(null)
 
@@ -431,9 +449,10 @@ export function WhatsAppRow({ Row = ListDoorRow, actionVariant }: { Row?: Compon
       // Unknown until the read is in: a frame says "not connected" only when it knows.
       connected={linked ? linked.linked : undefined}
       status={linked?.linked ? t('whatsapp_linked', { phone: linked.phoneMasked ?? '' }) : undefined}
+      statusConnected={linked?.linked ? (linked.phoneMasked ?? undefined) : undefined}
     >
       <Button asChild variant={actionVariant ?? (linked?.linked ? 'outline' : 'default')}>
-        <Link href="/settings/whatsapp">{linked?.linked ? t('open') : t('connect')}</Link>
+        <Link href={href}>{linked?.linked ? (connectedLabel ?? t('open')) : t('connect')}</Link>
       </Button>
     </Row>
   )
@@ -496,6 +515,8 @@ export interface DigitalMailboxRowFrameProps {
   door: DigitalMailboxProviderId
   /** The mailbox's state in one line (read, waiting, loading, a failed read); absent while nothing reads it. */
   status?: ReactNode
+  /** The state as a frame that marks the mailbox connected on its own says it: without the word Kopplad. */
+  statusConnected?: ReactNode
   /** The mailbox is read into the Inkorg. */
   connected?: boolean
   /** Lines under the state: Billo's scanning address, the last failure. */
@@ -677,11 +698,8 @@ function useDigitalMailboxActions(provider: DigitalMailboxProviderId, { onConnec
       },
       async () => {
         const answer = await mailboxRequest<{ connection: ConnectionSummary | null }>(`${provider}/receive`, 'DELETE', locale)
-        if (!answer.ok) {
-          toast({ title: t('digital_disconnect_failed', { provider: name }), description: answer.message, variant: 'destructive' })
-          // Keeps the confirm from resolving as done.
-          throw new Error(answer.message)
-        }
+        // Refused: the confirm stays open and says why in its footer.
+        if (!answer.ok) return `${t('digital_disconnect_failed', { provider: name })}: ${answer.message}`
         onConnection(answer.data.connection)
         toast({ title: t('digital_disconnected', { provider: name }) })
       },
@@ -747,12 +765,16 @@ function KivraMomentLine({ moment }: { moment: KivraMoment }) {
   )
 }
 
-/** The state of a mailbox that is read or waits, in one line. */
-function DigitalStatus({ provider, view }: { provider: DigitalMailboxProviderId; view: DigitalMailboxRowView }) {
+/**
+ * The state of a mailbox that is read or waits, in one line. Bare, for a
+ * frame that marks it connected on its own: without the word Kopplad.
+ */
+function DigitalStatus({ provider, view, bare = false }: { provider: DigitalMailboxProviderId; view: DigitalMailboxRowView; bare?: boolean }) {
   const t = useTranslations('inkorg')
   // The day, as the Gmail rows say when a mailbox was last searched.
   const { formatDateLong } = useFormat()
   if (view.receive === 'pending') return <>{t(provider === 'kivra' ? 'kivra_pending' : 'billo_pending')}</>
+  if (bare) return <>{view.lastSyncedAt ? t('digital_synced_bare', { time: formatDateLong(view.lastSyncedAt) }) : t('digital_never_synced_bare')}</>
   return <>{view.lastSyncedAt ? t('digital_synced', { time: formatDateLong(view.lastSyncedAt) }) : t('digital_never_synced')}</>
 }
 
@@ -936,6 +958,7 @@ export function KivraRow({
 
   if (slot.status !== 'ready' || !view) return <DigitalPlaceholderRow door="kivra" status={slot.status === 'ready' ? 'loading' : slot.status} Row={Row} />
   const status = <DigitalStatus provider="kivra" view={view} />
+  const statusConnected = <DigitalStatus provider="kivra" view={view} bare />
   const notes = hasDigitalNotes(view) ? <DigitalNotes provider="kivra" view={view} /> : undefined
 
   function showNotice(notice: KivraNotice) {
@@ -1080,7 +1103,7 @@ export function KivraRow({
     )
   }
   return (
-    <Row door="kivra" status={status} connected notes={notes} sending={sending}>
+    <Row door="kivra" status={status} statusConnected={statusConnected} connected notes={notes} sending={sending}>
       <Button variant="outline" loading={busy === 'sync'} onClick={() => void actions.sync()}>
         {t('digital_fetch_now')}
       </Button>
@@ -1141,6 +1164,7 @@ export function BilloRow({ slot, onConnection, reload, Row = DialogDigitalRow, c
     <Row
       door="billo"
       status={<DigitalStatus provider="billo" view={view} />}
+      statusConnected={<DigitalStatus provider="billo" view={view} bare />}
       connected={view.receive === 'active'}
       notes={hasDigitalNotes(view) ? <DigitalNotes provider="billo" view={view} /> : undefined}
       sending={sending}
@@ -1353,7 +1377,7 @@ function BilloCreateForm({ onCancel, onCreated }: { onCancel: () => void; onCrea
           href="https://billo.life/terms"
           target="_blank"
           rel="noopener noreferrer"
-          className="underline underline-offset-2 hover:text-foreground"
+          className="underline underline-offset-[3px] hover:text-foreground"
         >
           {t('billo_terms')}
         </a>
@@ -1362,7 +1386,7 @@ function BilloCreateForm({ onCancel, onCreated }: { onCancel: () => void; onCrea
       {attention}
 
       <DialogFooter>
-        <Button type="button" variant="outline" onClick={onCancel} disabled={submitting}>
+        <Button type="button" variant="ghost" onClick={onCancel} disabled={submitting}>
           {tCommon('cancel')}
         </Button>
         <Button type="submit" loading={submitting} disabled={!canSubmit}>

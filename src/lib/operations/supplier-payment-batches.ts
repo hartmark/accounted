@@ -61,6 +61,7 @@ const PAYING_ACCOUNT = z.object({
   name: z.string().nullable(),
   ledger_account: z.string().describe('The BAS account the salary verifikat credits the net pay on, e.g. 1930.'),
   iban_last4: z.string().nullable().describe('The last four characters of the IBAN the file would pay from; null when it has none.'),
+  no_payment_files: z.literal(true).optional().describe('Present when the bank takes no payment file (Northmill): pay through the bank connection or by hand.'),
 })
 
 const WARNING = z
@@ -173,7 +174,7 @@ export const supplierPaymentBatchesPreview = defineOperation({
       'Creating the batch (POST /supplier-payment-batches) or listing unpaid supplier invoices (GET /supplier-invoices).',
     pitfalls: [
       'Excluded reasons: not_payable (draft, paid, credited...), nothing_remaining, credit_note, foreign_currency (only SEK), payee_missing / payee_invalid (fix the supplier\'s bankgiro, plusgiro or clearing + account number), reference_missing (no payment reference and no supplier invoice number: add one of them to the invoice), payee_unconfirmed / payee_rejected (the invoice states bank details the supplier card lacks and a person has not approved them, or rejected them: a person decides in Accounted under Att göra; gnubok_confirm_supplier_payee stages the approval), attest_required (the attest policy of the company requires attest for the invoice and it has not been given: an attester approves it first), payment_already_booked (the books hold a payment verifikat the invoice does not name: link or reverse it first), not_found, in_bank_payment, at_payment_provider (handed over to a connected payment provider to be paid there: a person takes it back in Accounted before it is paid another way), swedbank_iso2_giro_payee (the company pays through Swedbank, whose ISO 2.0 file agreement pays to bank accounts only: a supplier with a bankgiro or plusgiro is left out; pay those invoices with a bank payment or in the internet bank), lb_bank_account_payee (the company\'s bank takes only an LB file, which here pays to bankgiro and plusgiro only: a supplier paid to a bank account is left out; pay it in the internet bank).',
-      'debtor_ok false means create will refuse with SI_BATCH_DEBTOR_INCOMPLETE: debtor_missing names what to fill in (iban or bic: the paying account, named in debtor_account, has no IBAN or its bank cannot be determined; fill it in on that account under Inställningar → Fakturor, Bankkonton för kundfakturor, or make another account primary under Inställningar → Bokföring. org_number, swedbank_ids: a Swedbank company\'s swedbank_signer_id and swedbank_corporate_pay_id, which Swedbank assigns and refuses a file without, nordea_signer_id and nordea_agreement_id: a Nordea company\'s Signer ID and CCM agreement id, which Nordea assigns and refuses a file without (nordea_signer_id is named while the Signer ID is missing, nordea_agreement_id when only the agreement id is), or bankgiro: the company\'s bankgiro, which an LB file is sent from).',
+      'debtor_ok false means create will refuse with SI_BATCH_DEBTOR_INCOMPLETE: debtor_missing names what to fill in (iban or bic: the paying account, named in debtor_account, has no IBAN or its bank cannot be determined; fill it in on that account under Inställningar → Fakturor, Bankkonton för kundfakturor, or make another account primary under Pengar → Konton och saldo. org_number, swedbank_ids: a Swedbank company\'s swedbank_signer_id and swedbank_corporate_pay_id, which Swedbank assigns and refuses a file without, nordea_signer_id and nordea_agreement_id: a Nordea company\'s Signer ID and CCM agreement id, which Nordea assigns and refuses a file without (nordea_signer_id is named while the Signer ID is missing, nordea_agreement_id when only the agreement id is), or bankgiro: the company\'s bankgiro, which an LB file is sent from).',
       'already_batched is a warning here but a refusal at create unless confirm_already_batched is true: paying the same invoice twice is the risk.',
       'Only SEK invoices; at most 100 per call.',
     ],
@@ -258,7 +259,7 @@ export const supplierPaymentBatchesPreview = defineOperation({
     currency: z.literal('SEK'),
     debtor_ok: z.boolean(),
     debtor_missing: z.enum(['iban', 'bic', 'org_number', 'swedbank_ids', 'nordea_signer_id', 'nordea_agreement_id', 'bankgiro']).nullable(),
-    debtor_account: PAYING_ACCOUNT.nullable().describe('With debtor_missing iban or bic: the paying account that lacks it. Null otherwise.'),
+    debtor_account: PAYING_ACCOUNT.nullable().describe('With debtor_missing iban or bic: the paying account that lacks it. Also with debtor_ok true when the paying account\'s bank takes no payment file (no_payment_files, Northmill): the dashboard offers no file for it; pay through the bank connection or by hand. Null otherwise.'),
   }),
   http: { method: 'POST', path: '/api/v1/companies/:companyId/supplier-payment-batches/preview' },
   mcp: {

@@ -3,7 +3,7 @@
 import { useMemo, useState } from 'react'
 import { useLocale, useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogConsequence, DialogContent, DialogDescription, DialogFailure, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { AttnLine } from '@/components/ui/attn-line'
@@ -59,11 +59,13 @@ export function RequestSigningLinkPanel({ orders, onClose, onIssued, withHeader 
   const emailValid = trimmedEmail.length === 0 || EMAIL_RE.test(trimmedEmail)
 
   async function copyUrl(url: string) {
+    setError(null)
     try {
       await navigator.clipboard.writeText(url)
       toast({ title: t('copied') })
     } catch {
-      toast({ title: t('copy_failed'), variant: 'destructive' })
+      // Said on the line under the link, where the copy was asked for.
+      setError(t('copy_failed'))
     }
   }
 
@@ -149,9 +151,16 @@ export function RequestSigningLinkPanel({ orders, onClose, onIssued, withHeader 
         <Textarea value={note} maxLength={NOTE_MAX} rows={3} onChange={(e) => setNote(e.target.value)} placeholder={t('note_placeholder')} />
       </label>
       <p className="text-xs text-muted-foreground">{t('valid_hours')}</p>
-      {error && <AttnLine>{error}</AttnLine>}
       <DialogFooter>
-        <Button type="button" variant="outline" onClick={onClose} disabled={busy !== null}>
+        {error ? (
+          <DialogFailure>{error}</DialogFailure>
+        ) : trimmedEmail && emailValid ? (
+          <DialogConsequence>
+            {/* data-ph-mask: the address is personal data */}
+            <span data-ph-mask="">{t('send_consequence', { email: trimmedEmail })}</span>
+          </DialogConsequence>
+        ) : null}
+        <Button type="button" variant="ghost" onClick={onClose} disabled={busy !== null}>
           {t('cancel')}
         </Button>
         <Button type="button" variant="outline" onClick={() => issue('copy')} loading={busy === 'copy'} disabled={busy !== null || !emailValid}>
@@ -219,16 +228,19 @@ export function SigningLinkRowNote({ link, canCancel, onCancelled }: { link: Ope
   const locale = useLocale() as ErrorLocale
   const { toast } = useToast()
   const [busy, setBusy] = useState(false)
+  // A cancel that failed says so in the row, beside the link that was pressed.
+  const [failure, setFailure] = useState<string | null>(null)
 
   async function cancel() {
     setBusy(true)
+    setFailure(null)
     try {
       await cancelSigningLink(link.signing_link_id)
       toast({ title: t('cancelled') })
       onCancelled()
     } catch (err) {
       const body = err instanceof PaymentsClientError ? err.body : null
-      toast({ title: t('cancel_link_failed'), description: getErrorMessage(body, { locale }), variant: 'destructive' })
+      setFailure(`${t('cancel_link_failed')}: ${getErrorMessage(body, { locale })}`)
     } finally {
       setBusy(false)
     }
@@ -241,6 +253,11 @@ export function SigningLinkRowNote({ link, canCancel, onCancelled }: { link: Ope
         <button type="button" className={QUIET_LINK_CLASS} onClick={cancel} disabled={busy}>
           {t('cancel_link')}
         </button>
+      )}
+      {failure && (
+        <span role="alert" className="text-destructive">
+          {failure}
+        </span>
       )}
     </span>
   )

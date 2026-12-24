@@ -14,7 +14,9 @@ import {
   visibleSettingsSections,
   type SettingsGroupKey,
 } from '@/lib/navigation/settings-sections'
-import { useByraSettingsScope } from './useSettingsNavItems'
+import { useCameFrom } from '@/components/dashboard/use-came-from'
+import { useCompany } from '@/contexts/CompanyContext'
+import { byraGroupLabel, useByraSettingsScope } from './useSettingsNavItems'
 
 /**
  * The top bar of every settings page (V7 shell, design convention 2): it
@@ -27,7 +29,8 @@ import { useByraSettingsScope } from './useSettingsNavItems'
  *
  * The title comes from the URL and the sections' own map, so it is on the
  * server render and can never differ from the sidebar's label. A page reached
- * from a hub (the bank under Kopplingar) names its hub as a link before it. A
+ * from a hub (the bank under Kopplingar) names its hub as a link before it,
+ * and a page opened from another (?fran=kallor) names that page instead. A
  * section the shell files under Agenter (Koppla en agent) carries that
  * area's label, without a group.
  */
@@ -73,6 +76,9 @@ const SECTION_GROUP = new Map(
 export function SettingsTopBarProvider({ children }: { children: React.ReactNode }) {
   const pathname = usePathname()
   const byraScope = useByraSettingsScope()
+  // Opened from another page (Källor's tiles): that page is the way back, not the hub the section is filed under.
+  const cameFrom = useCameFrom()
+  const { byraTeam } = useCompany()
   const t = useTranslations('settings_nav')
   const tNav = useTranslations('nav')
   const [help, setHelp] = useState<HTMLElement | null>(null)
@@ -93,20 +99,29 @@ export function SettingsTopBarProvider({ children }: { children: React.ReactNode
       : t('aria_label')
   const hub = id && !inAgents ? SETTINGS_SECTION_PARENT[id] : undefined
   const sectionGroup = id && !inAgents && !hub ? SECTION_GROUP.get(id) : undefined
+  // The group as the rail names it: the byrå's own group carries its name.
+  const groupLabel = (key: SettingsGroupKey) =>
+    key === 'byra' ? byraGroupLabel(byraTeam?.name, t('group_byra')) : t(GROUP_MESSAGE_KEY[key] as never)
   // A section named as its group (Kopplingar in Kopplingar) is not said twice.
-  const group = sectionGroup && t(GROUP_MESSAGE_KEY[sectionGroup] as never) !== title ? sectionGroup : undefined
+  const group = sectionGroup && groupLabel(sectionGroup) !== title ? sectionGroup : undefined
 
   return (
     <SettingsTopBarContext.Provider value={slots}>
       <div className="page-header mb-8 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div className="page-header-lead">
           <div className="flex items-center gap-2">
-            {hub ? (
-              <PageHeaderParent label={t(settingsMessageKey(hub) as never)} href={`/settings/${hub}${byraScope ? '?ctx=byra' : ''}`} />
+            {cameFrom ? (
+              <PageHeaderParent label={cameFrom.label} href={cameFrom.href} />
+            ) : hub ? (
+              <PageHeaderParent
+                label={t(settingsMessageKey(hub) as never)}
+                href={`/settings/${hub}${byraScope ? '?ctx=byra' : ''}`}
+              />
             ) : group ? (
               <span className="hidden shrink-0 items-center gap-1 sm:flex">
-                <span data-ph-unmask="" className="whitespace-nowrap text-[13px] text-muted-foreground">
-                  {t(GROUP_MESSAGE_KEY[group] as never)}
+                {/* The byrå's group is named by the byrå: user data stays masked in session replays. */}
+                <span data-ph-unmask={group === 'byra' ? undefined : ''} className="whitespace-nowrap text-[13px] text-muted-foreground">
+                  {groupLabel(group)}
                 </span>
                 <ChevronRightIcon className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
               </span>

@@ -86,6 +86,12 @@ export interface IxbrlNote {
   conceptTexts?: import('@/lib/bokslut/arsredovisning/types').NoteConceptText[]
   /** K3: a note of figures, each row and the comment tagged with its concept (NoteEntry.figures). */
   figures?: import('@/lib/bokslut/arsredovisning/note-figures').NoteFigures
+  /**
+   * The note on finansiella anläggningstillgångar: its balance sheet posts
+   * (NoteEntry.posts), whose redovisat värde the document tags in the text.
+   * Absent on every other note and on versions locked before it existed.
+   */
+  financialPosts?: string[]
 }
 
 export interface IxbrlSigner {
@@ -301,10 +307,13 @@ export interface K3CashFlowRow {
   label: string
   /** fcf concept, or null for a row the taxonomy has none for (untagged). */
   concept: string | null
-  kind: 'line' | 'subtotal' | 'total'
+  /** detail: a part of the line that follows it, not added to the section's sum again. */
+  kind: 'line' | 'detail' | 'subtotal' | 'total'
   current: number
   previous: number | null
   alwaysShow: boolean
+  /** On a line with its parts above it: how many there are. One takes the line's place in print. */
+  detailRows?: number
   /** LikvidaMedel is an instant concept: the balance at the year's start or end. */
   instant?: 'start' | 'end'
 }

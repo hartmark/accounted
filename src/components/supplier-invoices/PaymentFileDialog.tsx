@@ -7,6 +7,9 @@ import {
   DialogContent,
   DialogHeader,
   DialogTitle,
+  DialogFailure,
+  DialogFooter,
+  useDialogFailure,
 } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -21,12 +24,13 @@ import { useToast } from '@/components/ui/use-toast'
 import { downloadFile } from '@/lib/browser/download-file'
 import { failureDescription } from '@/lib/browser/action-failure'
 import { getErrorMessage, type ErrorLocale } from '@/lib/errors/get-error-message'
-import { formatCurrency } from '@/lib/utils'
+import { cn, formatCurrency } from '@/lib/utils'
 import { parseAmountInput } from '@/lib/money'
 import type { PayingAccountSummary } from '@/lib/payments/paying-account'
 import { payingAccountName } from '@/lib/payments/paying-account-label'
 import type { OpenSupplierCredit } from '@/lib/supplier-invoices/open-credits'
 import { OpenSupplierCreditNotice } from './OpenSupplierCreditNotice'
+import { TOTAL_TD_CLASS, VTD_CLASS, VTH_CLASS } from '@/components/ui/dry-table'
 
 interface PreviewLine {
   id: string
@@ -66,6 +70,9 @@ const DEBTOR_MISSING_MESSAGE = {
   bankgiro: 'debtor_missing_bankgiro',
 } as const
 
+/** The bank's own ids for payment files: set under Betalningar via banken, the rest of the debtor under Fakturor. */
+const BANK_FILE_ID_MISSING: ReadonlySet<string> = new Set(['swedbank_ids', 'nordea_signer_id', 'nordea_agreement_id'])
+
 interface PaymentFileDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -94,6 +101,7 @@ export default function PaymentFileDialog({
   // Why the preview could not be read: said in the dialog, with "Försök igen".
   const [previewError, setPreviewError] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
+  const [failure, setFailure] = useDialogFailure(open)
   const [confirmAlreadyBatched, setConfirmAlreadyBatched] = useState(false)
   // Per-line editable overrides, keyed by invoice id. Values stay as input
   // strings so partially-typed numbers do not fight the user.
@@ -154,11 +162,14 @@ export default function PaymentFileDialog({
     !!preview &&
     preview.eligible.length > 0 &&
     preview.debtor_ok &&
+    // A bank that takes no payment file (Northmill) gets none, its details complete or not.
+    !preview.debtor_account?.no_payment_files &&
     !hasInvalidAmount &&
     (!hasAlreadyBatched || confirmAlreadyBatched) &&
     !creating
 
   async function handleCreate() {
+    setFailure(null)
     if (!preview || creating) return
     setCreating(true)
     try {
@@ -176,11 +187,7 @@ export default function PaymentFileDialog({
       })
       const body = await res.json()
       if (!res.ok) {
-        toast({
-          title: t('create_failed_title'),
-          description: getErrorMessage(body, { locale }),
-          variant: 'destructive',
-        })
+        setFailure(`${t('create_failed_title')}: ${getErrorMessage(body, { locale })}`)
         // The server re-evaluated and something changed since the preview:
         // reload so the dialog shows the state the refusal was based on.
         loadPreview()
@@ -239,12 +246,18 @@ export default function PaymentFileDialog({
           </LateReveal>
         ) : (
           <div className="space-y-4">
-            {!preview.debtor_ok && (
+            {/* A bank that takes no payment file (Northmill): nothing to fill in, so no settings link. */}
+            {preview.debtor_account?.no_payment_files && (
+              <AttnLine>{t('debtor_account_no_payment_files', { account: payingAccountName(preview.debtor_account) })}</AttnLine>
+            )}
+            {!preview.debtor_ok && !preview.debtor_account?.no_payment_files && (
               <AttnLine
                 action={
                   preview.debtor_missing === 'org_number'
                     ? { label: t('debtor_missing_org_link'), href: '/settings/company' }
-                    : { label: t('debtor_missing_link'), href: '/settings/invoicing' }
+                    : preview.debtor_missing && BANK_FILE_ID_MISSING.has(preview.debtor_missing)
+                      ? { label: t('debtor_missing_ids_link'), href: '/settings/bank-payments' }
+                      : { label: t('debtor_missing_link'), href: '/settings/invoicing' }
                 }
               >
                 {preview.debtor_account && (preview.debtor_missing === 'iban' || preview.debtor_missing === 'bic')
@@ -263,18 +276,18 @@ export default function PaymentFileDialog({
               <div className="overflow-x-auto">
                 <table className="w-full border-collapse text-[13px]">
                   <thead>
-                    <tr className="border-b-hairline text-left text-xs text-muted-foreground">
-                      <th className="py-2 pr-3 font-medium">{t('th_supplier')}</th>
-                      <th className="py-2 pr-3 font-medium">{t('th_payee')}</th>
-                      <th className="py-2 pr-3 font-medium">{t('th_reference')}</th>
-                      <th className="py-2 pr-3 font-medium">{t('th_payment_date')}</th>
-                      <th className="py-2 text-right font-medium">{t('th_amount')}</th>
+                    <tr>
+                      <th className={VTH_CLASS}>{t('th_supplier')}</th>
+                      <th className={VTH_CLASS}>{t('th_payee')}</th>
+                      <th className={VTH_CLASS}>{t('th_reference')}</th>
+                      <th className={VTH_CLASS}>{t('th_payment_date')}</th>
+                      <th className={cn(VTH_CLASS, 'pr-0 text-right')}>{t('th_amount')}</th>
                     </tr>
                   </thead>
                   <tbody>
                     {preview.eligible.map((line) => (
-                      <tr key={line.id} className="border-b-hairline align-middle">
-                        <td className="max-w-0 w-1/3 py-2 pr-3">
+                      <tr key={line.id} className="align-middle">
+                        <td className={cn(VTD_CLASS, 'max-w-0 w-1/3')}>
                           <span className="block truncate">{line.supplier_name}</span>
                           <span className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
                             <span className="tabular-nums">{line.invoice_number ?? tInvoices('number_missing')}</span>
@@ -289,13 +302,13 @@ export default function PaymentFileDialog({
                             ))}
                           </span>
                         </td>
-                        <td className="whitespace-nowrap py-2 pr-3 tabular-nums">
+                        <td className={cn(VTD_CLASS, 'whitespace-nowrap tabular-nums')}>
                           {line.payee.label}
                         </td>
-                        <td className="max-w-[120px] truncate whitespace-nowrap py-2 pr-3 tabular-nums text-muted-foreground">
+                        <td className={cn(VTD_CLASS, 'max-w-[120px] truncate whitespace-nowrap tabular-nums text-muted-foreground')}>
                           {line.reference.value}
                         </td>
-                        <td className="whitespace-nowrap py-2 pr-3">
+                        <td className={cn(VTD_CLASS, 'whitespace-nowrap')}>
                           <Input
                             type="date"
                             value={dates[line.id] ?? line.payment_date}
@@ -305,7 +318,7 @@ export default function PaymentFileDialog({
                             className="h-8 w-[140px] text-xs tabular-nums"
                           />
                         </td>
-                        <td className="whitespace-nowrap py-2 text-right">
+                        <td className={cn(VTD_CLASS, 'whitespace-nowrap pr-0 text-right')}>
                           <Input
                             inputMode="decimal"
                             value={amounts[line.id] ?? String(line.amount)}
@@ -321,10 +334,10 @@ export default function PaymentFileDialog({
                   </tbody>
                   <tfoot>
                     <tr>
-                      <td colSpan={4} className="py-2 pr-3 text-right text-muted-foreground">
+                      <td colSpan={4} className={cn(TOTAL_TD_CLASS, 'text-right text-muted-foreground')}>
                         {t('total_label')}
                       </td>
-                      <td className="whitespace-nowrap py-2 text-right font-medium tabular-nums">
+                      <td className={cn(TOTAL_TD_CLASS, 'whitespace-nowrap pr-0 text-right tabular-nums')}>
                         {formatCurrency(total)}
                       </td>
                     </tr>
@@ -368,7 +381,8 @@ export default function PaymentFileDialog({
               </label>
             )}
 
-            <div className="flex items-center justify-end gap-3">
+            <DialogFooter>
+              {failure && <DialogFailure>{failure}</DialogFailure>}
               <Button
                 variant="ghost"
                 onClick={() => onOpenChange(false)}
@@ -384,7 +398,7 @@ export default function PaymentFileDialog({
                   upload agreement is missing: the precondition, one click
                   away, the same on every file. */}
               <HelpPopover>{t(preview.format === 'bg_lb' ? 'lb_file_note' : 'pain001_agreement_warning')}</HelpPopover>
-            </div>
+            </DialogFooter>
           </div>
         )}
       </DialogContent>

@@ -19,6 +19,8 @@ export type KallorGroupId = 'money' | 'documents' | 'sales' | 'authorities'
 
 /** The sources with one tile, keyed by their kind. */
 export type KallorSingleKind =
+  /** Betalningar via banken: paying supplier invoices from the company's own account. */
+  | 'bank_payments'
   | 'stripe'
   | 'zettle'
   | 'pos'
@@ -36,7 +38,6 @@ export type KallorSingleKind =
   | 'billo'
   | 'peppol'
   | 'whatsapp'
-  | 'upload'
   | 'shopify'
   | 'woocommerce'
   | 'nyehandel'
@@ -51,6 +52,8 @@ export type KallorTile =
   | { kind: 'bank_connect'; key: string; more: boolean }
   /** One payment provider through Accounted Connect (Svea, Qliro), offered or connected. */
   | { kind: 'payment_feed'; key: string; provider: string }
+  /** One kassasystem through Accounted Connect (Heynow), offered or connected. */
+  | { kind: 'pos_provider'; key: string; provider: string }
   /** One connected mailbox. */
   | { kind: 'mailbox'; key: string; connectionId: string }
   /** The person's AI client. */
@@ -73,6 +76,12 @@ export interface KallorFacts {
   /** The company's live bank connections; null until read. */
   bankConnections: ReadonlyArray<{ id: string }> | null
   /**
+   * Betalningar via banken (lib/payments/orders/connection-row.ts): 'on' where
+   * payments are open to the company, 'subscription' where a paid plan is all
+   * that is missing, 'hidden' or undefined otherwise.
+   */
+  bankPayments?: 'on' | 'subscription' | 'hidden'
+  /**
    * The company's mailboxes (mail-connections.ts); null while they are read,
    * 'failed' when the read failed.
    */
@@ -83,6 +92,12 @@ export interface KallorFacts {
   nyehandel: boolean
   /** Payment providers Connect offers this company, and those it has connected, by name. */
   paymentFeeds: { offered: readonly string[]; connected: readonly string[] }
+  /**
+   * Kassasystem Connect offers this company, and those it has connected, by
+   * name. None known (the read failed, or Connect names none): one tile,
+   * Kassasystem, that opens the page which says why.
+   */
+  pos: { offered: readonly string[]; connected: readonly string[] }
   /** A spend platform is offered or connected. */
   spend: boolean
   /** The person's AI connection; null until read. */
@@ -91,6 +106,13 @@ export interface KallorFacts {
 
 /** The clients the gallery always offers, in this order; another one shows once it is connected. */
 const OFFERED_AI_CLIENTS: readonly AiClient[] = ['claude', 'chatgpt']
+
+/** Names, connected first, each once whatever its case. */
+function namedOnce(connected: readonly string[], offered: readonly string[]): string[] {
+  const names = [...connected]
+  for (const name of offered) if (!names.some((n) => n.toLowerCase() === name.toLowerCase())) names.push(name)
+  return names
+}
 
 function single(kind: KallorSingleKind): KallorTile {
   return { kind, key: kind }
@@ -106,12 +128,15 @@ function moneyTiles(facts: KallorFacts): KallorTile[] {
     // Until the connections are read, Koppla banken waits: it must never be offered to a connected company as its first word.
     if (facts.bankConnections !== null) tiles.push({ kind: 'bank_connect', key: 'bank_connect', more: connections.length > 0 })
   }
+  // Paying from the bank sits beside the banks it pays from, whether or not a bank is read here.
+  if (facts.bankPayments === 'on' || facts.bankPayments === 'subscription') tiles.push(single('bank_payments'))
   if (facts.extensions.has('stripe')) tiles.push(single('stripe'))
   if (facts.extensions.has('zettle')) tiles.push(single('zettle'))
-  tiles.push(single('pos'))
-  const providers = [...facts.paymentFeeds.connected]
-  for (const name of facts.paymentFeeds.offered) if (!providers.some((p) => p.toLowerCase() === name.toLowerCase())) providers.push(name)
-  for (const provider of providers) tiles.push({ kind: 'payment_feed', key: `payment_feed:${provider.toLowerCase()}`, provider })
+  // Each kassasystem by its own name, as the payment providers are, so Heynow is never behind a word.
+  const posProviders = namedOnce(facts.pos.connected, facts.pos.offered)
+  if (posProviders.length === 0) tiles.push(single('pos'))
+  for (const provider of posProviders) tiles.push({ kind: 'pos_provider', key: `pos:${provider.toLowerCase()}`, provider })
+  for (const provider of namedOnce(facts.paymentFeeds.connected, facts.paymentFeeds.offered)) tiles.push({ kind: 'payment_feed', key: `payment_feed:${provider.toLowerCase()}`, provider })
   if (facts.spend) tiles.push(single('spend'))
   return tiles
 }
@@ -132,7 +157,7 @@ function documentTiles(facts: KallorFacts): KallorTile[] {
   if (facts.digital.billo) tiles.push(single('billo'))
   tiles.push(single('peppol'))
   if (facts.extensions.has('whatsapp-inbox') && !facts.sandbox) tiles.push(single('whatsapp'))
-  if (inbox) tiles.push(single('upload'))
+  // Ladda upp is no source to connect: it is the menu's own button, beside every page of Att göra.
   return tiles
 }
 
@@ -212,7 +237,7 @@ export function firstRunProgress({ hasBank, hasMailbox }: { hasBank: boolean; ha
 /**
  * What the card's third step offers, most relevant first: the sources that
  * bring the most underlag and money for the least effort. The bank, the
- * mailboxes, the intake address and the upload have steps of their own.
+ * mailboxes and the intake address have steps of their own.
  */
 const FIRST_RUN_ORDER: readonly string[] = [
   'kivra',

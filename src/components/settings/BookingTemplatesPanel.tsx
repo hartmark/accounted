@@ -2,9 +2,11 @@
 
 import { useLocale, useTranslations } from 'next-intl'
 import { useMemo, useState, useRef } from 'react'
+import Link from 'next/link'
 import { Button } from '@/components/ui/button'
+import { RowFailure, useRowFailure } from '@/components/ui/row-failure'
 import { SettingsListSkeleton } from '@/components/settings/SettingsLoadingSkeleton'
-import { LoadError } from '@/components/ui/empty-state'
+import { EmptyState, LoadError } from '@/components/ui/empty-state'
 import { Badge } from '@/components/ui/badge'
 import { HelpPopover } from '@/components/ui/help-popover'
 import { useToast } from '@/components/ui/use-toast'
@@ -16,6 +18,9 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog'
 import { SettingsGroup } from '@/components/settings/SettingsRows'
+import { SettingsTopBarPortal, useSettingsTopBarSlots } from '@/components/settings/SettingsTopBar'
+import { useCompany } from '@/contexts/CompanyContext'
+import { BYRA_TEMPLATES_HREF } from '@/lib/navigation/settings-sections'
 import {
   ArrowDownTrayIcon,
   ArrowUpTrayIcon,
@@ -38,15 +43,12 @@ import type { BookingTemplateLibrary, BookingTemplateLibraryLine } from '@/types
 import { invalidateReferenceData } from '@/lib/reference-data/invalidate'
 import { useAccounts, useBookingTemplates } from '@/lib/reference-data/hooks'
 import { getErrorMessage } from '@/lib/errors/get-error-message'
+import { VTD_CLASS, VTH_CLASS } from '@/components/ui/dry-table'
 
-export function BookingTemplatesPanel() {
+/** The legal forms a template applies to, labelled for the editor and the rows. */
+function useEntityLabels(): Record<string, string> {
   const t = useTranslations('settings_booking_templates')
-  const tGroup = useTranslations('tx_template_picker')
-  const locale = useLocale() as ErrorLocale
-  const { toast } = useToast()
-  const { canWrite } = useCanWrite()
-
-  const ENTITY_LABELS: Record<string, string> = {
+  return {
     all: t('entity_all'),
     enskild_firma: t('entity_enskild_firma'),
     aktiebolag: t('entity_aktiebolag'),
@@ -54,17 +56,84 @@ export function BookingTemplatesPanel() {
     ekonomisk_forening: t('entity_ekonomisk_forening'),
     bostadsrattsforening: t('entity_bostadsrattsforening'),
   }
+}
+
+/** Soft-deletes a company or team template, then refreshes the session-cached list every picker reads. */
+function useDeleteTemplate(): {
+  deletingId: string | null
+  handleDelete: (id: string) => Promise<void>
+  failureFor: (id: string) => string | null
+} {
+  const t = useTranslations('settings_booking_templates')
+  const { toast } = useToast()
+  const [deletingId, setDeletingId] = useState<string | null>(null)
+  // A delete that failed says so under its row (RowFailure), never in a toast.
+  const { failureFor, fail: failRow, clear: clearRowFailure } = useRowFailure()
+  async function handleDelete(id: string) {
+    clearRowFailure()
+    setDeletingId(id)
+    try {
+      const res = await fetch('/api/settings/booking-templates', {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id }),
+      })
+      if (!res.ok) {
+        failRow(id, t('toast_delete_failed'))
+        return
+      }
+      // This list and every picker read the session cache: refresh it.
+      void invalidateReferenceData('ref:booking-templates')
+      toast({ title: t('toast_deleted') })
+    } finally {
+      setDeletingId(null)
+    }
+  }
+  return { deletingId, handleDelete, failureFor }
+}
+
+/**
+ * Where the open company's team templates come from, for its Bokföringsmallar:
+ * the viewer's byrå (its client: read here, edited in the byrå's settings),
+ * another party's team (read here), or the viewer's own team (edited here).
+ */
+function useTeamTemplateOrigin(): { readOnly: boolean; byraName: string | null; editAtByra: boolean } {
+  const { company, team, byraTeam } = useCompany()
+  const { canWrite } = useCanWrite()
+  const teamId = company?.team_id ?? null
+  const fromOwnByra = !!teamId && byraTeam?.id === teamId
+  const othersTeam = !!teamId && !fromOwnByra && team?.id !== teamId
+  return {
+    readOnly: fromOwnByra || othersTeam,
+    byraName: fromOwnByra ? byraTeam?.name?.trim() || null : null,
+    editAtByra: fromOwnByra && canWrite,
+  }
+}
+
+export function BookingTemplatesPanel() {
+  const t = useTranslations('settings_booking_templates')
+  const tGroup = useTranslations('tx_template_picker')
+  const locale = useLocale() as ErrorLocale
+  const { toast } = useToast()
+  const { canWrite } = useCanWrite()
+  const ENTITY_LABELS = useEntityLabels()
+  const teamOrigin = useTeamTemplateOrigin()
 
   // The panel renders the same session-cached list the pickers use
   // (lib/reference-data); every write below invalidates it so registry and
   // pickers can never disagree.
   const { templates, isLoading, error: templatesError, refresh: retryTemplates } = useBookingTemplates()
-  const [deletingId, setDeletingId] = useState<string | null>(null)
+  const { deletingId, handleDelete, failureFor: deleteFailureFor } = useDeleteTemplate()
+  // Hiding or restoring a template that failed says so under its row, too.
+  const { failureFor: hideFailureFor, fail: failHide, clear: clearHideFailure } = useRowFailure()
+  const failureFor = (id: string) => deleteFailureFor(id) ?? hideFailureFor(id)
   const [hidingId, setHidingId] = useState<string | null>(null)
   const [showHidden, setShowHidden] = useState(false)
   const [expandedId, setExpandedId] = useState<string | null>(null)
   const [showCreate, setShowCreate] = useState(false)
   const [isExporting, setIsExporting] = useState(false)
+  // A failed export or import says so under the panel's buttons (RowFailure), never in a toast.
+  const [transferFailure, setTransferFailure] = useState<string | null>(null)
   // Shared dialog for editing a company/team template or customizing (duplicating)
   // a read-only system template. Mode is derived from is_system.
   const [activeTemplate, setActiveTemplate] = useState<BookingTemplateLibrary | null>(null)
@@ -79,50 +148,25 @@ export function BookingTemplatesPanel() {
     void invalidateReferenceData('ref:booking-templates')
   }
 
-  async function handleDelete(id: string) {
-    setDeletingId(id)
-    try {
-      const res = await fetch('/api/settings/booking-templates', {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id }),
-      })
-      if (!res.ok) {
-        toast({ title: t('toast_delete_failed'), variant: 'destructive' })
-        return
-      }
-      // This list and every picker read the session cache: refresh it.
-      void invalidateReferenceData('ref:booking-templates')
-      toast({ title: t('toast_deleted') })
-    } finally {
-      setDeletingId(null)
-    }
-  }
-
   // Hide/unhide a system template for the current company only. Opt-in per
   // company: hidden templates stay listed in the collapsed section below so
   // nothing ever disappears silently.
   async function handleToggleHidden(id: string, hide: boolean) {
+    clearHideFailure()
     setHidingId(id)
     try {
       const res = await fetch(`/api/settings/booking-templates/${id}/hide`, {
         method: hide ? 'POST' : 'DELETE',
       })
       if (!res.ok) {
-        toast({
-          title: hide ? t('toast_hide_failed') : t('toast_unhide_failed'),
-          variant: 'destructive',
-        })
+        failHide(id, hide ? t('toast_hide_failed') : t('toast_unhide_failed'))
         return
       }
       void invalidateReferenceData('ref:booking-templates')
       toast({ title: hide ? t('toast_hidden') : t('toast_unhidden') })
     } catch {
-      // fetch itself rejected (network); same failure toast as a non-ok status.
-      toast({
-        title: hide ? t('toast_hide_failed') : t('toast_unhide_failed'),
-        variant: 'destructive',
-      })
+      // fetch itself rejected (network); the same line as a non-ok status.
+      failHide(id, hide ? t('toast_hide_failed') : t('toast_unhide_failed'))
     } finally {
       setHidingId(null)
     }
@@ -132,6 +176,7 @@ export function BookingTemplatesPanel() {
     // The button is disabled while a run is in flight; this also covers the
     // keyboard/double-click race before React has re-rendered it.
     if (isExporting) return
+    setTransferFailure(null)
     setIsExporting(true)
     try {
       const result = await downloadFile({
@@ -140,16 +185,9 @@ export function BookingTemplatesPanel() {
         locale,
       })
       // Success is silent on purpose: the saved file is the feedback. On
-      // failure nothing was written to disk, so exactly one toast tells the
-      // user why. Never two: TOAST_LIMIT is 1, so a second toast in the same
-      // tick evicts the first and only the last one is ever rendered.
+      // failure nothing was written to disk: the line under the buttons says why.
       if (!result.ok) {
-        toast({
-          title: t('toast_export_failed'),
-          description:
-            result.reason === 'timeout' ? t('toast_export_timeout') : result.message,
-          variant: 'destructive',
-        })
+        setTransferFailure(`${t('toast_export_failed')}: ${result.reason === 'timeout' ? t('toast_export_timeout') : result.message}`)
       }
     } finally {
       setIsExporting(false)
@@ -159,6 +197,7 @@ export function BookingTemplatesPanel() {
   async function handleImport(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
     if (!file) return
+    setTransferFailure(null)
     try {
       const text = await file.text()
       const payload = JSON.parse(text)
@@ -169,13 +208,14 @@ export function BookingTemplatesPanel() {
       })
       const json = await res.json()
       if (!res.ok) {
-        toast({ title: t('toast_import_error'), description: getErrorMessage(json, { locale: locale, fallback: t('toast_import_generic') }), variant: 'destructive' })
+        setTransferFailure(`${t('toast_import_error')}: ${getErrorMessage(json, { locale: locale, fallback: t('toast_import_generic') })}`)
         return
       }
       toast({ title: t('toast_import_done'), description: t('toast_import_count', { count: json.imported }) })
       refreshTemplates()
     } catch {
-      toast({ title: t('toast_import_error'), description: t('toast_invalid_file'), variant: 'destructive' })
+      // Not JSON, or a request that never answered: the file is the likely cause, said under the buttons.
+      setTransferFailure(`${t('toast_import_error')}: ${t('toast_invalid_file')}`)
     } finally {
       // Reset input so same file can be imported again
       if (importRef.current) importRef.current.value = ''
@@ -221,7 +261,7 @@ export function BookingTemplatesPanel() {
               onClick={() => importRef.current?.click()}
               className="text-muted-foreground hover:text-foreground"
             >
-              <ArrowUpTrayIcon className="h-3.5 w-3.5" />
+              <ArrowUpTrayIcon className="h-4 w-4" />
               {t('import')}
             </Button>
             <input
@@ -234,7 +274,7 @@ export function BookingTemplatesPanel() {
             <Dialog open={showCreate} onOpenChange={setShowCreate}>
               <DialogTrigger asChild>
                 <Button>
-                  <PlusIcon className="h-3.5 w-3.5" />
+                  <PlusIcon className="h-4 w-4" />
                   {t('new_template')}
                 </Button>
               </DialogTrigger>
@@ -255,6 +295,7 @@ export function BookingTemplatesPanel() {
             </Dialog>
           </div>
         )}
+        <RowFailure className="basis-full text-right">{transferFailure}</RowFailure>
       </div>
 
       {isLoading ? (
@@ -262,9 +303,7 @@ export function BookingTemplatesPanel() {
       ) : loadFailed ? (
         <LoadError title={t('toast_fetch_failed')} onRetry={() => void retryTemplates()} />
       ) : templates.length === 0 ? (
-        <p className="py-12 text-center text-sm text-muted-foreground">
-          {t('empty_state')}
-        </p>
+        <EmptyState title={t('empty_state')} className="pt-4" />
       ) : null}
     </SettingsGroup>
 
@@ -279,6 +318,7 @@ export function BookingTemplatesPanel() {
             onToggle={setExpandedId}
             deletingId={deletingId}
             onDelete={handleDelete}
+            failureFor={failureFor}
             canDelete={false}
             canEdit={false}
             canCustomize={canWrite}
@@ -311,7 +351,7 @@ export function BookingTemplatesPanel() {
                 {hiddenSystemTemplates.map((tt) => (
                   <div
                     key={tt.id}
-                    className="flex items-center gap-3 border-b-hairline px-1 py-3 transition-colors duration-150 hover:bg-secondary/60"
+                    className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b-hairline px-1 py-3 transition-colors duration-150 hover:bg-secondary/60"
                   >
                     <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-3 gap-y-1">
                       <span className="truncate text-sm text-muted-foreground">{tt.name}</span>
@@ -333,6 +373,7 @@ export function BookingTemplatesPanel() {
                         {hidingId !== tt.id && <EyeIcon className="h-3.5 w-3.5" />}
                       </Button>
                     )}
+                    <RowFailure className="basis-full">{failureFor(tt.id)}</RowFailure>
                   </div>
                 ))}
               </div>
@@ -340,17 +381,37 @@ export function BookingTemplatesPanel() {
           </SettingsGroup>
         )}
 
-        {/* Team templates */}
+        {/* Team templates. A byrå's (or anyone else's) team templates are
+            read here and edited where the team is: for the byrå, its
+            settings (Mallar för klienterna). The viewer's own team's are
+            edited here, as before. */}
         {teamTemplates.length > 0 && (
           <TemplateSection
-            title={t('section_team')}
+            title={
+              teamOrigin.byraName
+                ? t('section_from_byra', { name: teamOrigin.byraName })
+                : teamOrigin.readOnly
+                  ? t('section_from_byra_unnamed')
+                  : t('section_team')
+            }
+            aside={
+              teamOrigin.editAtByra ? (
+                <Link
+                  href={BYRA_TEMPLATES_HREF}
+                  className="text-xs text-muted-foreground underline decoration-foreground/25 underline-offset-[3px] hover:text-foreground"
+                >
+                  {t('edit_at_byra')}
+                </Link>
+              ) : undefined
+            }
             templates={teamTemplates}
             expandedId={expandedId}
             onToggle={setExpandedId}
             deletingId={deletingId}
             onDelete={handleDelete}
-            canDelete={canWrite}
-            canEdit={canWrite}
+            failureFor={failureFor}
+            canDelete={canWrite && !teamOrigin.readOnly}
+            canEdit={canWrite && !teamOrigin.readOnly}
             onEdit={setActiveTemplate}
             entityLabels={ENTITY_LABELS}
           />
@@ -365,6 +426,7 @@ export function BookingTemplatesPanel() {
             onToggle={setExpandedId}
             deletingId={deletingId}
             onDelete={handleDelete}
+            failureFor={failureFor}
             canDelete={canWrite}
             canEdit={canWrite}
             onEdit={setActiveTemplate}
@@ -404,8 +466,108 @@ export function BookingTemplatesPanel() {
   )
 }
 
+/**
+ * The byrå's settings, Mallar för klienterna: the byrå's team templates,
+ * which every client of the byrå books with, edited with the same rows and
+ * editor as a company's own and the same routes (their scope checks read the
+ * open company's team, and RLS asks for a team member who may write in it).
+ * The caller renders it while the open company is one of the byrå's clients.
+ */
+export function ByraTemplatesPanel({ teamId }: { teamId: string }) {
+  const t = useTranslations('settings_booking_templates')
+  const { canWrite } = useCanWrite()
+  const ENTITY_LABELS = useEntityLabels()
+  const topBar = useSettingsTopBarSlots() !== null
+  const { templates, isLoading, error: templatesError, refresh: retryTemplates } = useBookingTemplates()
+  const { deletingId, handleDelete, failureFor } = useDeleteTemplate()
+  const [expandedId, setExpandedId] = useState<string | null>(null)
+  const [showCreate, setShowCreate] = useState(false)
+  const [activeTemplate, setActiveTemplate] = useState<BookingTemplateLibrary | null>(null)
+
+  const teamTemplates = templates.filter((tt) => tt.team_id === teamId && !tt.is_system)
+  const loadFailed = !!templatesError && templates.length === 0
+  const refreshTemplates = () => {
+    void invalidateReferenceData('ref:booking-templates')
+  }
+
+  const createButton = canWrite ? (
+    <Button size={topBar ? 'toolbar' : 'default'} onClick={() => setShowCreate(true)}>
+      <PlusIcon className="h-4 w-4" />
+      {t('new_template')}
+    </Button>
+  ) : null
+
+  return (
+    <>
+      {createButton &&
+        (topBar ? <SettingsTopBarPortal slot="action">{createButton}</SettingsTopBarPortal> : <div className="px-1 pt-3">{createButton}</div>)}
+
+      {isLoading ? (
+        <SettingsListSkeleton rows={4} />
+      ) : loadFailed ? (
+        <LoadError title={t('toast_fetch_failed')} onRetry={() => void retryTemplates()} />
+      ) : teamTemplates.length === 0 ? (
+        <EmptyState title={t('byra_empty')} />
+      ) : (
+        <TemplateSection
+          title={t('section_byra')}
+          templates={teamTemplates}
+          expandedId={expandedId}
+          onToggle={setExpandedId}
+          deletingId={deletingId}
+          onDelete={handleDelete}
+          failureFor={failureFor}
+          canDelete={canWrite}
+          canEdit={canWrite}
+          onEdit={setActiveTemplate}
+          entityLabels={ENTITY_LABELS}
+        />
+      )}
+
+      <Dialog open={showCreate} onOpenChange={setShowCreate}>
+        <DialogContent size="form">
+          <DialogHeader>
+            <DialogTitle>{t('create_dialog_title')}</DialogTitle>
+          </DialogHeader>
+          <TemplateForm
+            mode="create"
+            teamId={teamId}
+            entityLabels={ENTITY_LABELS}
+            duplicateNamePool={teamTemplates.map((tt) => tt.name)}
+            onSaved={() => {
+              setShowCreate(false)
+              refreshTemplates()
+            }}
+          />
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!activeTemplate} onOpenChange={(open) => { if (!open) setActiveTemplate(null) }}>
+        <DialogContent size="form">
+          <DialogHeader>
+            <DialogTitle>{t('edit_dialog_title')}</DialogTitle>
+          </DialogHeader>
+          {activeTemplate && (
+            <TemplateForm
+              key={activeTemplate.id}
+              mode="edit"
+              initialTemplate={activeTemplate}
+              entityLabels={ENTITY_LABELS}
+              onSaved={() => {
+                setActiveTemplate(null)
+                refreshTemplates()
+              }}
+            />
+          )}
+        </DialogContent>
+      </Dialog>
+    </>
+  )
+}
+
 function TemplateSection({
   title,
+  aside,
   templates,
   expandedId,
   onToggle,
@@ -420,8 +582,11 @@ function TemplateSection({
   onHide,
   hidingId = null,
   entityLabels,
+  failureFor,
 }: {
   title: string
+  /** A quiet link at the end of the section's eyebrow line. */
+  aside?: React.ReactNode
   templates: BookingTemplateLibrary[]
   expandedId: string | null
   onToggle: (id: string | null) => void
@@ -436,6 +601,8 @@ function TemplateSection({
   onHide?: (template: BookingTemplateLibrary) => void
   hidingId?: string | null
   entityLabels: Record<string, string>
+  /** Why a template's last action failed, said in a line under its row (RowFailure). */
+  failureFor?: (id: string) => string | null
 }) {
   const t = useTranslations('settings_booking_templates')
   const tGroup = useTranslations('tx_template_picker')
@@ -449,10 +616,13 @@ function TemplateSection({
   return (
     <SettingsGroup>
       {/* Origin eyebrow with count; mirrors SettingsGroup's label line. */}
-      <p className="flex items-center gap-2 px-1 text-xs font-medium text-muted-foreground">
-        <span>{title}</span>
-        <span className="tabular-nums">{templates.length}</span>
-      </p>
+      <div className="flex items-center gap-2 px-1">
+        <p className="flex items-center gap-2 text-xs font-medium text-muted-foreground">
+          <span>{title}</span>
+          <span className="tabular-nums">{templates.length}</span>
+        </p>
+        {aside ? <span className="ml-auto">{aside}</span> : null}
+      </div>
       <div>
         {templates.map((tt) => {
           const isExpanded = expandedId === tt.id
@@ -495,7 +665,7 @@ function TemplateSection({
                     title={t('customize')}
                     className="shrink-0 text-muted-foreground hover:text-foreground"
                   >
-                    <Square2StackIcon className="h-3.5 w-3.5" />
+                    <Square2StackIcon className="h-4 w-4" />
                   </Button>
                 )}
                 {canHide && onHide && (
@@ -520,7 +690,7 @@ function TemplateSection({
                     title={t('edit')}
                     className="shrink-0 text-muted-foreground hover:text-foreground"
                   >
-                    <PencilIcon className="h-3.5 w-3.5" />
+                    <PencilIcon className="h-4 w-4" />
                   </Button>
                 )}
                 {canDelete && (
@@ -543,29 +713,29 @@ function TemplateSection({
                     <p className="mb-2 text-xs text-muted-foreground">{tt.description}</p>
                   )}
                   <table className="w-full text-xs">
-                    <thead className="[&_th]:font-medium [&_th]:text-xs [&_th]:tracking-wider [&_th]:text-muted-foreground">
-                      <tr className="border-b-hairline">
-                        <th className="w-14 py-1 text-left">{t('th_account')}</th>
-                        <th className="py-1 text-left">{t('th_description')}</th>
-                        <th className="w-16 py-1 text-center">{t('th_type')}</th>
-                        <th className="w-12 py-1 text-right">{t('th_debit')}</th>
-                        <th className="w-12 py-1 text-right">{t('th_credit')}</th>
+                    <thead>
+                      <tr>
+                        <th className={cn(VTH_CLASS, 'w-14')}>{t('th_account')}</th>
+                        <th className={VTH_CLASS}>{t('th_description')}</th>
+                        <th className={cn(VTH_CLASS, 'w-16 text-center')}>{t('th_type')}</th>
+                        <th className={cn(VTH_CLASS, 'w-12 text-right')}>{t('th_debit')}</th>
+                        <th className={cn(VTH_CLASS, 'w-12 pr-0 text-right')}>{t('th_credit')}</th>
                       </tr>
                     </thead>
                     <tbody>
                       {tt.lines.map((line: BookingTemplateLibraryLine, i: number) => {
                         const vatRate = line.type === 'vat' ? templateLineVatRate(line) : undefined
                         return (
-                          <tr key={i} className="border-b-hairline last:border-0">
-                            <td className="py-1 font-mono">{line.account}</td>
-                            <td className="py-1">{templateLineLabel(line, (account) => accountNames.get(account))}</td>
-                            <td className="py-1 text-center">
+                          <tr key={i}>
+                            <td className={cn(VTD_CLASS, 'font-mono')}>{line.account}</td>
+                            <td className={VTD_CLASS}>{templateLineLabel(line, (account) => accountNames.get(account))}</td>
+                            <td className={cn(VTD_CLASS, 'text-center')}>
                               {vatRate
                                 ? t('vat_with_rate', { rate: (vatRate * 100).toFixed(0) })
                                 : line.type === 'settlement' ? t('type_settlement') : t('type_cost_revenue')}
                             </td>
-                            <td className="py-1 text-right">{line.side === 'debit' ? t('debit_short') : ''}</td>
-                            <td className="py-1 text-right">{line.side === 'credit' ? t('credit_short') : ''}</td>
+                            <td className={cn(VTD_CLASS, 'text-right')}>{line.side === 'debit' ? t('debit_short') : ''}</td>
+                            <td className={cn(VTD_CLASS, 'pr-0 text-right')}>{line.side === 'credit' ? t('credit_short') : ''}</td>
                           </tr>
                         )
                       })}
@@ -573,6 +743,7 @@ function TemplateSection({
                   </table>
                 </div>
               )}
+              <RowFailure className="px-1 pb-2">{failureFor?.(tt.id)}</RowFailure>
             </div>
           )
         })}

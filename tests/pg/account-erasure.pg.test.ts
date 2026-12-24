@@ -106,6 +106,7 @@ const RETAINED = new Set([
   'client_connect_links.created_by', // Who sent a byrå's client the connect link; the byrå keeps the record.
   'whatsapp_phone_links.created_by', // Who linked a customer's number to the company; the link stops filing once that member is gone.
   'payment_signing_links.created_by', // Who asked the firmatecknare to sign a basket of payments; the company keeps the record.
+  'payment_order_native_bindings.user_id', // Who opened the bank session that signs a payment order; no authentication data, expires and goes with the order.
   'signing_requests.created_by', // Who sent a document for BankID signing; the company keeps the record with the signatures.
   'share_register_events.created_by', // Who entered an aktiebok entry; the aktiebok is kept 10 years after dissolution (ABL 5:3).
   'share_register_settings.setup_completed_by', // Who said every share was entered and took the aktiebok into use; kept with the register.
@@ -134,6 +135,8 @@ const RETAINED = new Set([
   'company_settings.salary_auto_run_by', // The person the month's draft salary run is created as (lib/salary/auto-run.ts); company configuration, a departed member stops counting: the job creates nothing without their membership.
   'company_capability_config.decided_by', // Who approved a package switch (a processing-rule change); the company keeps the record.
   'legal_acceptances.user_id', // Which document version a person accepted and when: the evidence of the agreement outlives the account.
+  'account_merges.into_user_id', // The record that one login was merged into another: ids and counts, the address cleared at the merge; open requests go with the account (anonymize_user_account).
+  'account_merges.from_user_id', // The same record, from the merged login's side; the merged login itself is erased with the account it went into.
   'company_grants.accepted_by', // Who accepted a rule for automatic booking (a dated processing rule); the company keeps the record.
   'company_grants.revoked_by', // Who revoked or superseded that rule; the company keeps the record.
   'company_grant_uses.reviewed_by', // Who reviewed a posting a rule let through; the company keeps the record.
@@ -156,6 +159,7 @@ const RETAINED = new Set([
   'vat_momsredovisning_marks.actor', // Who marked a verifikat as a correction, not a momsredovisning, or withdrew it; it decides what the declaration read, the company keeps it.
   'cash_forecast_rows.created_by', // Who added a row to the liquidity forecast; company planning data, the company keeps it.
   'company_portals.created_by', // Who added a supplier portal link; company configuration, the company keeps it.
+  'transfer_recipients.created_by', // Who saved a payment recipient; company payment configuration, the company keeps it.
   'bank_payment_allowance_requests.requested_by', // Who asked for more included bank payments a month; the company keeps the request.
   'company_bank_payment_allowances.granted_by', // The operator who set a company's monthly bank payment allowance; the company keeps the record.
   'bokslut_checklist_items.done_by',
@@ -198,6 +202,7 @@ const RETAINED = new Set([
   'invoice_completion_work.user_id', // Company invoice recovery, no personal payloads.
   'bokio_supplier_completion_work.user_id', // Company supplier recovery and attribution.
   'migration_source_records.user_id', // Stable provider identities.
+  'historical_receivable_references.user_id', // Who reviewed company-owned historical payment provenance.
   'sie_import_chunks.user_id', // Import provenance and resumable accounting work.
   'sie_duplicate_repair_items.user_id', // Reviewed corrections and their immutable receipts.
   'skattekonto_file_imports.user_id',
@@ -220,6 +225,7 @@ const RETAINED = new Set([
   'payment_order_events.actor_user_id',
   'payment_orders.approved_by',
   'payment_orders.cancelled_by',
+  'payment_orders.archived_by', // Who moved a cancelled payment out of the payment list; the payment's own record.
   'payment_orders.expense_claims_released_by', // Who let an executed utlägg payment's claims go: the payment's own record.
   'payment_orders.submitted_by',
   'payment_orders.user_id',
@@ -301,6 +307,15 @@ const RETAINED = new Set([
   'byra_task_rules.assignee_user_id',
   'byra_task_rules.created_by',
   'byra_task_completions.done_by',
+  // Hours worked for a byrå's clients: the basis of what the firm invoices
+  // them. An erased person's hours stay with the firm, shown as a deleted
+  // account, and a week it locked stays locked with them.
+  'byra_invoicing.updated_by',
+  'byra_client_agreements.updated_by',
+  'byra_time_entries.created_by',
+  'byra_time_entries.user_id',
+  'byra_time_weeks.user_id',
+  'byra_time_weeks.locked_by',
   // Who made a byrå's kundkännedom record of a client: the firm's documentation
   // of its due diligence, kept five years after the relationship ends (Lag
   // 2017:630 5 kap. 3 §); an erased author shows as a deleted account.

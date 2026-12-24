@@ -144,6 +144,42 @@ export function formatDateTime(date: Date | string): string {
 }
 
 /**
+ * Time of day for a moment shown on its own: `14:30`. 24-hour and
+ * locale-independent, the same clock as `formatDateTime`, so a time reads
+ * alike in both UI languages ("checked at 14:30", a list of today's events).
+ */
+export function formatTime(date: Date | string): string {
+  const d = typeof date === 'string' ? parseISO(date) : date
+  if (!isValid(d)) return INVALID_DATE_PLACEHOLDER
+  return formatDateFns(d, 'HH:mm')
+}
+
+/**
+ * A month's name in the UI language: `december` / `December`, or with the
+ * year (`december 2026`) when `year` is set. For month labels in sentences
+ * and pickers; a date inside a month uses `formatDate` / `formatDateLong`.
+ * A bare `yyyy-MM-dd` is read as a local date, like `formatDate`.
+ */
+/**
+ * The Intl locale a date is written in for the UI language: Swedish, or
+ * British English in English, so a date reads day first in both ("21 dec.
+ * 2026", "21 Dec 2026"), never month first. Every date the UI formats with
+ * Intl takes its locale from here.
+ */
+export function intlDateLocale(locale: string): 'en-GB' | 'sv-SE' {
+  return locale === 'en' ? 'en-GB' : 'sv-SE'
+}
+
+export function formatMonth(date: Date | string, locale: string = 'sv', options?: { year?: boolean }): string {
+  const d = typeof date === 'string' ? parseISO(date) : date
+  if (!isValid(d)) return INVALID_DATE_PLACEHOLDER
+  return new Intl.DateTimeFormat(intlDateLocale(locale), {
+    month: 'long',
+    ...(options?.year ? { year: 'numeric' as const } : {}),
+  }).format(d)
+}
+
+/**
  * Bare amount with sv-SE grouping and exactly two decimals, no currency symbol:
  * `1234.5` → `1 234,50`. Use in table cells / inputs where the column header or
  * surrounding context already conveys "kr" and `formatCurrency`'s symbol would
@@ -167,17 +203,19 @@ export function formatAmount(amount: number): string {
  *
  * In a list that mixes currencies (`listMixesCurrencies`) a krona amount
  * keeps its "kr" too: a bare number beside "2 250 US$" does not say it is
- * kronor.
+ * kronor. An overview that reads in whole kronor passes
+ * `maximumFractionDigits: 0`, as `formatCurrency` takes it.
  */
 export function formatRowAmount(
   amount: number,
   currency?: string | null,
-  options?: { listMixesCurrencies?: boolean },
+  options?: { listMixesCurrencies?: boolean } & FractionDigitOptions,
 ): string {
-  if (!isLedgerCurrency(currency) || options?.listMixesCurrencies) return formatCurrency(amount, currency)
+  const digits = { minimumFractionDigits: options?.minimumFractionDigits, maximumFractionDigits: options?.maximumFractionDigits }
+  if (!isLedgerCurrency(currency) || options?.listMixesCurrencies) return formatCurrency(amount, currency, digits)
   // The same digits as formatCurrency (decimals only when there are öre),
   // without the unit: dropping "kr" must not change how a number reads.
-  return new Intl.NumberFormat('sv-SE', currencyFractionDigits()).format(amount)
+  return new Intl.NumberFormat('sv-SE', currencyFractionDigits(digits)).format(amount)
 }
 
 /**
@@ -211,6 +249,27 @@ export function formatWholeKr(amount: number): string {
   }).format(amount)
 }
 
+const FILE_SIZE_UNITS = ['B', 'kB', 'MB', 'GB'] as const
+
+/**
+ * A file size: B, kB, MB or GB on a 1024 step, at most one decimal, in the UI
+ * language's number style, with a no-break space before the unit:
+ * `512` → `512 B`, `1536` → `1,5 kB` (en: `1.5 kB`), `5242880` → `5 MB`.
+ * For client UI use the useFormat() hook, which passes the active locale.
+ */
+export function formatFileSize(bytes: number, locale: string = 'sv'): string {
+  let value = Math.max(0, bytes)
+  let unit = 0
+  while (value >= 1024 && unit < FILE_SIZE_UNITS.length - 1) {
+    value /= 1024
+    unit++
+  }
+  const number = new Intl.NumberFormat(locale === 'en' ? 'en-GB' : 'sv-SE', {
+    maximumFractionDigits: unit === 0 ? 0 : 1,
+  }).format(value)
+  return `${number}\u00a0${FILE_SIZE_UNITS[unit]}`
+}
+
 /**
  * Long-form date for metadata/audit contexts (e.g. "9 maj 2026" / "May 9, 2026").
  * Use formatDate for transaction/voucher/invoice dates that need to align in tables.
@@ -222,8 +281,7 @@ export function formatWholeKr(amount: number): string {
 export function formatDateLong(date: Date | string, locale: string = 'sv'): string {
   const d = typeof date === 'string' ? parseISO(date) : date
   if (!isValid(d)) return INVALID_DATE_PLACEHOLDER
-  const intlLocale = locale === 'en' ? 'en-US' : 'sv-SE'
-  return d.toLocaleDateString(intlLocale, {
+  return d.toLocaleDateString(intlDateLocale(locale), {
     day: 'numeric',
     month: 'short',
     year: 'numeric',

@@ -10,7 +10,7 @@ import { INKORG_FOCUS_FIRST, INKORG_FOCUS_QUERY, INKORG_HREF, LEGACY_INBOX_HREF 
 import { useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
 import { ViewerLock, useViewerLock } from '@/components/ui/viewer-lock'
-import { Dialog, DialogConsequence, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog'
+import { Dialog, DialogConsequence, DialogContent, DialogFooter, DialogFailure, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog'
 import { useToast } from '@/components/ui/use-toast'
 import { getErrorMessage } from '@/lib/errors/get-error-message'
 import { Skeleton, LateReveal } from '@/components/ui/skeleton'
@@ -769,6 +769,24 @@ export default function AttGoraSection({
       href: '/expenses',
       amount: { value: p.total_sek },
       facts: [...fact('person', p.claimant_name), ...fact('oldest', formatDate(p.oldest_expense_date))],
+      // The claims themselves, each opening its verifikat (the receipt is its underlag).
+      stepBody: p.claims && p.claims.length > 0 ? (
+        <ul className="border-t-hairline text-[13px]">
+          {p.claims.map((claim) => (
+            <li key={claim.id} className="border-b-hairline">
+              <Link
+                href={claim.journal_entry_id ? `/bookkeeping/${claim.journal_entry_id}` : '/expenses'}
+                className="flex min-h-11 items-center gap-3 py-2 hover:bg-secondary/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+              >
+                <span className="min-w-0 flex-1" data-ph-mask="">
+                  <span className="date-figures">{formatDate(claim.expense_date)}</span> · {claim.description}
+                </span>
+                <span className="shrink-0 tabular-nums">{formatCurrency(claim.amount_sek)}</span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      ) : undefined,
     })
   }
 
@@ -1224,9 +1242,13 @@ export default function AttGoraSection({
                 : ''}
             </DialogDescription>
           </DialogHeader>
-          {attestError && <p className="text-[13px] text-destructive" role="alert">{attestError}</p>}
           <DialogFooter>
-            <DialogConsequence>{tHem('attest_consequence')}</DialogConsequence>
+            {/* A failed attest says why in the consequence's place (DialogFailure). */}
+            {attestError ? (
+              <DialogFailure>{attestError}</DialogFailure>
+            ) : (
+              <DialogConsequence>{tHem('attest_consequence')}</DialogConsequence>
+            )}
             <Button variant="ghost" onClick={() => setAttesting(null)} disabled={attestBusy}>
               {tCommon('cancel')}
             </Button>

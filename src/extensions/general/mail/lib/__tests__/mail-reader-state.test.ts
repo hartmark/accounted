@@ -22,6 +22,10 @@ import {
   claimMailbox,
   clearReaderWatch,
   companyOwnerIds,
+  completeBackfill,
+  oldestOpenFiscalYearStart,
+  saveNewMailRead,
+  startBackfill,
   handledMessageIds,
   listAllReadableMailboxes,
   listReadableMailboxes,
@@ -262,12 +266,17 @@ describe('recordReadFailure', () => {
 describe('readerStatusOf', () => {
   it('reads the reader\'s state of the company\'s mailboxes by id', async () => {
     const { supabase, calls } = client(() => ({
-      data: [{ id: 'm1', reader_consented_at: '2026-12-01T10:00:00Z', reader_last_read_at: '2026-12-16T11:45:00Z', reader_last_error_code: null, reader_next_read_at: null }],
+      data: [
+        { id: 'm1', reader_consented_at: '2026-12-01T10:00:00Z', reader_last_read_at: '2026-12-16T11:45:00Z', reader_last_error_code: null, reader_next_read_at: null, backfill_from: '2025-07-17', backfill_completed_at: '2026-12-02T00:00:00Z' },
+        { id: 'm2', reader_consented_at: '2026-12-21T21:19:00Z', reader_last_read_at: null, reader_last_error_code: 'CONNECTOR_RATE_LIMITED', reader_next_read_at: null, backfill_from: '2025-07-17', backfill_completed_at: null },
+      ],
       error: null,
     }))
-    const status = await readerStatusOf(supabase, COMPANY, ['m1'])
-    expect(status.get('m1')).toEqual({ consentedAt: '2026-12-01T10:00:00Z', lastReadAt: '2026-12-16T11:45:00Z', lastErrorCode: null, nextReadAt: null })
-    expect(calls[0].ops).toEqual(expect.arrayContaining([['eq', 'company_id', COMPANY], ['in', 'id', ['m1']]]))
+    const status = await readerStatusOf(supabase, COMPANY, ['m1', 'm2'])
+    expect(status.get('m1')).toEqual({ consentedAt: '2026-12-01T10:00:00Z', lastReadAt: '2026-12-16T11:45:00Z', lastErrorCode: null, nextReadAt: null, catchUpFrom: null })
+    // A catch-up still under way names the day it reads from.
+    expect(status.get('m2')).toMatchObject({ lastErrorCode: 'CONNECTOR_RATE_LIMITED', catchUpFrom: '2025-07-17' })
+    expect(calls[0].ops).toEqual(expect.arrayContaining([['eq', 'company_id', COMPANY], ['in', 'id', ['m1', 'm2']]]))
   })
 })
 
@@ -540,5 +549,52 @@ describe('push marks', () => {
     expect(calls[0].ops[0]).toEqual(['update', expect.objectContaining({ reader_push_pending_at: null })])
     await claimMailbox(supabase, connection('m1'), NOW_MS)
     expect(calls[1].ops[0][1]).not.toHaveProperty('reader_push_pending_at')
+  })
+})
+
+describe('the catch-up state', () => {
+  it("reads the first day of the company's oldest open fiscal year, and none when the read fails", async () => {
+    const { supabase, calls } = client(() => ({ data: [{ period_start: '2025-07-01' }], error: null }))
+    expect(await oldestOpenFiscalYearStart(supabase, COMPANY)).toBe('2025-07-01')
+    expect(calls[0].table).toBe('fiscal_periods')
+    expect(calls[0].ops).toContainEqual(['eq', 'company_id', COMPANY])
+    expect(calls[0].ops).toContainEqual(['eq', 'is_closed', false])
+    expect(calls[0].ops).toContainEqual(['order', 'period_start', { ascending: true }])
+    const failed = client(() => ({ data: null, error: { message: 'down' } }))
+    expect(await oldestOpenFiscalYearStart(failed.supabase, COMPANY)).toBeNull()
+    const none = client(() => ({ data: [], error: null }))
+    expect(await oldestOpenFiscalYearStart(none.supabase, COMPANY)).toBeNull()
+  })
+
+  it('begins once: the first day set, the cursor and the held answer let go, only where none began', async () => {
+    const { supabase, calls } = client(() => ({ data: [{ id: 'm-1' }], error: null }))
+    expect(await startBackfill(supabase, connection('m-1'), '2026-01-01')).toBe(true)
+    expect(calls[0].ops[0]).toEqual(['update', { backfill_from: '2026-01-01', reader_cursor: null, reader_page_filed: [], reader_failures: {} }])
+    expect(calls[0].ops).toContainEqual(['eq', 'company_id', COMPANY])
+    expect(calls[0].ops).toContainEqual(['is', 'backfill_from', null])
+    const already = client(() => ({ data: [], error: null }))
+    expect(await startBackfill(already.supabase, connection('m-1'), '2026-01-01')).toBe(false)
+  })
+
+  it("records a new mail read while a catch-up runs without touching the catch-up's position or held answer", async () => {
+    const { supabase, calls } = client(() => ({ data: null, error: null }))
+    await saveNewMailRead(supabase, connection('m-1'), { now: Date.parse('2026-12-21T12:00:00Z'), newestFiledAt: '2026-12-21T11:00:00Z' })
+    expect(calls[0].ops[0]).toEqual([
+      'update',
+      {
+        reader_last_read_at: '2026-12-21T12:00:00.000Z',
+        reader_last_error_code: null,
+        reader_last_error_at: null,
+        reader_newest_filed_at: '2026-12-21T11:00:00Z',
+      },
+    ])
+    expect(calls[0].ops).toContainEqual(['eq', 'company_id', COMPANY])
+  })
+
+  it('is done once', async () => {
+    const { supabase, calls } = client(() => ({ data: null, error: null }))
+    await completeBackfill(supabase, connection('m-1'), Date.parse('2026-12-21T12:00:00Z'))
+    expect(calls[0].ops[0]).toEqual(['update', { backfill_completed_at: '2026-12-21T12:00:00.000Z' }])
+    expect(calls[0].ops).toContainEqual(['is', 'backfill_completed_at', null])
   })
 })

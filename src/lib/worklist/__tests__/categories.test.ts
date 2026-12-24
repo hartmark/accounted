@@ -46,6 +46,7 @@ import {
   countFoundPairs,
   countFeedRowsFoldedAway,
   countVerifikatMissingDocument,
+  listReconciliationDue,
   listExpensePayoutsDue,
   listExpensePayoutSuggestions,
   listSkattekontoPaymentDue,
@@ -1198,6 +1199,33 @@ describe('countReconciliationDue', () => {
     enqueue({ error: { message: 'boom' } })
     await expect(countReconciliationDue(supabase, COMPANY, TODAY)).resolves.toBe(0)
   })
+
+  it('names the accounts it counts and the date they should be signed off through', async () => {
+    enqueue({
+      data: [
+        { account_key: `bank:${CASH_A}`, through_date: '2026-07-31', reopened_at: null },
+        { account_key: 'skattekonto', through_date: '2026-06-30', reopened_at: null },
+      ],
+    })
+    enqueue({
+      data: [
+        { id: CASH_A, iban: 'SE1', currency: 'SEK', ledger_account: '1930', is_primary: true, created_at: '2026-01-01' },
+        { id: CASH_B, iban: 'SE2', currency: 'SEK', ledger_account: '1940', is_primary: false, created_at: '2026-01-01' },
+      ],
+    })
+    enqueue({ count: 12 })
+    await expect(listReconciliationDue(supabase, COMPANY, TODAY)).resolves.toEqual({
+      through: '2026-07-31',
+      account_keys: [`bank:${CASH_B}`, 'skattekonto'],
+    })
+  })
+
+  it('names no account before the first sign-off, nor when a read fails', async () => {
+    enqueue({ data: [] })
+    await expect(listReconciliationDue(supabase, COMPANY, TODAY)).resolves.toEqual({ through: '2026-07-31', account_keys: [] })
+    enqueue({ error: { message: 'boom' } })
+    await expect(listReconciliationDue(supabase, COMPANY, TODAY)).resolves.toEqual({ through: '2026-07-31', account_keys: [] })
+  })
 })
 
 describe('listExpensePayoutsDue', () => {
@@ -1222,6 +1250,10 @@ describe('listExpensePayoutsDue', () => {
         debits: [{ account_number: '2820', amount_sek: 1596 }],
         claim_count: 2,
         claim_ids: ['c2', 'c3'],
+        claims: [
+          { id: 'c2', description: '', expense_date: '2026-09-02', amount_sek: 1196, journal_entry_id: null },
+          { id: 'c3', description: '', expense_date: '2026-09-06', amount_sek: 400, journal_entry_id: null },
+        ],
         total_sek: 1596,
         oldest_expense_date: '2026-09-02',
       },
@@ -1232,6 +1264,10 @@ describe('listExpensePayoutsDue', () => {
         debits: [{ account_number: '2893', amount_sek: 1240.1 }],
         claim_count: 2,
         claim_ids: ['c1', 'c4'],
+        claims: [
+          { id: 'c1', description: '', expense_date: '2026-09-03', amount_sek: 1240, journal_entry_id: null },
+          { id: 'c4', description: '', expense_date: '2026-09-07', amount_sek: 0.1, journal_entry_id: null },
+        ],
         // 1240 + 0.1 in öre-safe arithmetic, never 1240.1000000000001.
         total_sek: 1240.1,
         oldest_expense_date: '2026-09-03',
@@ -1265,6 +1301,7 @@ describe('listExpensePayoutsDue', () => {
         debits: [{ account_number: '2820', amount_sek: 400 }],
         claim_count: 1,
         claim_ids: ['c2'],
+        claims: [{ id: 'c2', description: '', expense_date: '2026-09-06', amount_sek: 400, journal_entry_id: null }],
         total_sek: 400,
         oldest_expense_date: '2026-09-06',
       },

@@ -1,5 +1,6 @@
 'use client'
 
+import Link from 'next/link'
 import { Button } from '@/components/ui/button'
 import { StepBar } from '@/components/ui/step-bar'
 import { Badge } from '@/components/ui/badge'
@@ -31,11 +32,21 @@ interface PreviewStepProps {
   error: string | null
   /** Asks for the preview again after a failed load. */
   onRetry: () => void
+  /** The year's årsredovisning, a draft while the year is open; null for a form that prepares none. */
+  draftReportHref: string | null
   onBack: () => void
   onContinue: () => void
 }
 
-export function PreviewStep({ preview, isLoading, error, onRetry, onBack, onContinue }: PreviewStepProps) {
+export function PreviewStep({
+  preview,
+  isLoading,
+  error,
+  onRetry,
+  draftReportHref,
+  onBack,
+  onContinue,
+}: PreviewStepProps) {
   if (isLoading) {
     return (
       <LateReveal className="space-y-3">
@@ -79,7 +90,7 @@ export function PreviewStep({ preview, isLoading, error, onRetry, onBack, onCont
           Året visar vinst och skatten på det som är bokfört blir mer än 0 kr, men ingen
           bolagsskatt (konto 8910) är bokförd. Bokför bolagsskatten, eller de dispositioner som
           sänker den, i dispositionssteget. Varningen hindrar inte att du verkställer.{' '}
-          <button type="button" onClick={onBack} className="underline underline-offset-2 hover:opacity-80">
+          <button type="button" onClick={onBack} className="underline underline-offset-[3px] hover:opacity-80">
             Till dispositionssteget
           </button>
         </p>
@@ -162,7 +173,7 @@ export function PreviewStep({ preview, isLoading, error, onRetry, onBack, onCont
       <section>
         <div className="mb-1 flex items-center gap-2 px-1">
           <h3 className="font-sans text-xs font-medium text-muted-foreground">
-            Bokslutsverifikation: förhandsgranskning
+            Bokslutsverifikat: förhandsgranskning
           </h3>
           <div className="h-px flex-1 bg-border/60" />
         </div>
@@ -177,10 +188,21 @@ export function PreviewStep({ preview, isLoading, error, onRetry, onBack, onCont
         />
       </section>
 
-      <StepBar>
+      <StepBar
+        note={
+          draftReportHref
+            ? 'Året är öppet tills du verkställer bokslutet. Låt gärna en revisor granska utkastet till årsredovisning först.'
+            : undefined
+        }
+      >
         <Button variant="ghost" onClick={onBack}>
           Tillbaka
         </Button>
+        {draftReportHref && (
+          <Button variant="outline" asChild>
+            <Link href={draftReportHref}>Utkast till årsredovisning</Link>
+          </Button>
+        )}
         <Button onClick={onContinue}>
           Nästa: Verkställ
         </Button>

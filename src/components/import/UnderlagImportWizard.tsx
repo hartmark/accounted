@@ -3,6 +3,7 @@
 import { useCallback, useMemo, useRef, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { Card, CardContent } from '@/components/ui/card'
+import { RowFailure } from '@/components/ui/row-failure'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
@@ -24,6 +25,8 @@ import { ACTIVE_COMPANY_CHANGED, noteActiveCompanyChanged } from '@/lib/company/
 import { cn, formatDate } from '@/lib/utils'
 import { DocumentArrowUpIcon, FolderOpenIcon, SpinnerIcon } from '@/components/icons'
 import type { FiscalPeriod } from '@/types'
+import { FIELD_CLASS, FIELD_LINE_CLASS } from '@/components/ui/field-classes'
+import { Checkbox } from '@/components/ui/checkbox'
 import type {
   UnderlagPlan,
   UnderlagPlanCandidate,
@@ -85,6 +88,8 @@ interface ReviewRow extends UnderlagPlanRow {
   /** Free-text reference the user typed for a row the filename could not resolve. */
   manualRef: string
   resolving: boolean
+  /** Why the typed reference found nothing, said under its field (RowFailure). */
+  refFailure: string | null
 }
 
 interface AttachOutcome {
@@ -318,6 +323,7 @@ export default function UnderlagImportWizard({ onBack }: { onBack?: () => void }
             manual: false,
             manualRef: '',
             resolving: false,
+            refFailure: null,
           })),
         )
         setStep('review')
@@ -357,13 +363,6 @@ export default function UnderlagImportWizard({ onBack }: { onBack?: () => void }
 
   const includeAll = useMemo(() => includeAllState(rows), [rows])
   const anySelectable = useMemo(() => rows.some((row) => row.targetId), [rows])
-  // `indeterminate` is a DOM property, not an attribute.
-  const includeAllRef = useCallback(
-    (node: HTMLInputElement | null) => {
-      if (node) node.indeterminate = includeAll === 'some'
-    },
-    [includeAll],
-  )
 
   /**
    * Resolve a reference the user typed for a row whose filename said nothing.
@@ -375,7 +374,7 @@ export default function UnderlagImportWizard({ onBack }: { onBack?: () => void }
       const ref = row.manualRef.trim()
       if (!ref || !plan) return
 
-      updateRow(row.id, { resolving: true })
+      updateRow(row.id, { resolving: true, refFailure: null })
       try {
         // Resolve inside the year THIS PLAN was built against, straight from
         // the server's own echo. Reading live state here would let a row join
@@ -385,12 +384,10 @@ export default function UnderlagImportWizard({ onBack }: { onBack?: () => void }
         const candidates = resolved?.candidates ?? []
 
         if (candidates.length === 0) {
-          toast({
-            title: t('underlag_manual_not_found_title'),
-            description: t('underlag_manual_not_found_body', { ref }),
-            variant: 'destructive',
+          updateRow(row.id, {
+            resolving: false,
+            refFailure: `${t('underlag_manual_not_found_title')}: ${t('underlag_manual_not_found_body', { ref })}`,
           })
-          updateRow(row.id, { resolving: false })
           return
         }
 
@@ -412,11 +409,10 @@ export default function UnderlagImportWizard({ onBack }: { onBack?: () => void }
             : 'ambiguous',
         })
       } catch (err) {
-        updateRow(row.id, { resolving: false })
-        toast({ title: t('underlag_manual_not_found_title'), description: getErrorMessage(err) })
+        updateRow(row.id, { resolving: false, refFailure: `${t('underlag_manual_not_found_title')}: ${getErrorMessage(err)}` })
       }
     },
-    [fetchPlan, plan, t, toast, updateRow],
+    [fetchPlan, plan, t, updateRow],
   )
 
   const runAttach = useCallback(async () => {
@@ -631,15 +627,12 @@ export default function UnderlagImportWizard({ onBack }: { onBack?: () => void }
               <thead>
                 <tr>
                   <th className={cn(TH_CLASS, 'w-10')}>
-                    <input
-                      ref={includeAllRef}
-                      type="checkbox"
-                      className="h-4 w-4 rounded-sm border-border"
-                      checked={includeAll === 'all'}
+                    <Checkbox
+                      checked={includeAll === 'all' ? true : includeAll === 'some' ? 'indeterminate' : false}
                       disabled={!anySelectable || isLoading}
                       aria-label={t('underlag_include_all')}
                       title={t('underlag_include_all')}
-                      onChange={() => setRows((prev) => setIncludeAll(prev, includeAllState(prev) !== 'all'))}
+                      onCheckedChange={() => setRows((prev) => setIncludeAll(prev, includeAllState(prev) !== 'all'))}
                     />
                   </th>
                   <th className={TH_CLASS}>{t('underlag_col_file')}</th>
@@ -651,14 +644,12 @@ export default function UnderlagImportWizard({ onBack }: { onBack?: () => void }
                 {rows.map((row) => (
                   <tr key={row.id} className="hover:bg-secondary/35">
                     <td className={TD_CLASS}>
-                      <input
-                        type="checkbox"
-                        className="h-4 w-4 rounded-sm border-border"
+                      <Checkbox
                         checked={row.selected}
                         disabled={!row.targetId}
                         aria-label={t('underlag_col_include')}
-                        onChange={(e) =>
-                          updateRow(row.id, { selected: e.target.checked })
+                        onCheckedChange={(value) =>
+                          updateRow(row.id, { selected: value === true })
                         }
                       />
                     </td>
@@ -684,7 +675,7 @@ export default function UnderlagImportWizard({ onBack }: { onBack?: () => void }
                           })
                         }
                         onManualRefChange={(value) =>
-                          updateRow(row.id, { manualRef: value })
+                          updateRow(row.id, { manualRef: value, refFailure: null })
                         }
                         onManualRefSubmit={() => resolveManualRef(row)}
                         t={t}
@@ -802,7 +793,7 @@ function TargetCell({
     return (
       <div className="flex items-center gap-2">
         <select
-          className="h-8 rounded-lg px-2 text-[13px] bg-control shadow-raised"
+          className={cn(FIELD_CLASS, FIELD_LINE_CLASS, 'w-auto')}
           value={row.targetId ?? ''}
           aria-label={t('underlag_col_target')}
           onChange={(e) => {
@@ -830,6 +821,7 @@ function TargetCell({
   }
 
   return (
+    <div className="space-y-1">
     <div className="flex items-center gap-2">
       <Input
         value={row.manualRef}
@@ -853,6 +845,8 @@ function TargetCell({
           {t(STATUS_KEY[row.status])}
         </Badge>
       )}
+    </div>
+    <RowFailure>{row.refFailure}</RowFailure>
     </div>
   )
 }

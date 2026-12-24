@@ -59,6 +59,7 @@ import {
   INK3SUF_FROM_INK3R,
 } from './layout'
 import { loadInk3Inputs } from './inputs'
+import { ink3FieldsAwaitingInput } from './presentation'
 import { computeInk3FirstPage } from './first-page'
 import { ink3kWarning, outsideUnderlagWarnings } from './outside-underlag'
 import type {
@@ -73,6 +74,7 @@ import type {
   Ink3Underlag,
 } from './types'
 import { requireFiscalPeriod } from '@/lib/bookkeeping/fiscal-period-row'
+import { readRegisteredFormNotice } from '@/lib/company/registered-form'
 
 /**
  * INK3 underlag (Inkomstdeklaration 3, ideell förening): per-ruta values for
@@ -690,7 +692,7 @@ export function computeInk3Underlag(input: Ink3EngineInput): Ink3EngineResult {
 
   // What the förening has left to fill in.
   const incomplete: string[] = []
-  const waitingFields = [...fields.values()].filter((f) => f.needsInput && filed(f))
+  const waitingFields = ink3FieldsAwaitingInput([...fields.values()], blanketter)
   if (waitingFields.length > 0) {
     incomplete.push(
       `${waitingFields.length} ${waitingFields.length === 1 ? 'ruta behöver' : 'rutor behöver'} din bedömning: konton som är delade eller inte klassade, eller ett belopp som inte kan räknas fram.`,
@@ -780,7 +782,7 @@ export async function generateInk3Underlag(
 
   const table = resolveInk3FieldTable(period.period_end as string)
 
-  const [inputs, closed, preClosing, chartAccounts] = await Promise.all([
+  const [inputs, closed, preClosing, chartAccounts, registeredForm] = await Promise.all([
     loadInk3Inputs(supabase, companyId, fiscalPeriodId),
     generateTrialBalance(supabase, companyId, fiscalPeriodId, { closingEntry: 'include' }),
     generateTrialBalance(supabase, companyId, fiscalPeriodId, { closingEntry: 'exclude-final' }),
@@ -793,6 +795,8 @@ export async function generateInk3Underlag(
         .order('account_number', { ascending: true })
         .range(from, to),
     ),
+    // The register names a form whose return is not INK3 (an aktiebolag set up as an ideell förening).
+    readRegisteredFormNotice(supabase, companyId, settings?.org_number, entityType),
   ])
 
   const input: Ink3EngineInput = {
@@ -842,8 +846,14 @@ export async function generateInk3Underlag(
     accounts: result.accounts,
     totals: result.totals,
     complete: result.complete,
-    warnings: result.warnings,
-    blockers: result.blockers,
+    // The register's form stops the send only where both forms' profiles settle
+    // it; otherwise its text leads the warnings that follow the reasons.
+    warnings: !registeredForm
+      ? result.warnings
+      : registeredForm.stops
+        ? [registeredForm.text, ...result.warnings]
+        : [...result.blockers, registeredForm.text, ...result.warnings.filter((warning) => !result.blockers.includes(warning))],
+    blockers: registeredForm?.stops ? [registeredForm.text, ...result.blockers] : result.blockers,
     resultNotInEquity: result.resultNotInEquity,
   }
 }

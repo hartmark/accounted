@@ -4,7 +4,7 @@ import { createTranslator } from 'next-intl'
 import { describe, expect, it } from 'vitest'
 import type { BankPaymentsTranslator } from '@/lib/payments/orders/failed-payment-reason'
 import { PERMANENT_SIGNING_FAILURES } from '../payment-order-status'
-import { providerCodeText, skipReasonText } from '../payments-client'
+import { providerCodeText, signingFailureText, skipReasonText } from '../payments-client'
 
 /**
  * The bank's refusal codes as sentences: every code the signing screen may
@@ -96,6 +96,25 @@ describe('providerCodeText', () => {
   })
 })
 
+describe('signingFailureText: why a BankID ended unsigned, on a row', () => {
+  const tOf = (locale: 'sv' | 'en') =>
+    createTranslator({ locale, messages: { bank_payments: messages(locale) }, namespace: 'bank_payments' }) as unknown as Parameters<typeof signingFailureText>[0]
+
+  it('says it in a few words when the code has them', () => {
+    expect(signingFailureText(tOf('sv'), 'SCA_FAILED')).toBe('banken angav ingen orsak')
+    expect(signingFailureText(tOf('en'), 'SCA_FAILED')).toBe('the bank gave no reason')
+  })
+
+  it.each(['sv', 'en'] as const)('else as the sign dialog says it, so what the person has to fix is on the row (%s)', (locale) => {
+    expect(signingFailureText(tOf(locale), 'PSU_RIGHTS_MISSING')).toBe(messages(locale).provider_PSU_RIGHTS_MISSING)
+  })
+
+  it('else gives the code, without calling it the bank\'s: it can be Accounted\'s own', () => {
+    expect(signingFailureText(tOf('sv'), 'UNEXPECTED_ERROR')).toBe('kod UNEXPECTED_ERROR')
+    expect(signingFailureText(tOf('en'), 'UNEXPECTED_ERROR')).toBe('code UNEXPECTED_ERROR')
+  })
+})
+
 describe('skipReasonText: why an invoice was left out of a bank payment', () => {
   const tOf = (locale: 'sv' | 'en') =>
     createTranslator({ locale, messages: { bank_payments: messages(locale) }, namespace: 'bank_payments' }) as unknown as BankPaymentsTranslator
@@ -107,10 +126,10 @@ describe('skipReasonText: why an invoice was left out of a bank payment', () => 
 
   it('says how to get one, or where to pay instead, when none is connected', () => {
     expect(skipReasonText(tOf('sv'), 'plusgiro_account_required', null)).toBe(
-      'kan bara betalas från företagets plusgirokonto hos Nordea: koppla det under Inställningar → Kopplingar, eller betala i Nordeas egen app',
+      'kan bara betalas från företagets plusgirokonto hos Nordea: koppla det under Inställningar → Källor, eller betala i Nordeas egen app',
     )
     expect(skipReasonText(tOf('en'), 'plusgiro_account_required', null)).toBe(
-      "can only be paid from the company's PlusGiro account at Nordea: connect it under Settings → Connections, or pay in Nordea's own app",
+      "can only be paid from the company's PlusGiro account at Nordea: connect it under Settings → Sources, or pay in Nordea's own app",
     )
   })
 

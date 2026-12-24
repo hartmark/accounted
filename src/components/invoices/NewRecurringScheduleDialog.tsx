@@ -12,6 +12,7 @@ import {
   DialogTitle,
   holdEscapeWhileUnsaved,
   useEditedSinceOpen,
+  DialogFailure,
 } from '@/components/ui/dialog'
 import { AttnLine } from '@/components/ui/attn-line'
 import { Button } from '@/components/ui/button'
@@ -38,6 +39,7 @@ import { ISO_DATE_RE } from '@/lib/invariants'
 import {
   alignRunDateToDay,
   firstRunDateOnOrAfter,
+  MAX_INTERVAL_MONTHS,
   parseIsoDate,
   projectRunDates,
   runDateAfterEnd,
@@ -65,6 +67,7 @@ import { articleLinePrice } from '@/lib/articles/line-price'
 import { hasDimensionValues } from '@/lib/invoices/editor-payload'
 import { todayIsoStockholm } from '@/lib/dates/iso'
 import { roundOre } from '@/lib/money'
+import { Checkbox } from '@/components/ui/checkbox'
 
 const currencies: readonly Currency[] = CURRENCIES
 
@@ -167,6 +170,8 @@ function NewRecurringScheduleForm({
   // schedule being edited keeps its customer even when it was archived.
   const { customers } = useCustomers({ keepId: schedule?.customer_id })
   const [isSubmitting, setIsSubmitting] = useState(false)
+  // Why the save did not go through (invalid fields or a refusal), beside the buttons (DialogFailure).
+  const [submitFailure, setSubmitFailure] = useState<string | null>(null)
   // Dimension tagging (kostnadsställe/projekt). The pickers render only when
   // company_settings.dimensions_enabled, but the stored bags always round-trip:
   // PATCH replaces the item list wholesale, so an item sent without its bag
@@ -229,7 +234,7 @@ function NewRecurringScheduleForm({
         customer_id: z.string().uuid(t('validation_customer_required')),
         name: z.string().min(1, t('validation_name_required')),
         day_of_month: z.number().int().min(1).max(31),
-        interval_months: z.number().int().min(1).max(12),
+        interval_months: z.number().int().min(1).max(MAX_INTERVAL_MONTHS),
         // First run (create) or next run (edit). The month is what the user
         // is really choosing: it fixes the phase of a quarterly/yearly
         // schedule ("bill in February"). Sent as start_date / next_run_date.
@@ -383,6 +388,7 @@ function NewRecurringScheduleForm({
   const { fields, append, remove } = useFieldArray({ control, name: 'items' })
 
   async function onSubmit(data: FormData) {
+    setSubmitFailure(null)
     setIsSubmitting(true)
     try {
       const { run_date, period_start, end_date, ...restFields } = data
@@ -421,24 +427,17 @@ function NewRecurringScheduleForm({
       toast({ title: schedule ? t('updated_title') : t('created_title') })
       onSaved()
     } catch (err) {
-      toast({
-        title: schedule ? t('update_failed_title') : t('create_failed_title'),
-        description: err instanceof Error ? getUserErrorMessage(err) : undefined,
-        variant: 'destructive',
-      })
+      const title = schedule ? t('update_failed_title') : t('create_failed_title')
+      setSubmitFailure(err instanceof Error ? `${title}: ${getUserErrorMessage(err)}` : title)
     } finally {
       setIsSubmitting(false)
     }
   }
 
-  // Mirror InvoiceEditor: a failed validation must never look like a dead
-  // button. Toast, then scroll the first inline error into view once rendered.
+  // A failed validation must never look like a dead button: the line beside
+  // the buttons says so, then the first inline error scrolls into view once rendered.
   function onInvalidSubmit(_errors: unknown, event?: React.BaseSyntheticEvent) {
-    toast({
-      title: t('validation_toast_title'),
-      description: t('validation_toast_description'),
-      variant: 'destructive',
-    })
+    setSubmitFailure(`${t('validation_toast_title')}: ${t('validation_toast_description')}`)
     const root = (event?.target as HTMLElement | null)?.closest('form')
     setTimeout(() => {
       const firstError = (root ?? document).querySelector('p.text-destructive')
@@ -686,10 +685,11 @@ function NewRecurringScheduleForm({
                       <SelectItem value="3">{t('interval_quarterly')}</SelectItem>
                       <SelectItem value="6">{t('interval_semiannual')}</SelectItem>
                       <SelectItem value="12">{t('interval_yearly')}</SelectItem>
+                      <SelectItem value="24">{t('interval_biennial')}</SelectItem>
                       {/* A non-preset interval (set via API/MCP, e.g. every 2
                           months) must stay selectable so an edit doesn't
                           silently coerce it to a preset. */}
-                      {![1, 3, 6, 12].includes(field.value) && (
+                      {![1, 3, 6, 12, 24].includes(field.value) && (
                         <SelectItem value={String(field.value)}>
                           {t('interval_every_n', { n: field.value })}
                         </SelectItem>
@@ -834,13 +834,12 @@ function NewRecurringScheduleForm({
                 control={control}
                 name="auto_send"
                 render={({ field }) => (
-                  <input
-                    type="checkbox"
+                  <Checkbox
                     id="auto_send"
                     checked={field.value}
-                    onChange={(e) => field.onChange(e.target.checked)}
+                    onCheckedChange={(value) => field.onChange(value === true)}
                     disabled={autoSendBlocked}
-                    className="mt-1 h-4 w-4"
+                    className="mt-1"
                   />
                 )}
               />
@@ -1006,10 +1005,17 @@ function NewRecurringScheduleForm({
               {(accrualOffered || items[index]?.accrue_to_period) && (
                 <div className="col-span-12">
                   <label className="flex min-h-11 items-center gap-2 text-sm sm:min-h-0">
-                    <input
-                      type="checkbox"
-                      className="h-4 w-4"
-                      {...register(`items.${index}.accrue_to_period`)}
+                    <Controller
+                      control={control}
+                      name={`items.${index}.accrue_to_period`}
+                      render={({ field }) => (
+                        <Checkbox
+                          checked={field.value === true}
+                          onCheckedChange={(value) => field.onChange(value === true)}
+                          onBlur={field.onBlur}
+                          ref={field.ref}
+                        />
+                      )}
                     />
                     {t('accrue_label')}
                   </label>
@@ -1136,8 +1142,9 @@ function NewRecurringScheduleForm({
         </CardContent>
       </Card>
 
-      <div className="flex justify-end gap-2">
-        <Button type="button" variant="outline" onClick={onCancel}>
+      <div className="flex flex-wrap items-center justify-end gap-2">
+        {submitFailure && <DialogFailure>{submitFailure}</DialogFailure>}
+        <Button type="button" variant="ghost" onClick={onCancel}>
           {t('cancel')}
         </Button>
         <Button type="submit" disabled={isSubmitting}>

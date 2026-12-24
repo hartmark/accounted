@@ -9,6 +9,9 @@ import {
   DialogHeader,
   DialogTitle,
   DialogFooter,
+  DialogFailure,
+  useDialogFailure,
+  DialogConsequence,
 } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -35,7 +38,7 @@ import { useAccounts } from '@/lib/reference-data/hooks'
 import { invalidateReferenceData } from '@/lib/reference-data/invalidate'
 import { getErrorMessage } from '@/lib/errors/get-error-message'
 import { SpinnerIcon } from '@/components/icons'
-import { formatDate } from '@/lib/utils'
+import { formatAmount, formatDate } from '@/lib/utils'
 import { formatVoucher } from '@/lib/bookkeeping/voucher-series-resolver'
 import {
   changeCorrectionLineAccount,
@@ -65,6 +68,7 @@ interface Props {
 export default function CorrectionEntryDialog({ entry, open, onOpenChange, onCorrected }: Props) {
   const { toast } = useToast()
   const t = useTranslations('journal_detail')
+  const tCommon = useTranslations('common')
   // The full chart (deactivated rows included) comes from the session cache
   // (lib/reference-data); only the static BAS catalogue is loaded per open,
   // and it is module-cached after the first time.
@@ -89,6 +93,8 @@ export default function CorrectionEntryDialog({ entry, open, onOpenChange, onCor
   const [originalLock, setOriginalLock] = useState<'locked' | 'closed' | null>(null)
   const originalLocked = originalLock !== null
   const [isSubmitting, setIsSubmitting] = useState(false)
+  // A refused ändringsverifikat says so in the footer in front (DialogFailure), never in a toast.
+  const [dialogFailure, setDialogFailure] = useDialogFailure(open)
   // Non-null when the server refused with CORRECTION_CHAIN_TOO_DEEP: holds the
   // reported chain depth and opens the bypass confirm ("Rätta ändå").
   const [deepChainDepth, setDeepChainDepth] = useState<number | null>(null)
@@ -257,6 +263,7 @@ export default function CorrectionEntryDialog({ entry, open, onOpenChange, onCor
       setNegatesOriginal(true)
       return
     }
+    setDialogFailure(null)
     setIsSubmitting(true)
     try {
       const apiLines = lines.map((l) => ({
@@ -314,11 +321,11 @@ export default function CorrectionEntryDialog({ entry, open, onOpenChange, onCor
       const correctedId = result.data?.corrected?.id
 
       toast({
-        title: 'Ändringsverifikation skapad',
-        description: 'Storno och rättelse har bokförts.',
+        title: t('correction_done_title'),
+        description: t('correction_done_description'),
         action: correctedId ? (
           <Button variant="outline" asChild>
-            <Link href={`/bookkeeping/${correctedId}`}>Visa rättelsen</Link>
+            <Link href={`/bookkeeping/${correctedId}`}>{t('recordate_show_correction')}</Link>
           </Button>
         ) : undefined,
       })
@@ -326,11 +333,7 @@ export default function CorrectionEntryDialog({ entry, open, onOpenChange, onCor
       onCorrected()
     } catch (err) {
       const anyErr = err as { body?: unknown; status?: number }
-      toast({
-        title: 'Kunde inte spara ändringsverifikation',
-        description: getErrorMessage(anyErr.body ?? err, { context: 'journal_entry', statusCode: anyErr.status }),
-        variant: 'destructive',
-      })
+      setDialogFailure(`${t('correction_failed')}: ${getErrorMessage(anyErr.body ?? err, { context: 'journal_entry', statusCode: anyErr.status })}`)
     } finally {
       setIsSubmitting(false)
     }
@@ -343,24 +346,11 @@ export default function CorrectionEntryDialog({ entry, open, onOpenChange, onCor
           {/* Convention 7: the how-it-works copy lives behind the "?", not in
               the dialog flow. */}
           <div className="flex items-center gap-2">
-            <DialogTitle>Skapa ändringsverifikation</DialogTitle>
+            <DialogTitle>{t('correction_title')}</DialogTitle>
             <RattelseExplainer>
-              <p>
-                Här skapas automatiskt en stornoverifikation som nollställer
-                originalet och en ny verifikation med dina rättade uppgifter.
-                Stornon bokförs på originalets datum, rättelsen på det datum du
-                anger: samma som originalets om du inte ändrar det.
-              </p>
-              <p>
-                Spårbarheten ligger i stornokedjan: originalet,
-                stornoverifikationen och ändringsverifikationen förblir synliga
-                i bokföringen och länkade till varandra.
-              </p>
-              <p>
-                Tar du bort ett konto ur de rättade raderna nollställs det
-                (stornon återför det). Vill du bara återföra hela verifikatet
-                utan att ersätta det, använd Återför (storno) istället.
-              </p>
+              <p>{t('correction_help_how')}</p>
+              <p>{t('correction_help_trace')}</p>
+              <p>{t('correction_help_remove_account', { reverse: t('reverse_action') })}</p>
             </RattelseExplainer>
           </div>
         </DialogHeader>
@@ -368,7 +358,7 @@ export default function CorrectionEntryDialog({ entry, open, onOpenChange, onCor
         {/* Original entry metadata: lines live inside CorrectionPreview below */}
         <div className="space-y-1">
           <div className="flex items-center gap-2 text-sm text-muted-foreground flex-wrap">
-            <span className="text-muted-foreground">Original</span>
+            <span className="text-muted-foreground">{t('recordate_original')}</span>
             <span className="font-mono">{formatVoucher(entry)}</span>
             <span className="tabular-nums">{formatDate(entry.entry_date)}</span>
           </div>
@@ -382,7 +372,7 @@ export default function CorrectionEntryDialog({ entry, open, onOpenChange, onCor
             the auto text; editable so a header named after the wrong account
             is not echoed on the correction (issue #1031). */}
         <div className="space-y-1">
-          <Label htmlFor="correction-description">Verifikationstext</Label>
+          <Label htmlFor="correction-description">{t('correct_metadata_text_label')}</Label>
           <Input
             id="correction-description"
             value={description}
@@ -392,10 +382,7 @@ export default function CorrectionEntryDialog({ entry, open, onOpenChange, onCor
             // description, and replay masking covers values, not attributes.
             className="ph-no-capture"
           />
-          <p className="text-xs text-muted-foreground">
-            Texten på den nya verifikationen. Ändra den om originalets beskrivning inte längre
-            stämmer, till exempel när rättelsen byter konto.
-          </p>
+          <p className="text-xs text-muted-foreground">{t('correction_text_hint')}</p>
         </div>
 
         {/* The rättelse's date: the storno keeps the original's (crm#1368), or
@@ -424,7 +411,7 @@ export default function CorrectionEntryDialog({ entry, open, onOpenChange, onCor
         {/* Corrected lines (editable) */}
         <div className="space-y-2">
           <div className="space-y-1">
-            <p className="text-sm font-medium">Rättade rader</p>
+            <p className="text-sm font-medium">{t('correction_lines_label')}</p>
             <p className="text-xs text-muted-foreground">
               {t('correction_lines_hint', { voucher: formatVoucher(entry) })}
             </p>
@@ -460,35 +447,33 @@ export default function CorrectionEntryDialog({ entry, open, onOpenChange, onCor
             accountsDisabled={accountsStatus !== 'ready'}
             header={false}
             labels={{
-              account: 'Konto',
-              description: 'Beskrivning',
-              debit: 'Debet',
-              credit: 'Kredit',
-              addRow: 'Lägg till rad',
-              removeRow: 'Ta bort rad',
+              account: t('correction_line_account'),
+              description: t('correction_line_description'),
+              debit: t('correction_line_debit'),
+              credit: t('correction_line_credit'),
+              addRow: t('correction_line_add'),
+              removeRow: t('correction_line_remove'),
             }}
           />
 
           {/* Balance summary */}
-          <div className="flex justify-end gap-6 text-sm pt-2 border-t">
+          <div className="flex justify-end gap-6 text-sm pt-2 border-t-hairline">
             <div>
-              <span className="text-muted-foreground mr-2">Debet:</span>
+              <span className="text-muted-foreground mr-2">{t('correction_line_debit')}:</span>
               <span className={!isBalanced ? 'text-destructive font-medium' : 'font-medium'}>
-                {roundedDebit.toLocaleString('sv-SE', { minimumFractionDigits: 2 })}
+                {formatAmount(roundedDebit)}
               </span>
             </div>
             <div>
-              <span className="text-muted-foreground mr-2">Kredit:</span>
+              <span className="text-muted-foreground mr-2">{t('correction_line_credit')}:</span>
               <span className={!isBalanced ? 'text-destructive font-medium' : 'font-medium'}>
-                {roundedCredit.toLocaleString('sv-SE', { minimumFractionDigits: 2 })}
+                {formatAmount(roundedCredit)}
               </span>
             </div>
           </div>
 
           {!isBalanced && roundedDebit + roundedCredit > 0 && (
-            <p className="text-sm text-destructive">
-              Debet och kredit måste vara lika och större än 0.
-            </p>
+            <p className="text-sm text-destructive">{t('correction_unbalanced')}</p>
           )}
 
           {linesNegateOriginal && (
@@ -496,7 +481,7 @@ export default function CorrectionEntryDialog({ entry, open, onOpenChange, onCor
               {t('negates_original_inline', { voucher: formatVoucher(entry) })}{' '}
               <button
                 type="button"
-                className="underline underline-offset-4"
+                className="underline underline-offset-[3px]"
                 onClick={() => setLines(originalToCorrectionLines(originalLines))}
               >
                 {t('negates_original_reset')}
@@ -506,14 +491,20 @@ export default function CorrectionEntryDialog({ entry, open, onOpenChange, onCor
         </div>
 
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isSubmitting}>
-            Avbryt
+          {dialogFailure ? (
+            <DialogFailure>{dialogFailure}</DialogFailure>
+          ) : (
+            <DialogConsequence>{t('correction_pair_consequence', { voucher: formatVoucher(entry) })}</DialogConsequence>
+          )}
+          <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={isSubmitting}>
+            {tCommon('cancel')}
           </Button>
           <Button
             onClick={() => handleSubmit()}
             disabled={!isBalanced || !hasValidLines || (entryDate.length === 0 && !originalLocked) || isSubmitting}
+            loading={isSubmitting}
           >
-            {isSubmitting ? 'Skapar...' : 'Skapa ändringsverifikation'}
+            {isSubmitting ? t('correction_creating') : t('correction_title')}
           </Button>
         </DialogFooter>
 
@@ -529,7 +520,12 @@ export default function CorrectionEntryDialog({ entry, open, onOpenChange, onCor
               {t('deep_chain_body', { depth: deepChainDepth ?? 3 })}
             </p>
             <DialogFooter>
-              <Button variant="outline" onClick={() => setDeepChainDepth(null)} disabled={isSubmitting}>
+              {dialogFailure ? (
+                <DialogFailure>{dialogFailure}</DialogFailure>
+              ) : (
+                <DialogConsequence>{t('correction_pair_consequence', { voucher: formatVoucher(entry) })}</DialogConsequence>
+              )}
+              <Button variant="ghost" onClick={() => setDeepChainDepth(null)} disabled={isSubmitting}>
                 {t('deep_chain_cancel')}
               </Button>
               <Button
@@ -554,7 +550,12 @@ export default function CorrectionEntryDialog({ entry, open, onOpenChange, onCor
               {t('negates_original_body', { voucher: formatVoucher(entry) })}
             </p>
             <DialogFooter>
-              <Button variant="outline" onClick={() => setNegatesOriginal(false)} disabled={isSubmitting}>
+              {dialogFailure ? (
+                <DialogFailure>{dialogFailure}</DialogFailure>
+              ) : (
+                <DialogConsequence>{t('correction_pair_consequence', { voucher: formatVoucher(entry) })}</DialogConsequence>
+              )}
+              <Button variant="ghost" onClick={() => setNegatesOriginal(false)} disabled={isSubmitting}>
                 {t('negates_original_cancel')}
               </Button>
               <Button

@@ -15,7 +15,7 @@ import {
   ExclamationTriangleIcon,
   InformationCircleIcon,
 } from '@/components/icons'
-import { formatCurrency, formatRowAmount } from '@/lib/utils'
+import { cn, formatCurrency, formatRowAmount } from '@/lib/utils'
 import { roundOre } from '@/lib/money'
 import { isFiscalYear } from '@/lib/invariants/fiscal-year'
 import { egenavgiftReducedBornUpTo, type EgenavgiftCategory } from '@/lib/bokslut/enskild-firma/egenavgifter-calculator'
@@ -25,6 +25,7 @@ import { NE_SIDA2_FIELD_CODES, type NeSida2Ruta } from '@/lib/reports/ne-bilaga/
 import { EF_NE_BOOKED_ROWS, EF_NE_PENSION_ROWS, type EfDeclarationItem, type EfNeRutor, type EfOvrigUppgift } from '@/lib/bokslut/enskild-firma/types'
 import type { EfFondState } from '@/lib/bokslut/enskild-firma/periodiseringsfond-ef'
 import { getErrorMessage as getUserErrorMessage } from '@/lib/errors/get-error-message'
+import { FIELD_CLASS, FIELD_LINE_CLASS } from '@/components/ui/field-classes'
 
 interface EfDeclarationSectionProps {
   fiscalPeriodId: string
@@ -73,6 +74,8 @@ interface EfPreviewResponse {
   rutor?: EfNeRutor
   ovrigaUppgifter?: EfOvrigUppgift[]
   warnings?: string[]
+  registeredForm?: { text: string; stops: boolean } | null
+  sruBlockers?: string[]
   egenavgiftCategory?: EfDeclarationFigures['egenavgiftCategory']
   ink1?: EfDeclarationFigures['ink1']
   postedEntryCount: number
@@ -301,7 +304,11 @@ export function EfDeclarationSection({
       </span>
     )
   }
-  const previewWarnings = preview?.warnings ?? []
+  // The register's form is shown on its own above the figures, not again among the notes.
+  const registeredFormText = preview?.registeredForm?.text ?? null
+  const previewWarnings = (preview?.warnings ?? []).filter((w) => w !== registeredFormText)
+  const sruBlockers = (preview?.sruBlockers ?? []).filter((b) => b !== registeredFormText)
+  const sruRefused = (preview?.sruBlockers?.length ?? 0) > 0
   const noPostedEntries = preview ? preview.postedEntryCount === 0 : false
   // Until the owner chooses, the select shows the category the server used:
   // the birth year's row in Skatteverket's table, else full.
@@ -374,7 +381,7 @@ export function EfDeclarationSection({
                 <Label htmlFor="ne-arsbokslut" className="text-xs">{t('arsbokslut_label')}</Label>
                 <select
                   id="ne-arsbokslut"
-                  className="rounded-lg h-9 text-sm px-2 w-full bg-control shadow-raised"
+                  className={cn(FIELD_CLASS, FIELD_LINE_CLASS)}
                   value={overrides.arsbokslut}
                   onChange={(e) => update('arsbokslut', e.target.value as EfOverrideInputs['arsbokslut'])}
                 >
@@ -388,7 +395,7 @@ export function EfDeclarationSection({
                 <Label htmlFor="ne-uppdragstagare" className="text-xs">{t('uppdragstagare_label')}</Label>
                 <select
                   id="ne-uppdragstagare"
-                  className="rounded-lg h-9 text-sm px-2 w-full bg-control shadow-raised"
+                  className={cn(FIELD_CLASS, FIELD_LINE_CLASS)}
                   value={overrides.uppdragstagare}
                   onChange={(e) => update('uppdragstagare', e.target.value as EfOverrideInputs['uppdragstagare'])}
                 >
@@ -406,7 +413,7 @@ export function EfDeclarationSection({
               <Label htmlFor="ne-egenavgift-category" className="text-xs">{t('category_label')}</Label>
               <select
                 id="ne-egenavgift-category"
-                className="rounded-lg h-9 text-sm px-2 w-full bg-control shadow-raised"
+                className={cn(FIELD_CLASS, FIELD_LINE_CLASS)}
                 value={overrides.category || usedCategory?.category || 'full'}
                 onChange={(e) => update('category', e.target.value as EgenavgiftCategory)}
               >
@@ -572,6 +579,16 @@ export function EfDeclarationSection({
         </CardContent>
       </Card>
 
+      {/* The register names another form: the figures follow the enskild firma's rules (registered-form.ts). */}
+      {registeredFormText && (
+        <Card>
+          <CardContent className="flex items-start gap-3">
+            <ExclamationTriangleIcon className="h-4 w-4 mt-0.5 text-attn shrink-0" />
+            <p className="text-sm">{registeredFormText}</p>
+          </CardContent>
+        </Card>
+      )}
+
       {/* Top-level input warnings (e.g. missing kapitalunderlag) */}
       {inputWarnings.map((w, i) => (
         <Card key={i}>
@@ -722,16 +739,29 @@ export function EfDeclarationSection({
             Importera filen blanketter.sru i Skatteverkets e-tjänst Inkomstdeklaration 1 under Bilagor, Enskild näringsverksamhet (NE), och fyll där i resten av sidan 2 med beloppen ovan.
           </p>
         </CardHeader>
-        <CardContent>
-          <Button asChild variant="outline">
-            <Link
-              href={`/api/reports/ne-bilaga?period_id=${fiscalPeriodId}&format=sru`}
-              prefetch={false}
-            >
+        <CardContent className="space-y-2">
+          {/* Refused while the NE-bilaga has reasons, as on its own page: the link would answer 422. */}
+          {sruRefused ? (
+            <Button variant="outline" disabled>
               <DocumentArrowDownIcon className="mr-2 h-4 w-4" />
               Ladda ner NE-bilaga (SRU)
-            </Link>
-          </Button>
+            </Button>
+          ) : (
+            <Button asChild variant="outline">
+              <Link
+                href={`/api/reports/ne-bilaga?period_id=${fiscalPeriodId}&format=sru`}
+                prefetch={false}
+              >
+                <DocumentArrowDownIcon className="mr-2 h-4 w-4" />
+                Ladda ner NE-bilaga (SRU)
+              </Link>
+            </Button>
+          )}
+          {sruBlockers.map((b, i) => (
+            <p key={i} className="text-sm text-destructive">
+              {b}
+            </p>
+          ))}
         </CardContent>
       </Card>
     </div>

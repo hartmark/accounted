@@ -3,14 +3,14 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import { useLocale, useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogConsequence, DialogContent, DialogDescription, DialogFailure, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import { AttnLine } from '@/components/ui/attn-line'
 import { useDecidesUsageCharge } from '@/components/settings/use-decides-usage-charge'
 import { getErrorMessage, type ErrorLocale } from '@/lib/errors/get-error-message'
 import { useFormat } from '@/lib/hooks/use-format'
-import { formatCurrency } from '@/lib/utils'
+import { formatCurrency, formatMonth } from '@/lib/utils'
 import {
   fetchPaymentPacks,
   PaymentsClientError,
@@ -28,7 +28,7 @@ const MESSAGE_MAX = 2000
 
 /** "oktober" for 2026-10, in the person's language. */
 export function usageMonthName(period: string, locale: string): string {
-  return new Date(`${period}-15T12:00:00Z`).toLocaleDateString(locale, { month: 'long', timeZone: 'UTC' })
+  return formatMonth(`${period}-15`, locale)
 }
 
 /**
@@ -138,9 +138,21 @@ export function RequestMorePaymentsDialog({
                 </label>
               </>
             )}
-            {error && <AttnLine>{error}</AttnLine>}
             <DialogFooter>
-              <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
+              {error ? (
+                <DialogFailure>{error}</DialogFailure>
+              ) : (
+                <DialogConsequence>
+                  {!offer
+                    ? t('ask_support_consequence')
+                    : decides
+                      ? t('open_consequence')
+                      : byraName
+                        ? t('ask_byra_consequence', { byra: byraName })
+                        : t('ask_deciders_consequence')}
+                </DialogConsequence>
+              )}
+              <Button type="button" variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>
                 {t('cancel')}
               </Button>
               <Button type="submit" loading={busy} disabled={busy || !valid}>
@@ -256,7 +268,7 @@ export function BuyPaymentPacksDialog({
       <div className="space-y-4">
         <AttnLine>{t('buy_unavailable')}</AttnLine>
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)}>
+          <Button onClick={() => onOpenChange(false)}>
             {t('close')}
           </Button>
         </DialogFooter>
@@ -299,9 +311,9 @@ export function BuyPaymentPacksDialog({
             {direction === 'keep' && view.scheduled && <p>{t('buy_effect_keep', { packs: view.scheduled.packs })}</p>}
           </div>
         )}
-        {error && <AttnLine>{error}</AttnLine>}
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
+          {error && <DialogFailure>{error}</DialogFailure>}
+          <Button type="button" variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>
             {t('cancel')}
           </Button>
           <Button type="submit" loading={busy} disabled={busy || !direction}>

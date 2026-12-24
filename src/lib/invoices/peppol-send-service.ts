@@ -45,6 +45,7 @@ import { ensureInvoiceNumber, invoiceNumberingFailure } from '@/lib/invoices/ens
 import { invoiceLacksCustomer } from '@/lib/invoices/invoice-customer'
 import {
   finishIssuedInvoice,
+  issueStandingRefusal,
   markInvoiceSentAndBook,
   restoreUnbookedDraft,
   type MarkSentAndBookResult,
@@ -53,6 +54,7 @@ import { noFiscalYearMessages } from '@/lib/invoices/no-fiscal-year-messages'
 import { isBookkeepingError } from '@/lib/bookkeeping/errors'
 import { hasRequiredInvoicePaymentAccount } from '@/lib/cash-accounts/invoice-payment-accounts'
 import { snapshotInvoicePayee } from '@/lib/invoices/invoice-payee'
+import { renewPaymentLinkOfEarlierTry } from '@/lib/extensions/payment-links'
 import {
   PEPPOL_BIS_BILLING_INVOICE_DOCUMENT_TYPE_ID,
   PEPPOL_BIS_BILLING_PROFILE_ID,
@@ -513,6 +515,12 @@ export async function sendInvoiceViaPeppol(
   const document = generated
 
   if (dryRun) {
+    // A verifikat already posted for the draft: the issue step refuses it
+    // (submitStagedDocument), so the dry run answers the same.
+    if (wasDraft) {
+      const standing = await issueStandingRefusal(supabase, companyId, invoice, company, false, log)
+      if (standing) return refuse(standing.code, standing.details ? { details: standing.details } : {})
+    }
     return {
       ok: true,
       dryRun: true,
@@ -735,7 +743,9 @@ async function submitStagedDocument(args: {
     // dimension value, a locked period) submits nothing and leaves the draft,
     // so the buyer never holds an invoice the ledger does not have.
     let issued: Extract<MarkSentAndBookResult, { ok: true }> | null = null
+    let linkFailures: Awaited<ReturnType<typeof renewPaymentLinkOfEarlierTry>> = []
     if (wasDraft) {
+      linkFailures = await renewPaymentLinkOfEarlierTry(supabase, companyId, userId, invoice, log)
       const issue = await markInvoiceSentAndBook({ supabase, companyId, userId, invoice, settings: company, log })
       if (!issue.ok) {
         if (isBookkeepingError(issue.bookingError)) {
@@ -924,6 +934,7 @@ async function submitStagedDocument(args: {
     // recorded, invoice.sent).
     const partialFailures = issued
       ? [
+          ...linkFailures,
           ...issued.partialFailures,
           ...(await finishIssuedInvoice({
             supabase,
@@ -1038,6 +1049,9 @@ export async function getInvoicePeppolReadiness(
         blockers.push(blocker('INVOICE_SEND_PAYMENT_ACCOUNT_MISSING', { field: 'company.payment_accounts' }))
       }
     }
+    // A verifikat already posted for the draft, which the issue step refuses.
+    const standing = await issueStandingRefusal(supabase, companyId, invoice, company, false, ctx.log)
+    if (standing) blockers.push(blocker(standing.code))
   }
 
   // The files the e-faktura would carry (crm#1545), checked on the stored

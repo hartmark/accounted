@@ -8,9 +8,11 @@ import type { SkattekontoPaymentWarning } from '@/lib/payments/orders/prepare-sk
 import { skattekontoOrdersDuplicates } from '@/lib/payments/orders/skattekonto-day'
 import { isBankConfirming, isKeptInStoppedSigning, isSignableAgain, PAYMENT_ORDER_STATUSES } from '@/lib/payments/orders/status'
 import { todayIsoStockholm } from '@/lib/dates/iso'
+import { MADE_AT_BANK_PRODUCT } from '@/lib/payments/northmill/transfer-capabilities'
 import { INVOICE_DOCUMENT_COLUMNS } from '@/lib/payments/orders/invoice-document'
 import { secondSignatureHere, secondSignatureViaApi } from '@/lib/payments/orders/second-signature'
 import { latestApprovalNotes } from '@/lib/payments/orders/approval-note'
+import { paymentOrderEndings, type PaymentOrderEnding } from '@/lib/payments/orders/order-ending'
 import { openSupplierCreditsOrNone } from '@/lib/supplier-invoices/open-credits'
 
 const PrepareSchema = z.object({
@@ -40,6 +42,9 @@ const PrepareSchema = z.object({
  * dialog to name before the BankID starts.
  * approval_note: on an order approved through the API on behalf of a person in
  * the caller's own system, who that was, from its latest approval (approval-note.ts).
+ * cancelled_by, last_signing_failure: who cancelled a cancelled order, and how
+ * the order's latest BankID ended when it ended unsigned, from its history
+ * (order-ending.ts); absent when the history does not say.
  */
 export const GET = withRouteContext('payment_orders.list', async (request, { supabase, companyId, log }) => {
   const url = new URL(request.url)
@@ -58,9 +63,10 @@ export const GET = withRouteContext('payment_orders.list', async (request, { sup
   let query = supabase
     .from('payment_orders')
     .select(
-      `id, purpose, supplier_invoice_id, salary_run_id, employee_id, batch_id, status, amount, currency, requested_execution_date, cash_account_id, payee_type, payee_bankgiro, payee_plusgiro, payee_clearing, payee_account, payee_iban, payee_name, payee_source, payee_check, reference_type, reference, counter_account, end_to_end_id, provider, provider_payment_id, provider_status, provider_status_at, provider_error_code, provider_error_message, create_started_at, outcome_unknown_at, fx_total_amount, fx_fee, approved_by, approved_at, submitted_at, signed_at, executed_at, cancelled_at, matched_at, created_at, updated_at, supplier_invoice:supplier_invoices(supplier_invoice_number, supplier:suppliers(name), ${INVOICE_DOCUMENT_COLUMNS})`,
+      `id, purpose, transfer_snapshot, supplier_invoice_id, salary_run_id, employee_id, batch_id, status, amount, currency, requested_execution_date, cash_account_id, payee_type, payee_bankgiro, payee_plusgiro, payee_clearing, payee_account, payee_iban, payee_name, payee_source, payee_check, reference_type, reference, counter_account, end_to_end_id, provider, provider_payment_id, provider_payment_product, provider_status, provider_status_at, provider_error_code, provider_error_message, create_started_at, outcome_unknown_at, fx_total_amount, fx_fee, approved_by, approved_at, submitted_at, signed_at, executed_at, cancelled_at, matched_credit_transaction_id, matched_at, created_at, updated_at, supplier_invoice:supplier_invoices(supplier_invoice_number, supplier:suppliers(name), ${INVOICE_DOCUMENT_COLUMNS})`,
     )
     .eq('company_id', companyId)
+    .is('archived_at', null)
     .order('created_at', { ascending: false })
     .limit(200)
   if (statuses.length) query = query.in('status', statuses)
@@ -128,12 +134,29 @@ export const GET = withRouteContext('payment_orders.list', async (request, { sup
   } catch (err) {
     log.warn('payment orders list: approval notes not read', { reason: (err as { message?: string })?.message })
   }
+  // Who cancelled an order and how its latest BankID ended unsigned, from its
+  // history (order-ending.ts). Advisory: a failed read leaves the line out, never the list.
+  let endings = new Map<string, PaymentOrderEnding>()
+  try {
+    endings = await paymentOrderEndings(supabase, companyId, rows)
+  } catch (err) {
+    log.warn('payment orders list: history not read', { reason: (err as { message?: string })?.message })
+  }
   return NextResponse.json({
     data: listed.map(({ row, ...flags }) => {
-      const { provider_payment_id: _bankPaymentId, ...r } = row
+      const { provider_payment_id: _bankPaymentId, provider_payment_product: product, ...r } = row
       const possible = duplicates.get(row.id)
       const note = approvalNotes.get(row.id)
-      return { ...r, ...flags, ...(possible ? { possible_duplicates: possible } : {}), ...(note ? { approval_note: note } : {}) }
+      const ending = endings.get(row.id)
+      return {
+        ...r,
+        ...flags,
+        made_at_bank: product === MADE_AT_BANK_PRODUCT,
+        ...(possible ? { possible_duplicates: possible } : {}),
+        ...(note ? { approval_note: note } : {}),
+        ...(ending?.cancelled_by ? { cancelled_by: ending.cancelled_by } : {}),
+        ...(ending?.last_signing_failure ? { last_signing_failure: ending.last_signing_failure } : {}),
+      }
     }),
   })
 })

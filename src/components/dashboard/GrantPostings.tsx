@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation'
 import { useTranslations } from 'next-intl'
 import { BoltIcon } from '@/components/icons'
 import { Badge } from '@/components/ui/badge'
+import { RowFailure } from '@/components/ui/row-failure'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { useToast } from '@/components/ui/use-toast'
@@ -86,16 +87,23 @@ export function GrantPostings({ review, onChanged }: { review: GrantReview; onCh
   const [undoing, setUndoing] = useState<GrantPosting | null>(null)
   const [revoking, setRevoking] = useState<RuleSummary | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
+  const [actionFailure, setActionFailure] = useState<string | null>(null)
   const rules = useMemo(() => rulesOf(postings), [postings])
 
+  /** Why an action failed, as one sentence: a confirm says it in its footer. */
+  function reason(json: Record<string, unknown>, status: number): string {
+    return `${t('grant_action_failed')}: ${getErrorMessage(json, { statusCode: status })}`
+  }
+
+  // A review or pause that failed says so under their buttons (RowFailure), never in a toast.
   function fail(json: Record<string, unknown>, status: number) {
-    toast({ title: t('grant_action_failed'), description: getErrorMessage(json, { statusCode: status }), variant: 'destructive' })
+    setActionFailure(reason(json, status))
   }
 
   async function undo(p: GrantPosting) {
     if (!p.transaction_id) return
     const res = await post(`/api/transactions/${p.transaction_id}/uncategorize`)
-    if (!res.ok) return fail(res.json, res.status)
+    if (!res.ok) return reason(res.json, res.status)
     setPostings((prev) => prev.map((x) => (x.use_id === p.use_id ? { ...x, entry_status: 'reversed' } : x)))
     toast({ title: t('grant_undone_toast') })
     router.refresh()
@@ -103,15 +111,15 @@ export function GrantPostings({ review, onChanged }: { review: GrantReview; onCh
 
   async function revoke(rule: RuleSummary) {
     const staged = await post(`/api/grants/${rule.grant_id}/revoke`)
-    if (!staged.ok) return fail(staged.json, staged.status)
+    if (!staged.ok) return reason(staged.json, staged.status)
     const operationId = (staged.json.data as { operation_id?: string } | undefined)?.operation_id
-    if (!operationId) return fail(staged.json, 500)
+    if (!operationId) return reason(staged.json, 500)
     const committed = await post(`/api/pending-operations/${operationId}/commit`)
     if (committed.status === 403) {
       toast({ title: t('grant_revoke_waits_toast') })
       return
     }
-    if (!committed.ok) return fail(committed.json, committed.status)
+    if (!committed.ok) return reason(committed.json, committed.status)
     setPostings((prev) =>
       prev.map((x) => (x.grant_id === rule.grant_id ? { ...x, grant_revoked_at: new Date().toISOString() } : x)),
     )
@@ -120,6 +128,7 @@ export function GrantPostings({ review, onChanged }: { review: GrantReview; onCh
   }
 
   async function markReviewed() {
+    setActionFailure(null)
     setBusy('review')
     try {
       const res = await post('/api/grants/review', { use_ids: postings.map((p) => p.use_id) })
@@ -133,6 +142,7 @@ export function GrantPostings({ review, onChanged }: { review: GrantReview; onCh
   }
 
   async function togglePause() {
+    setActionFailure(null)
     setBusy('pause')
     try {
       const res = await post('/api/grants/pause', { paused: !paused })
@@ -161,7 +171,7 @@ export function GrantPostings({ review, onChanged }: { review: GrantReview; onCh
                 {p.journal_entry_id && p.voucher && (
                   <>
                     {' · '}
-                    <Link href={`/bookkeeping/${p.journal_entry_id}`} className="underline-offset-2 hover:underline">
+                    <Link href={`/bookkeeping/${p.journal_entry_id}`} className="underline-offset-[3px] hover:underline">
                       {p.voucher}
                     </Link>
                   </>
@@ -230,6 +240,7 @@ export function GrantPostings({ review, onChanged }: { review: GrantReview; onCh
         <Button variant="ghost" loading={busy === 'pause'} disabled={busy !== null} onClick={() => void togglePause()}>
           {paused ? t('grant_resume_all') : t('grant_pause_all')}
         </Button>
+        <RowFailure className="basis-full">{actionFailure}</RowFailure>
       </div>
 
       <ConfirmDialog
@@ -238,9 +249,7 @@ export function GrantPostings({ review, onChanged }: { review: GrantReview; onCh
         title={t('grant_undo_title')}
         description={undoing ? t('grant_undo_description', { voucher: undoing.voucher ?? '', counterparty: undoing.counterparty_label }) : undefined}
         confirmLabel={t('grant_undo')}
-        onConfirm={async () => {
-          if (undoing) await undo(undoing)
-        }}
+        onConfirm={async () => (undoing ? await undo(undoing) : undefined)}
       />
       <ConfirmDialog
         open={revoking !== null}
@@ -249,9 +258,7 @@ export function GrantPostings({ review, onChanged }: { review: GrantReview; onCh
         description={revoking ? t('grant_revoke_description', { counterparty: revoking.counterparty_label }) : undefined}
         confirmLabel={t('grant_revoke')}
         destructive
-        onConfirm={async () => {
-          if (revoking) await revoke(revoking)
-        }}
+        onConfirm={async () => (revoking ? await revoke(revoking) : undefined)}
       />
     </div>
   )

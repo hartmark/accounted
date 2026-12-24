@@ -19,12 +19,13 @@ import { settleInvoicePayment } from '@/lib/invoices/settle-invoice-payment'
 import { recordManualInvoiceDelivery } from '@/lib/invoices/invoice-deliveries'
 import { renderInvoicePdfBuffer } from '@/lib/invoices/render-invoice-pdf'
 import { standingSaleOf } from '@/lib/invoices/book-invoice-deferred'
-import { snapshotInvoicePayee } from '@/lib/invoices/invoice-payee'
+import { snapshotInvoicePayee, type PrintedDefaultPayee } from '@/lib/invoices/invoice-payee'
 import { invoicePdfFilename } from '@/lib/invoices/pdf-filename'
 import { invoiceRequiresPaymentAccount } from '@/lib/cash-accounts/invoice-payment-accounts'
 import { issuable, type IssueRefusal } from '@/lib/invoices/issuable'
+import { renewPaymentLinkOfEarlierTry } from '@/lib/extensions/payment-links'
 import { invoiceLacksCustomer } from '@/lib/invoices/invoice-customer'
-import { unlinkedVerifikatRefusal } from '@/lib/invoices/unlinked-verifikat'
+import { unlinkedVerifikatRefusal, type UnlinkedVerifikatRefusal } from '@/lib/invoices/unlinked-verifikat'
 import { uploadDocument } from '@/lib/core/documents/document-service'
 import { dbError } from '@/lib/errors/db-error'
 import { getErrorMessage } from '@/lib/errors/get-error-message'
@@ -178,6 +179,14 @@ export interface IssueAndBookOptions {
    * mark_invoice_sent approval all pass it here.
    */
   paidAtIssue?: { settlementAccountNumber: string } | null
+  /**
+   * The company default the sent document was rendered with
+   * (readPrintedDefaultPayee): the status flip pins it, and the database
+   * refuses the flip (INVOICE_PAYEE_CHANGED) when the default changed or was
+   * removed after the render, so no invoice goes out printing an account its
+   * row does not hold.
+   */
+  printedDefaultPayee?: PrintedDefaultPayee | null
 }
 
 /**
@@ -283,6 +292,8 @@ export type MarkSentAndBookResult =
          */
         | 'VOUCHER_POSTED_NOT_LINKED'
         | 'INVOICE_CUSTOMER_MISSING'
+        /** printedDefaultPayee: the default account changed or was removed after the render. */
+        | 'INVOICE_PAYEE_CHANGED'
         /** No open fiscal period on the invoice date (invoiceDatePeriodRefusal). */
         | InvoiceDatePeriodRefusal['errorCode']
         /** paidAtIssue only: the payment at issue was refused (settleInvoicePayment's code). */
@@ -313,6 +324,42 @@ export type PaidAtIssueSettleFailureCode =
   | 'INVOICE_QUOTE_NOT_PAYABLE'
   | 'INVOICE_PAID_RACE'
   | 'PAYMENT_DATE_IN_FUTURE'
+
+/** Why the issue step refuses an invoice for a verifikat that already stands. */
+export interface IssueStandingRefusal {
+  code: 'VOUCHER_POSTED_NOT_LINKED' | 'INVOICE_MARK_SENT_BOOK_FAILED'
+  details?: UnlinkedVerifikatRefusal['details']
+}
+
+/**
+ * A draft can have a verifikat: one whose answer was lost landed after the
+ * invoice was put back to draft. The issue step refuses it before anything
+ * changes, never links it: a draft can be edited, and the verifikat books
+ * what it was. Asked only when the issue books (a faktura that books at
+ * issue, or a kontantfaktura). Books that cannot be read refuse too
+ * (INVOICE_MARK_SENT_BOOK_FAILED): unread is not "none".
+ *
+ * The issue step asks it, and so do its previews (the v1 mark-sent dry run,
+ * the agent's mark-sent staging, the bulk Bokför dry run), so a preview never
+ * says yes where the issue refuses.
+ */
+export async function issueStandingRefusal(
+  supabase: SupabaseClient,
+  companyId: string,
+  invoice: Pick<Invoice, 'id' | 'document_type' | 'vat_treatment'>,
+  settings: Parameters<typeof issueBooksDocument>[1],
+  paidAtIssue: boolean,
+  log: Logger,
+): Promise<IssueStandingRefusal | null> {
+  if (!issueBooksDocument(invoice, settings) && !paidAtIssue) return null
+  try {
+    const refusal = await unlinkedVerifikatRefusal(supabase, companyId, [invoice.id], 'payment_with_sale')
+    return refusal ? { code: refusal.code, details: refusal.details } : null
+  } catch (err) {
+    log.error('issue stopped: a verifikat already posted could not be ruled out', err as Error, { invoiceId: invoice.id })
+    return { code: 'INVOICE_MARK_SENT_BOOK_FAILED' }
+  }
+}
 
 /**
  * The issue step every path runs BEFORE an invoice reaches anyone: compare-
@@ -350,35 +397,51 @@ export async function markInvoiceSentAndBook(
   // the same predicate the send dialog describes the outcome with.
   const booksOnIssue = issueBooksDocument(invoice, settings)
 
-  // A draft can have a verifikat: one whose answer was lost landed after the
-  // invoice was put back to draft. Refused before anything changes, never
-  // linked: a draft can be edited, and the verifikat books what it was.
-  if (booksOnIssue || opts.paidAtIssue) {
-    try {
-      const refusal = await unlinkedVerifikatRefusal(supabase, companyId, [id], 'payment_with_sale')
-      if (refusal) return { ok: false, errorCode: refusal.code, details: { ...refusal.details } }
-    } catch (err) {
-      log.error('issue stopped: a verifikat already posted could not be ruled out', err as Error, { invoiceId: id })
-      return { ok: false, errorCode: 'INVOICE_MARK_SENT_BOOK_FAILED' }
-    }
-  }
+  const standing = await issueStandingRefusal(supabase, companyId, invoice, settings, !!opts.paidAtIssue, log)
+  if (standing) return { ok: false, errorCode: standing.code, ...(standing.details ? { details: standing.details } : {}) }
 
   // Compare-and-set prevents two concurrent requests from posting two journal
   // entries for the same draft.
-  const { data: updatedRows, error: updateError } = await supabase
-    .from('invoices')
-    .update({ status: 'sent' })
+  const printed = opts.printedDefaultPayee ?? null
+  // Compare the account selection that was used to prepare the issue.
+  const expectedAccount = (invoice as Invoice).payment_cash_account_id ?? null
+  const draft = (printed
+    ? supabase.from('invoices').update({
+        status: 'sent', payment_cash_account_id: printed.cashAccountId, payment_details: printed.payee,
+      })
+    : supabase.from('invoices').update({ status: 'sent' }))
     .eq('id', id)
     .eq('company_id', companyId)
     .eq('status', 'draft')
-    .select('id')
+  const matchingAccount = expectedAccount
+    ? draft.eq('payment_cash_account_id', expectedAccount)
+    : draft.is('payment_cash_account_id', null)
+  const { data: updatedRows, error: updateError } = await (printed
+    ? matchingAccount.is('payment_details', null)
+    : matchingAccount).select('id')
 
   if (updateError) {
+    // The trigger's refusal, or the pinned account deleted under it (FK).
+    if (updateError.message?.includes('INVOICE_PAYEE_CHANGED') || (printed && updateError.code === '23503')) {
+      log.warn('issue refused: the default payee changed after the render', { invoiceId: id })
+      return { ok: false, errorCode: 'INVOICE_PAYEE_CHANGED' }
+    }
     log.error('invoice status update to sent failed', updateError)
     return { ok: false, errorCode: 'INVOICE_MARK_SENT_STATUS_FAILED' }
   }
   if (!updatedRows || updatedRows.length === 0) {
+    const { data: current, error } = await supabase.from('invoices')
+      .select('status,payment_cash_account_id,payment_details').eq('company_id', companyId).eq('id', id).maybeSingle()
+    if (error) return { ok: false, errorCode: 'INVOICE_MARK_SENT_STATUS_FAILED' }
+    if (current?.status === 'draft' &&
+      ((current.payment_cash_account_id ?? null) !== expectedAccount || (printed && current.payment_details != null))) {
+      return { ok: false, errorCode: 'INVOICE_PAYEE_CHANGED' }
+    }
     return { ok: false, errorCode: 'INVOICE_MARK_SENT_RACE' }
+  }
+
+  if (printed) {
+    Object.assign(invoice, { payment_cash_account_id: printed.cashAccountId, payment_details: printed.payee })
   }
 
   // A kontantfaktura is paid at issue: its one verifikat is the payment's
@@ -524,7 +587,7 @@ export async function markInvoiceSentAndBook(
     if (booksUnread) {
       return { ok: false, errorCode: 'INVOICE_MARK_SENT_BOOKING_UNREAD' }
     }
-    const left = await putBackUnbookedDraft(supabase, companyId, id, log)
+    const left = await putBackUnbookedDraft(supabase, companyId, id, log, { unpinPayee: !!opts.printedDefaultPayee })
     // Still issued: no answer calls it a draft. Bokför finishes it, as above.
     if (left.state !== 'draft') return { ok: false, errorCode: 'INVOICE_MARK_SENT_BOOKING_UNREAD' }
     // An invoice date without an open fiscal year (the generator's one null)
@@ -573,7 +636,7 @@ async function settleAtIssue(
   // invoice that stays issued is never called a draft, and one whose
   // verifikat stands says so: booked again, its sale and moms count twice.
   const refused = async (refusal: Extract<MarkSentAndBookResult, { ok: false }>): Promise<MarkSentAndBookResult> => {
-    const left = await putBackUnbookedDraft(supabase, companyId, invoice.id, log)
+    const left = await putBackUnbookedDraft(supabase, companyId, invoice.id, log, { unpinPayee: !!opts.printedDefaultPayee })
     // Paid by another request meanwhile: the verifikat that stands is its own.
     if (left.state === 'booked' && refusal.errorCode !== 'INVOICE_PAID_RACE') {
       return { ok: false, errorCode: 'VOUCHER_POSTED_NOT_LINKED', details: { journal_entry_id: left.journalEntryId, voucher: left.voucher, invoice_id: invoice.id } }
@@ -668,8 +731,10 @@ export async function restoreUnbookedDraft(
   companyId: string,
   invoiceId: string,
   log: Logger,
+  /** The issue pinned the printed default (printedDefaultPayee): the draft chooses no account again. */
+  options: { unpinPayee?: boolean } = {},
 ): Promise<boolean> {
-  return (await putBackUnbookedDraft(supabase, companyId, invoiceId, log)).state === 'draft'
+  return (await putBackUnbookedDraft(supabase, companyId, invoiceId, log, options)).state === 'draft'
 }
 
 /** restoreUnbookedDraft with why a draft was not put back: a verifikat stands, or the invoice is issued and nothing more is known. */
@@ -678,6 +743,7 @@ async function putBackUnbookedDraft(
   companyId: string,
   invoiceId: string,
   log: Logger,
+  options: { unpinPayee?: boolean } = {},
 ): Promise<{ state: 'draft' | 'issued' } | { state: 'booked'; journalEntryId: string; voucher: string }> {
   try {
     const service = createServiceClient()
@@ -695,8 +761,8 @@ async function putBackUnbookedDraft(
       log.error('an unlinked verifikat stands for the invoice: left issued', undefined, { invoiceId, journalEntryId: posted[0]!.id })
       return { state: 'booked', journalEntryId: posted[0]!.id as string, voucher: formatVoucher(posted[0]!) }
     }
-    if (await setBackToDraft(supabase, companyId, invoiceId, log)) return { state: 'draft' }
-    const restored = await setBackToDraft(service, companyId, invoiceId, log)
+    if (await setBackToDraft(supabase, companyId, invoiceId, log, options)) return { state: 'draft' }
+    const restored = await setBackToDraft(service, companyId, invoiceId, log, options)
     if (restored) log.warn('restored the draft of an unbooked invoice its own session no longer reached', { invoiceId })
     return { state: restored ? 'draft' : 'issued' }
   } catch (err) {
@@ -710,15 +776,18 @@ async function setBackToDraft(
   companyId: string,
   invoiceId: string,
   log: Logger,
+  options: { unpinPayee?: boolean } = {},
 ): Promise<boolean> {
-  const { data, error } = await supabase
-    .from('invoices')
-    .update({ status: 'draft' })
-    .eq('id', invoiceId)
-    .eq('company_id', companyId)
-    .eq('status', 'sent')
-    .is('journal_entry_id', null)
-    .select('id')
+  const invoices = () => supabase.from('invoices')
+  const { data, error } = await (options.unpinPayee
+    ? invoices()
+        .update({ status: 'draft', payment_cash_account_id: null, payment_details: null })
+        .eq('id', invoiceId)
+        .eq('company_id', companyId)
+        .eq('status', 'sent')
+        .is('journal_entry_id', null)
+        .select('id')
+    : invoices().update({ status: 'draft' }).eq('id', invoiceId).eq('company_id', companyId).eq('status', 'sent').is('journal_entry_id', null).select('id'))
   if (error) {
     log.error('failed to restore the draft of an unbooked invoice', error)
     return false
@@ -789,6 +858,8 @@ export async function issueAndBookInvoice(
     }
   }
 
+  const linkFailures = await renewPaymentLinkOfEarlierTry(supabase, companyId, opts.userId, invoice, log)
+
   const issued = await markInvoiceSentAndBook(opts)
   if (!issued.ok) {
     return {
@@ -811,6 +882,7 @@ export async function issueAndBookInvoice(
   }
 
   partialFailures.push(
+    ...linkFailures,
     ...(await finishIssuedInvoice({ ...opts, journalEntryId, recordDelivery: true })),
   )
   return { ok: true, journalEntryId, partialFailures }

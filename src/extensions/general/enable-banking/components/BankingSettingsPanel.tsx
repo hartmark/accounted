@@ -5,6 +5,7 @@ import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import { useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
+import { RowFailure, useRowFailure } from '@/components/ui/row-failure'
 import { useViewerLock } from '@/components/ui/viewer-lock'
 import { useToast } from '@/components/ui/use-toast'
 import { DestructiveConfirmDialog, useDestructiveConfirm } from '@/components/ui/destructive-confirm-dialog'
@@ -27,7 +28,8 @@ import { UpgradeNote } from '@/components/billing/UpgradeNote'
 import { useBankLedgerSuggestionNotice } from '@/components/transactions/BankLedgerSuggestionNotice'
 import { useBankSwitchCampaign } from '@/components/bank-feed/use-bank-switch-campaign'
 import { useOpenPaymentsAvailability } from '@/components/bank-feed/use-open-payments-availability'
-import { enableBankingOffers, enableBankingWayOn } from '@/lib/bank-feed/bank-coverage'
+import { SignatoryLinkDialog, useSignatoryLinkFlow } from '@/components/bank-feed/SignatoryLinkDialog'
+import { bankCoveredByOpenPayments, enableBankingOffers, enableBankingWayOn } from '@/lib/bank-feed/bank-coverage'
 import { BANK_FILE_IMPORT_PATH } from '@/lib/bank-feed/switch-link'
 import {
   SettingsGroup,
@@ -84,11 +86,13 @@ export default function BankingSettingsPanel() {
   const arrivedFromBankCallback = !!searchParams?.get('select_accounts')
 
   const { dialogProps, confirm } = useDestructiveConfirm()
-  const { company, companies } = useCompany()
+  const { company, companies, role, isSandbox } = useCompany()
   const hasBankSync = useCapability(CAPABILITY.bank_sync)
 
   const [bankConnections, setBankConnections] = useState<BankConnection[]>([])
   const [syncingConnectionId, setSyncingConnectionId] = useState<string | null>(null)
+  // A sync or renewal that failed says so under its connection (RowFailure), never in a toast.
+  const { failureFor, fail: failRow, clear: clearRowFailure } = useRowFailure()
   const [isConnecting, setIsConnecting] = useState(false)
   const [connectingBankName, setConnectingBankName] = useState<string | null>(null)
   const connectingRef = useRef(false)
@@ -166,7 +170,14 @@ export default function BankingSettingsPanel() {
   // and has to be switched again.
   const openPayments = useOpenPaymentsAvailability()
   const offeredBank = enableBankingOffers(openPayments.status === 'available')
+  // A firmatecknare who holds the bank access makes the switch from a link,
+  // without a login. Owners and admins send it, for a bank Open Payments
+  // reaches and never from a sandbox: what the route and the table's policy
+  // ask for.
+  const signatoryLink = useSignatoryLinkFlow()
+  const canSendSignatoryLink = openPayments.status === 'available' && !isSandbox && (role === 'owner' || role === 'admin')
   const t = useTranslations('settings_banking')
+  const tSync = useTranslations('bank_sync_text')
 
   useEffect(() => {
     fetchConnections()
@@ -394,6 +405,9 @@ export default function BankingSettingsPanel() {
   async function handleReuseConnection(offer: ReusableSessionOffer) {
     if (attachingConnectionId) return
     setAttachingConnectionId(offer.connection_id)
+    clearRowFailure()
+    // A refused reuse is said under the offer's row (RowFailure), not in a toast.
+    const failOffer = (reason: string) => failRow(`reuse:${offer.connection_id}`, `${t('reuse_failed_title')}: ${reason}`)
     try {
       const response = await fetch('/api/extensions/ext/enable-banking/attach', {
         method: 'POST',
@@ -403,11 +417,7 @@ export default function BankingSettingsPanel() {
       const result = await response.json()
 
       if (!response.ok) {
-        toast({
-          title: 'Kunde inte återanvända anslutningen',
-          description: getErrorMessage(result, { fallback: 'Försök igen om en stund.' }),
-          variant: 'destructive',
-        })
+        failOffer(getErrorMessage(result, { fallback: t('retry_later') }))
         return
       }
 
@@ -418,11 +428,7 @@ export default function BankingSettingsPanel() {
       setPickerConnectionId(result.connection_id)
     } catch (error) {
       console.error('[enable-banking] Reuse failed', error)
-      toast({
-        title: 'Kunde inte återanvända anslutningen',
-        description: 'Ett oväntat fel uppstod. Försök igen om en stund.',
-        variant: 'destructive',
-      })
+      failOffer(t('unexpected_retry_later'))
     } finally {
       setAttachingConnectionId(null)
     }
@@ -500,7 +506,7 @@ export default function BankingSettingsPanel() {
         releaseConnectingLock()
         await fetchConnections()
         setPickerConnectionId(data.existing_connection_id)
-        toast({ title: 'Banken är redan ansluten', description: data.error })
+        toast({ title: t('already_connected_title'), description: data.error })
         return
       }
 
@@ -522,8 +528,8 @@ export default function BankingSettingsPanel() {
         bankName: bank.name,
       })
       toast({
-        title: 'Fel',
-        description: error instanceof Error ? error.message : 'Kunde inte ansluta bank',
+        title: t('error_title'),
+        description: error instanceof Error ? error.message : t('connect_failed'),
         variant: 'destructive',
       })
       connectingRef.current = false
@@ -546,6 +552,7 @@ export default function BankingSettingsPanel() {
       connectingRef.current = false
       return
     }
+    clearRowFailure()
     setIsConnecting(true)
     setConnectingBankName(connection.bank_name)
 
@@ -576,11 +583,11 @@ export default function BankingSettingsPanel() {
         message: error instanceof Error ? error.message : String(error),
         connectionId: connection.id,
       })
-      toast({
-        title: 'Fel',
-        description: error instanceof Error ? error.message : 'Kunde inte förnya anslutningen',
-        variant: 'destructive',
-      })
+      // Said under the connection's row (RowFailure), where Förnya was pressed.
+      failRow(
+        connection.id,
+        error instanceof Error && error.message ? `${t('renew_failed')}: ${error.message}` : t('renew_failed'),
+      )
       connectingRef.current = false
       setIsConnecting(false)
       setConnectingBankName(null)
@@ -588,6 +595,7 @@ export default function BankingSettingsPanel() {
   }
 
   async function handleSyncTransactions(connectionId: string) {
+    clearRowFailure()
     setSyncingConnectionId(connectionId)
 
     // A slow bank can hold the request open up to the route's 300s budget.
@@ -614,7 +622,7 @@ export default function BankingSettingsPanel() {
           error: data.error,
           connectionId,
         })
-          throw new Error(getErrorMessage(data, { fallback: 'Synkronisering misslyckades' }))
+          throw new Error(getErrorMessage(data, { fallback: t('sync_failed') }))
       }
 
       // A bank that refused the requested window answered a narrower one:
@@ -631,17 +639,17 @@ export default function BankingSettingsPanel() {
           duplicates: data.duplicates,
           notBooked: data.not_booked,
           otherCurrency: data.other_currency,
-        })
+        }, tSync)
       // Rows set aside as another currency than the account's are named even
       // when others came in: otherwise they are missing without a word (crm#1767).
-      const otherCurrencyText = data.incomplete || emptyText !== null ? null : describeOtherCurrency(data.other_currency)
+      const otherCurrencyText = data.incomplete || emptyText !== null ? null : describeOtherCurrency(data.other_currency, tSync)
       toast({
-        title: data.incomplete ? 'Synkroniseringen blev inte klar' : 'Synkronisering klar',
+        title: data.incomplete ? t('sync_incomplete_title') : t('sync_done_title'),
         description: data.incomplete
-          ? `${data.imported} nya transaktioner importerade, men banken lämnade inte ut alla sidor. Försök igen senare, eller importera kontoutdraget som bankfil.`
+          ? t('sync_incomplete_description', { count: data.imported })
           : data.history_narrowed && data.history_from
-            ? `${data.imported} nya transaktioner importerade. Banken lämnade bara ut historik från ${data.history_from}.`
-            : emptyText ?? [`${data.imported} nya transaktioner importerade`, otherCurrencyText].filter(Boolean).join('. '),
+            ? t('sync_narrowed_description', { count: data.imported, date: data.history_from })
+            : emptyText ?? [t('sync_imported', { count: data.imported }), otherCurrencyText].filter(Boolean).join('. '),
       })
 
       setShowCsvFallback(data.incomplete === true || emptyText !== null || otherCurrencyText !== null)
@@ -650,8 +658,8 @@ export default function BankingSettingsPanel() {
     } catch (error) {
       if (controller.signal.aborted) {
         toast({
-          title: 'Synkronisering tar längre tid än vanligt',
-          description: 'Transaktionerna hämtas i bakgrunden. Uppdatera sidan om en stund.',
+          title: t('sync_slow_title'),
+          description: t('sync_slow_description'),
         })
         fetchConnections()
       } else {
@@ -660,11 +668,11 @@ export default function BankingSettingsPanel() {
           stack: error instanceof Error ? error.stack : undefined,
           connectionId,
         })
-        toast({
-          title: 'Fel',
-          description: error instanceof Error ? error.message : 'Synkronisering misslyckades',
-          variant: 'destructive',
-        })
+        // Said under the connection's row (RowFailure), where Synka was pressed.
+        failRow(
+          connectionId,
+          error instanceof Error && error.message ? `${t('sync_failed')}: ${error.message}` : t('sync_failed'),
+        )
         setShowCsvFallback(true)
         // Refresh so a now-expired connection (e.g. closed PSD2 session) moves
         // into "Åtgärd krävs" and surfaces the "Förnya anslutning" button.
@@ -696,59 +704,57 @@ export default function BankingSettingsPanel() {
     const neverCompleted = bankConnections.some(
       (c) => c.id === connectionId && c.status === 'pending',
     )
-    const ok = await confirm(
+    // The disconnect runs inside the confirm: a refusal stays there, said in its footer.
+    await confirm(
       neverCompleted
         ? {
-            title: 'Ta bort anslutningsförsöket?',
-            description: 'Försöket slutfördes aldrig hos banken, så det finns inget samtycke att återkalla.',
-            confirmLabel: 'Ta bort',
+            title: t('remove_attempt_title'),
+            description: t('remove_attempt_description'),
+            confirmLabel: t('remove'),
             variant: 'warning',
           }
         : {
-            title: 'Koppla bort bank?',
-            description: 'PSD2-samtycket kommer återkallas. Befintliga transaktioner påverkas inte.',
-            confirmLabel: 'Koppla bort',
+            title: t('disconnect_title'),
+            description: t('disconnect_description'),
+            confirmLabel: t('disconnect_confirm'),
             variant: 'warning',
           },
+      async () => {
+        try {
+          const response = await fetch('/api/extensions/ext/enable-banking/disconnect', {
+            method: 'DELETE',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ connection_id: connectionId }),
+          })
+
+          if (!response.ok) {
+            const data = await response.json()
+            console.error('[enable-banking] Disconnect request failed', {
+              status: response.status,
+              statusText: response.statusText,
+              error: data.error,
+              connectionId,
+            })
+            throw new Error(getErrorMessage(data, { fallback: 'Disconnect failed' }))
+          }
+
+          toast(
+            neverCompleted
+              ? { title: t('attempt_removed_title'), description: t('attempt_removed_description') }
+              : { title: t('disconnected_title'), description: t('disconnected_description') },
+          )
+          fetchConnections()
+        } catch (error) {
+          console.error('[enable-banking] Disconnect flow failed', {
+            message: error instanceof Error ? error.message : String(error),
+            stack: error instanceof Error ? error.stack : undefined,
+            connectionId,
+          })
+          // Not swallowed: logged above, and the confirm stays open and says it in its footer.
+          return `${t('error_title')}: ${error instanceof Error ? error.message : t('disconnect_failed')}`
+        }
+      },
     )
-    if (!ok) return
-
-    try {
-      const response = await fetch('/api/extensions/ext/enable-banking/disconnect', {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ connection_id: connectionId }),
-      })
-
-      if (!response.ok) {
-        const data = await response.json()
-        console.error('[enable-banking] Disconnect request failed', {
-          status: response.status,
-          statusText: response.statusText,
-          error: data.error,
-          connectionId,
-        })
-        throw new Error(getErrorMessage(data, { fallback: 'Disconnect failed' }))
-      }
-
-      toast(
-        neverCompleted
-          ? { title: 'Försöket borttaget', description: 'Du kan starta bankkopplingen på nytt när du vill.' }
-          : { title: 'Bank bortkopplad', description: 'Bankanslutningen och PSD2-samtycket har återkallats' },
-      )
-      fetchConnections()
-    } catch (error) {
-      console.error('[enable-banking] Disconnect flow failed', {
-        message: error instanceof Error ? error.message : String(error),
-        stack: error instanceof Error ? error.stack : undefined,
-        connectionId,
-      })
-      toast({
-        title: 'Fel',
-        description: error instanceof Error ? error.message : 'Kunde inte koppla bort bank',
-        variant: 'destructive',
-      })
-    }
   }
 
   if (isLoading) {
@@ -761,11 +767,11 @@ export default function BankingSettingsPanel() {
         <div className="flex h-32 flex-col items-center justify-center gap-3">
           <div className="flex items-center gap-2 text-sm font-medium">
             <CheckCircleIcon className="h-4 w-4 text-success" />
-            <span>Banken är ansluten</span>
+            <span>{t('bank_connected')}</span>
           </div>
           <div className="flex items-center gap-2 text-sm text-muted-foreground">
             <SpinnerIcon className="h-4 w-4 animate-spin" />
-            <span>Hämtar dina konton…</span>
+            <span>{t('fetching_accounts')}</span>
           </div>
         </div>
       )
@@ -785,17 +791,16 @@ export default function BankingSettingsPanel() {
   if (loadError && bankConnections.length === 0) {
     return (
       <div className="px-1 pt-8">
-        <p className="text-sm font-medium">Kunde inte ladda bankanslutningar</p>
+        <p className="text-sm font-medium">{t('load_failed_title')}</p>
         <p className="mt-1 max-w-[56ch] text-xs leading-relaxed text-muted-foreground">
-          Något gick fel när dina bankanslutningar skulle hämtas. Dina anslutningar
-          och transaktioner är oförändrade.
+          {t('load_failed_description')}
         </p>
         <div className="mt-3 flex flex-wrap items-center gap-3">
           <Button variant="outline" onClick={() => fetchConnections()}>
-            Försök igen
+            {t('retry')}
           </Button>
           <Button variant="outline" asChild>
-            <Link href="/import?mode=bank">Importera bankfil istället</Link>
+            <Link href="/import?mode=bank">{t('import_file_instead')}</Link>
           </Button>
         </div>
       </div>
@@ -830,6 +835,7 @@ export default function BankingSettingsPanel() {
   return (
     <div>
       <DestructiveConfirmDialog {...dialogProps} />
+      <SignatoryLinkDialog flow={signatoryLink} />
 
       {/* Same-bank intercept: renew the existing connection (primary) or
           deliberately connect a second one (e.g. another login at the same
@@ -843,12 +849,10 @@ export default function BankingSettingsPanel() {
         <DialogContent size="confirm">
           <DialogHeader>
             <DialogTitle data-ph-mask="">
-              Du har redan en koppling till {sameBankIntercept?.bank.name}
+              {t('same_bank_title', { bank: sameBankIntercept?.bank.name ?? '' })}
             </DialogTitle>
             <DialogDescription data-ph-mask="">
-              Förnya den i stället? Då behåller kontona sin historik och du undviker dubbletter
-              av transaktioner. Anslut som ny bara om det gäller en annan inloggning på samma
-              bank.
+              {t('same_bank_description')}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="gap-2 sm:gap-0">
@@ -861,7 +865,7 @@ export default function BankingSettingsPanel() {
                 void startFreshConnect(intercept.bank, intercept.psuTypeOverride, true)
               }}
             >
-              Anslut som ny
+              {t('connect_as_new')}
             </Button>
             <Button
               onClick={() => {
@@ -872,7 +876,7 @@ export default function BankingSettingsPanel() {
                 void handleReconnect(intercept.existing)
               }}
             >
-              Förnya kopplingen
+              {t('renew_connection')}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -910,8 +914,7 @@ export default function BankingSettingsPanel() {
           companies: one ochre line naming where it went (convention 6). */}
       {pickerCompanyMismatch && (
         <p className="px-1 pt-6 text-xs leading-relaxed text-attn">
-          Bankanslutningen slutfördes för {pickerCompanyMismatch}, inte för det bolag som är aktivt
-          nu. Byt till {pickerCompanyMismatch} för att välja vilka konton som ska synka.
+          {t('company_mismatch', { company: pickerCompanyMismatch })}
         </p>
       )}
 
@@ -921,11 +924,13 @@ export default function BankingSettingsPanel() {
         <div className="flex items-start gap-2 px-1 pt-6">
           <ArrowUpTrayIcon className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
           <p className="text-xs leading-relaxed text-muted-foreground">
-            Har du problem med bankanslutningen? Du kan{' '}
-            <Link href="/import?mode=bank" className="underline underline-offset-2 hover:text-foreground">
-              importera transaktioner manuellt via bankfil
-            </Link>
-            .
+            {t.rich('csv_fallback', {
+              link: (chunks) => (
+                <Link href="/import?mode=bank" className="underline underline-offset-[3px] hover:text-foreground">
+                  {chunks}
+                </Link>
+              ),
+            })}
           </p>
         </div>
       )}
@@ -934,7 +939,7 @@ export default function BankingSettingsPanel() {
           nothing (convention 6). The rows themselves stay quiet. */}
       {pageAttention && (
         <p className="px-1 pt-6 text-xs leading-relaxed text-attn">
-          {buildPageAttentionSentence(pageAttention, stateNow)}
+          {buildPageAttentionSentence(pageAttention, stateNow, tSync)}
         </p>
       )}
 
@@ -943,7 +948,7 @@ export default function BankingSettingsPanel() {
       {/* All connections in one group, worst state first. Each row carries
           its own state badge and exactly one primary action. */}
       {hasVisibleConnections && (
-        <SettingsGroup label="Dina bankkopplingar">
+        <SettingsGroup label={t('your_connections')}>
           {visibleConnections.map((connection) => (
             <BankConnectionStatus
               key={connection.id}
@@ -956,7 +961,13 @@ export default function BankingSettingsPanel() {
               onReconnect={handleReconnect}
               onRetry={ebClosedToNew ? undefined : handleRetryConnect}
               onManageAccounts={(connectionId) => setPickerConnectionId(connectionId)}
+              onSendSignatoryLink={
+                canSendSignatoryLink && bankCoveredByOpenPayments(connection.bank_name)
+                  ? ({ id, bank_name }) => signatoryLink.open({ bank: { bic: null, name: bank_name }, replaceConnectionId: id })
+                  : undefined
+              }
               isSyncing={syncingConnectionId === connection.id}
+              failure={failureFor(connection.id)}
             />
           ))}
         </SettingsGroup>
@@ -972,39 +983,25 @@ export default function BankingSettingsPanel() {
           connections. */}
       {connectNewExpanded && hasBankSync && reusableSessions.length > 0 && (
         <SettingsGroup
-          label="Återanvänd befintlig anslutning"
+          label={t('reuse_group')}
           help={
             <div className="space-y-2">
-              <p>
-                Du har redan en giltig bankanslutning i ett annat bolag, och den ser konton
-                som inget bolag använder ännu.
-              </p>
-              <p>
-                Vissa banker tillåter bara en aktiv anslutning per inloggning. Att återanvända
-                anslutningen i stället för att logga in på nytt låter bolagen dela samma
-                samtycke, så bolaget som redan är anslutet fortsätter att synka.
-              </p>
-              <p>
-                Bolagen delar bara samtycket. Konton, transaktioner och bokföring hålls isär,
-                och du väljer i nästa steg vilka konton som hör till det här bolaget.
-              </p>
+              <p>{t('reuse_help_1')}</p>
+              <p>{t('reuse_help_2')}</p>
+              <p>{t('reuse_help_3')}</p>
             </div>
           }
         >
           {reusableSessions.map((offer) => (
             <SettingsRow key={offer.connection_id} label={<span data-ph-mask="">{offer.bank_name ?? 'Bank'}</span>}>
               <SettingsRowNote>
-                Ansluten för{' '}
-                <span className="font-medium text-foreground">
-                  {offer.company_name ?? 'ett annat bolag'}
-                </span>
-                . {offer.available_account_count}{' '}
-                {offer.available_account_count === 1 ? 'ledigt konto' : 'lediga konton'} kan
-                kopplas till{' '}
-                <span className="font-medium text-foreground">
-                  {company?.name ?? 'det här bolaget'}
-                </span>{' '}
-                utan nytt BankID.
+                {t.rich('reuse_note', {
+                  company: offer.company_name ?? t('another_company'),
+                  count: offer.available_account_count,
+                  target: company?.name ?? t('this_company'),
+                  owner: (chunks) => <span className="font-medium text-foreground">{chunks}</span>,
+                  dest: (chunks) => <span className="font-medium text-foreground">{chunks}</span>,
+                })}
               </SettingsRowNote>
               <SettingsRowEnd>
                 <Button
@@ -1014,9 +1011,10 @@ export default function BankingSettingsPanel() {
                   title={lockedTitle}
                   loading={attachingConnectionId === offer.connection_id}
                 >
-                  {attachingConnectionId === offer.connection_id ? 'Kopplar' : 'Återanvänd'}
+                  {attachingConnectionId === offer.connection_id ? t('reusing') : t('reuse')}
                 </Button>
               </SettingsRowEnd>
+              <RowFailure className="basis-full">{failureFor(`reuse:${offer.connection_id}`)}</RowFailure>
             </SettingsRow>
           ))}
         </SettingsGroup>
@@ -1036,7 +1034,7 @@ export default function BankingSettingsPanel() {
           {openPayments.status === 'available'
             ? t('eb_closed_to_new', { button: t('op_connect_button'), group: t('op_group') })
             : t('eb_closed_to_new_file')}{' '}
-          <Link href={BANK_FILE_IMPORT_PATH} className="underline underline-offset-2 hover:text-foreground">
+          <Link href={BANK_FILE_IMPORT_PATH} className="underline underline-offset-[3px] hover:text-foreground">
             {t('eb_closed_to_new_import')}
           </Link>
         </p>
@@ -1046,52 +1044,41 @@ export default function BankingSettingsPanel() {
             {/* While the BankID connection is open to the company this list
                 holds only the banks it does not reach: the label says so,
                 so it never reads as the way to add any other bank. */}
-            {offeredBank ? t('eb_connect_open') : 'Anslut en bank till'}
+            {offeredBank ? t('eb_connect_open') : t('connect_another')}
           </Button>
         </div>
       ) : (
       <SettingsGroup
-        label="Anslut ny bank"
+        label={t('connect_new_group')}
         help={
           <div className="space-y-2">
-            <p>Välj din bank nedan för att koppla ditt konto via PSD2.</p>
-            <p>
-              Anslutningen görs för det bolag som är aktivt just nu. Byt bolag först om du vill
-              ansluta banken åt ett annat bolag.
-            </p>
-            <p className="font-medium">Om bankintegration (PSD2)</p>
-            <p>
-              Automatisk import av transaktioner via PSD2 open banking.
-              Samtycket gäller i 90 dagar och behöver sedan förnyas.
-            </p>
-            <p>
-              Vi använder säker bankintegration (PSD2). Vi kan endast läsa transaktioner,
-              aldrig flytta pengar. Du kan också importera transaktioner manuellt via
-              bankfiler på importsidan.
-            </p>
+            <p>{t('connect_help_1')}</p>
+            <p>{t('connect_help_2')}</p>
+            <p className="font-medium">{t('connect_help_about')}</p>
+            <p>{t('connect_help_3')}</p>
+            <p>{t('connect_help_4')}</p>
           </div>
         }
       >
         {!hasBankSync ? (
           <div className="px-1 pt-3">
             <UpgradeNote>
-              Automatisk banksynk kräver ett abonnemang. Du kan fortfarande importera
-              transaktioner manuellt via bankfiler på importsidan.
+              {t('upgrade_note')}
             </UpgradeNote>
           </div>
         ) : (
           <>
             <SettingsRow
-              label="Kontotyp"
-              help="Välj Privatkonto om du använder ditt personliga bankkonto för din verksamhet (vanligt för enskild firma)."
+              label={t('account_type')}
+              help={t('account_type_help')}
             >
               <SettingsSeg
                 value={psuType}
                 onChange={setPsuType}
-                aria-label="Kontotyp"
+                aria-label={t('account_type')}
                 options={[
-                  { value: 'business', label: 'Företagskonto' },
-                  { value: 'personal', label: 'Privatkonto' },
+                  { value: 'business', label: t('business_account') },
+                  { value: 'personal', label: t('personal_account') },
                 ]}
               />
             </SettingsRow>
@@ -1106,8 +1093,10 @@ export default function BankingSettingsPanel() {
                   set of books the accounts will land in. */}
               {company?.name && (
                 <p className="mb-3 text-xs leading-relaxed text-muted-foreground">
-                  Anslutningen görs för{' '}
-                  <span className="font-medium text-foreground">{company.name}</span>.
+                  {t.rich('connecting_for', {
+                    company: company.name,
+                    strong: (chunks) => <span className="font-medium text-foreground">{chunks}</span>,
+                  })}
                 </p>
               )}
               <BankSelector

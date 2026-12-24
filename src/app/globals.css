@@ -657,6 +657,14 @@
   border-top-width: 0.5px;
   border-top-color: hsl(var(--line));
 }
+@utility border-y-hairline {
+  border-top-style: solid;
+  border-top-width: 0.5px;
+  border-top-color: hsl(var(--line));
+  border-bottom-style: solid;
+  border-bottom-width: 0.5px;
+  border-bottom-color: hsl(var(--line));
+}
 @utility border-l-hairline {
   border-left-style: solid;
   border-left-width: 0.5px;
@@ -666,6 +674,15 @@
   border-right-style: solid;
   border-right-width: 0.5px;
   border-right-color: hsl(var(--line));
+}
+/* The same hairline between a list's children, for a list whose rows do not
+   draw their own (the hairline version of divide-y divide-border). */
+@utility divide-y-hairline {
+  :where(& > :not(:last-child)) {
+    border-bottom-style: solid;
+    border-bottom-width: 0.5px;
+    border-bottom-color: hsl(var(--line));
+  }
 }
 @utility border-t-total {
   border-top-style: solid;
@@ -1305,6 +1322,15 @@ input[type="number"] {
 /* A lone title (no action for this user) stays on the left. */
 .page-header > :last-child:not(:first-child) {
   margin-left: auto;
+}
+/* Above phone width the title and the actions share a row only while both
+   fit; else the actions take the row below. The title cannot shrink, so on
+   one row the actions were drawn over it (both side menus open in a narrow
+   window). A bar with a facts line keeps one row: that line truncates. */
+@media (min-width: 768px) {
+  .page-header:not(:has(.page-header-meta)) {
+    flex-wrap: wrap;
+  }
 }
 .page-header-lead {
   min-width: 0;

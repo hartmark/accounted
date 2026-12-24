@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react'
 import { useLocale, useTranslations } from 'next-intl'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogFailure, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Skeleton } from '@/components/ui/skeleton'
 import type { ScbCandidate } from '@/lib/parties/scb/client'
@@ -33,6 +33,7 @@ export function ScbPickerDialog({
   partyName,
   busy,
   onPick,
+  failure = null,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -40,6 +41,8 @@ export function ScbPickerDialog({
   partyName: string
   busy: boolean
   onPick: (candidate: ScbCandidate) => Promise<void>
+  /** Why the last pick failed, said in the footer while the picker stays open (DialogFailure). */
+  failure?: string | null
 }) {
   const t = useTranslations('parties')
   const tCommon = useTranslations('common')
@@ -128,7 +131,7 @@ export function ScbPickerDialog({
           ) : current?.failed ? (
             <p className="text-sm text-muted-foreground">{t('registry_unavailable_title')}</p>
           ) : candidates.length > 0 ? (
-            <ul className="max-h-80 divide-y divide-border overflow-y-auto" role="listbox" aria-label={t('picker_title')}>
+            <ul className="max-h-80 divide-y-hairline overflow-y-auto" role="listbox" aria-label={t('picker_title')}>
               {candidates.map((c) => {
                 const isSelected = selected === c.orgNumber
                 return (
@@ -157,7 +160,8 @@ export function ScbPickerDialog({
           ) : null}
         </div>
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
+          {failure && <DialogFailure>{failure}</DialogFailure>}
+          <Button type="button" variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>
             {tCommon('cancel')}
           </Button>
           <Button type="button" onClick={() => (chosen ? void onPick(chosen) : undefined)} disabled={busy || !chosen}>

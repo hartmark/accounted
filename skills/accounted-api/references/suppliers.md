@@ -453,6 +453,8 @@ Returns the company's bank payment orders, newest first, cursor-paginated: statu
 - An executed order stays open until its bank debit is matched to the invoice (matched_at); the invoice shows as unpaid until then.
 - outcome_unknown true means the bank may hold the payment while its answer was lost: nobody should pay the invoice again; a person resolves it in Accounted.
 - awaiting_signature with bank_confirming true is signed: the bank answers RCVD for a while after the BankID, and nothing waits for a person. submitted is unsigned, and the online bank does not show it.
+- provider_status CANC does not say who cancelled: a cancel made in Accounted ends there too. Read cancelled_by, and last_signing_failure for why a BankID ended unsigned.
+- cancelled_by at_bank does not say whether the bank or someone in the online bank cancelled it: ask before paying it again.
 
 | Parameter | In | Type | Required | Notes |
 |---|---|---|---|---|
@@ -466,7 +468,7 @@ Response `200`:
 ```ts
 {
   data: {
-    payment_orders: { payment_order_id: string, handle?: string, supplier_invoice_id: string | null, payment_order_batch_id: string | null, status: "draft" | "approved" | "submitted" | "awaiting_signature" | "awaiting_second_signer" | "accepted" | "executed" | "rejected" | "cancelled" | "failed", amount: number, currency: string, requested_execution_date: string, cash_account_id: string, payee: { type: "bankgiro" | "plusgiro" | "bank_account" | "iban", label: string, name: string, source: "invoice" | "supplier" | "skatteverket" | "employee" | "manual", check: "unchecked" | "known" | "new" | "changed" }, reference: { type: "ocr" | "message", value: string }, end_to_end_id: string, provider_status: string | null, provider_error_code: string | null, outcome_unknown: boolean, bank_confirming: boolean, approved_at: string | null, submitted_at: string | null, signed_at: string | null, executed_at: string | null, cancelled_at: string | null, matched_at: string | null, created_at: string, updated_at: string, supplier_invoice: { supplier_invoice_number: string | null, due_date: string | null, supplier_name: string | null } | null }[],
+    payment_orders: { payment_order_id: string, handle?: string, supplier_invoice_id: string | null, payment_order_batch_id: string | null, status: "draft" | "approved" | "submitted" | "awaiting_signature" | "awaiting_second_signer" | "accepted" | "executed" | "rejected" | "cancelled" | "failed", amount: number, currency: string, requested_execution_date: string, cash_account_id: string, payee: { type: "bankgiro" | "plusgiro" | "bank_account" | "iban" | "own_account", label: string, name: string, source: "invoice" | "supplier" | "skatteverket" | "employee" | "manual" | "transfer" | "bank", check: "unchecked" | "known" | "new" | "changed" }, reference: { type: "ocr" | "message", value: string }, end_to_end_id: string, provider_status: string | null, provider_error_code: string | null, outcome_unknown: boolean, bank_confirming: boolean, approved_at: string | null, submitted_at: string | null, signed_at: string | null, executed_at: string | null, cancelled_at: string | null, cancelled_by: "person" | "at_bank" | "accounted" | null, last_signing_failure: { code: string, at: string } | null, matched_at: string | null, created_at: string, updated_at: string, supplier_invoice: { supplier_invoice_number: string | null, due_date: string | null, supplier_name: string | null } | null }[],
     next_cursor: string | null
   },
   meta: {
@@ -516,6 +518,8 @@ Example response `200`:
         "signed_at": null,
         "executed_at": null,
         "cancelled_at": null,
+        "cancelled_by": null,
+        "last_signing_failure": null,
         "matched_at": null,
         "created_at": "2026-10-10T09:00:00Z",
         "updated_at": "2026-10-10T09:00:00Z",
@@ -602,7 +606,7 @@ Response `200`:
 ```ts
 {
   data: {
-    payment_orders: { payment_order_id: string, handle?: string, supplier_invoice_id: string | null, payment_order_batch_id: string | null, status: "draft" | "approved" | "submitted" | "awaiting_signature" | "awaiting_second_signer" | "accepted" | "executed" | "rejected" | "cancelled" | "failed", amount: number, currency: string, requested_execution_date: string, cash_account_id: string, payee: { type: "bankgiro" | "plusgiro" | "bank_account" | "iban", label: string, name: string, source: "invoice" | "supplier" | "skatteverket" | "employee" | "manual", check: "unchecked" | "known" | "new" | "changed" }, reference: { type: "ocr" | "message", value: string }, end_to_end_id: string, provider_status: string | null, provider_error_code: string | null, outcome_unknown: boolean, bank_confirming: boolean, approved_at: string | null, submitted_at: string | null, signed_at: string | null, executed_at: string | null, cancelled_at: string | null, matched_at: string | null, created_at: string, updated_at: string, supplier_invoice: { supplier_invoice_number: string | null, due_date: string | null, supplier_name: string | null } | null }[],
+    payment_orders: { payment_order_id: string, handle?: string, supplier_invoice_id: string | null, payment_order_batch_id: string | null, status: "draft" | "approved" | "submitted" | "awaiting_signature" | "awaiting_second_signer" | "accepted" | "executed" | "rejected" | "cancelled" | "failed", amount: number, currency: string, requested_execution_date: string, cash_account_id: string, payee: { type: "bankgiro" | "plusgiro" | "bank_account" | "iban" | "own_account", label: string, name: string, source: "invoice" | "supplier" | "skatteverket" | "employee" | "manual" | "transfer" | "bank", check: "unchecked" | "known" | "new" | "changed" }, reference: { type: "ocr" | "message", value: string }, end_to_end_id: string, provider_status: string | null, provider_error_code: string | null, outcome_unknown: boolean, bank_confirming: boolean, approved_at: string | null, submitted_at: string | null, signed_at: string | null, executed_at: string | null, cancelled_at: string | null, cancelled_by: "person" | "at_bank" | "accounted" | null, last_signing_failure: { code: string, at: string } | null, matched_at: string | null, created_at: string, updated_at: string, supplier_invoice: { supplier_invoice_number: string | null, due_date: string | null, supplier_name: string | null } | null }[],
     skipped: { supplier_invoice_id: string, reason: "not_payable" | "nothing_remaining" | "credit_note" | "foreign_currency" | "payee_missing" | "payee_invalid" | "reference_missing" | "attest_required" | "payment_already_booked" | "payee_unconfirmed" | "payee_rejected" | "not_found" | "in_bank_payment" | "in_payment_file" | "already_in_payment" | "at_payment_provider" | "auto_debit" | "payee_abroad_incomplete" | "abroad_over_reporting_limit" | "abroad_rate_missing" | "plusgiro_account_required" | "payment_date_too_far_ahead" }[],
     warnings: { supplier_invoice_id: string, code: "unattested" | "ocr_invalid" | "payee_changed" | "payee_new" | "date_moved", alternative_payee?: string | null, from?: string, to?: string }[],
     skattekonto?: { source: { kind: "vat_declaration" | "agi", tax_period: string, declared: number, due_date: string | null, filed: boolean, paid_at: string | null } | null, combined?: { due_date: string, total: number, components: { source: "vat_declaration" | "agi", period: string, amount: number }[], excluded: { source: "vat_declaration" | "agi", period: string, declared: number, reason: "refund" | "zero" | "already_paid" | "period_not_ended" }[] } | null, balance: { saldo: number, fetched_at: string | null } | null, warnings: { code: "late" | "date_moved" | "not_filed" | "possible_duplicate" | "same_due_date_parts", due?: string, from?: string, to?: string, payment_order_id?: string, executed_at?: string | null, status?: string, requested_execution_date?: string, pays_declaration?: boolean, source?: "vat_declaration" | "agi", period?: string, parts?: { source: "vat_declaration" | "agi", period: string, amount: number }[], total?: number, replaces_draft?: boolean, suggested_source?: { source: "due_date", due_date: string } }[], replaced_draft_ids: string[], merged_into?: { payment_order_id: string, status: string, amount: number, total: number } } | null,
@@ -655,6 +659,8 @@ Example response `200`:
         "signed_at": null,
         "executed_at": null,
         "cancelled_at": null,
+        "cancelled_by": null,
+        "last_signing_failure": null,
         "matched_at": null,
         "created_at": "2026-10-10T09:00:00Z",
         "updated_at": "2026-10-10T09:00:00Z",
@@ -683,13 +689,15 @@ Example response `200`:
 **Read one bank payment order.**
 `scope:suppliers:read · risk:low · idempotent`
 
-Returns the order with its payee (as the order carries it, with its check), reference, status, the bank's own status and error code, its timestamps and the supplier invoice it pays.
+Returns the order with its payee (as the order carries it, with its check), reference, status, the bank's own status and error code, its timestamps, who cancelled it (cancelled_by), how its latest BankID ended unsigned (last_signing_failure) and the supplier invoice it pays.
 
 **Use when:** Checking where one payment stands.
 **Do not use for:** Several orders at once (GET /payment-orders).
 
 **Pitfalls:**
 - An order of another company answers 404, like one that does not exist.
+- provider_status CANC does not say who cancelled: a cancel made in Accounted ends there too. Read cancelled_by.
+- cancelled_by at_bank does not say whether the bank or someone in the online bank cancelled it: ask before paying it again.
 
 | Parameter | In | Type | Required | Notes |
 |---|---|---|---|---|
@@ -709,7 +717,7 @@ Response `200`:
     currency: string,
     requested_execution_date: string,
     cash_account_id: string,
-    payee: { type: "bankgiro" | "plusgiro" | "bank_account" | "iban", label: string, name: string, source: "invoice" | "supplier" | "skatteverket" | "employee" | "manual", check: "unchecked" | "known" | "new" | "changed" },
+    payee: { type: "bankgiro" | "plusgiro" | "bank_account" | "iban" | "own_account", label: string, name: string, source: "invoice" | "supplier" | "skatteverket" | "employee" | "manual" | "transfer" | "bank", check: "unchecked" | "known" | "new" | "changed" },
     reference: { type: "ocr" | "message", value: string },
     end_to_end_id: string,
     provider_status: string | null,
@@ -721,6 +729,8 @@ Response `200`:
     signed_at: string | null,
     executed_at: string | null,
     cancelled_at: string | null,
+    cancelled_by: "person" | "at_bank" | "accounted" | null,
+    last_signing_failure: { code: string, at: string } | null,
     matched_at: string | null,
     created_at: string,
     updated_at: string,
@@ -771,6 +781,8 @@ Example response `200`:
     "signed_at": null,
     "executed_at": null,
     "cancelled_at": null,
+    "cancelled_by": null,
+    "last_signing_failure": null,
     "matched_at": null,
     "created_at": "2026-10-10T09:00:00Z",
     "updated_at": "2026-10-10T09:00:00Z",
@@ -1132,13 +1144,13 @@ Example response `200`:
 **Bank payments sent and accounts used in a month, against the monthly cap.**
 `scope:suppliers:read · risk:low · idempotent`
 
-Counts the payments that reached the provider (an order with a provider payment id) and the accounts they left from, in one month in Stockholm time, against what the company may send per month. A payment counts in the month its signing sent it to the provider, not the month it was drafted. included_payments is what the month includes (10 unless raised for the company) and cap_payments the hard stop: the same number, or a higher safety ceiling once billed_above_included is true and payments above what is included cost unit_price_ore each, billed in arrears. extra_offered says that charge is on offer: a person opens it under Settings → Connections → Bank payments (Fler betalningar), at the price stated there; an agent cannot. byra_name is there when a byrå pays for the company, and then only the byrå's own people open it. subscription_required says it would be, but the company has no subscription of its own (a trial or a free period) and stops at what is included until a person starts one under Settings → Company → Subscription. subscription_starting says the company has one, started during the trial, and stops at what is included until its first charge at the end of the trial; nothing is to be started. remaining_payments is what the month still takes, and a BankID signing that would pass the cap is refused with BANK_PAYMENTS_ALLOWANCE_EXCEEDED. payments_waiting counts payments approved and waiting for a signature (any month): new payments fit in remaining_payments minus payments_waiting. Accounts are counted, not capped. Payment files are not counted. The month defaults to the current one.
+Counts the payments that reached the provider (an order with a provider payment id) and the accounts they left from, in one month in Stockholm time, against what the company may send per month. A payment counts in the month its signing sent it to the provider, not the month it was drafted. included_payments is what the month includes (10 unless raised for the company) and cap_payments the hard stop: the same number, or a higher safety ceiling once billed_above_included is true and payments above what is included cost unit_price_ore each, billed in arrears. extra_offered says that charge is on offer: a person opens it under Settings → Sources → Bank payments (Fler betalningar), at the price stated there; an agent cannot. byra_name is there when a byrå pays for the company, and then only the byrå's own people open it. subscription_required says it would be, but the company has no subscription of its own (a trial or a free period) and stops at what is included until a person starts one under Settings → Company → Subscription. subscription_starting says the company has one, started during the trial, and stops at what is included until its first charge at the end of the trial; nothing is to be started. remaining_payments is what the month still takes, and a BankID signing that would pass the cap is refused with BANK_PAYMENTS_ALLOWANCE_EXCEEDED. payments_waiting counts payments approved and waiting for a signature (any month): new payments fit in remaining_payments minus payments_waiting. Accounts are counted, not capped. Payment files are not counted. The month defaults to the current one.
 
 **Use when:** Before a batch of bank payments, to see how many the month still takes.
 **Do not use for:** Payment files (pain.001): they are not bank payments and are neither counted nor capped.
 
 **Pitfalls:**
-- A person opens more under Settings, Connections, Bank payments; no API raises the cap or opens the charge.
+- A person opens more under Settings, Sources, Bank payments; no API raises the cap or opens the charge.
 - extra_payments counts payments above what is included: billed when billed_above_included, otherwise non-zero only when two signings raced past the cap or the cap was lowered mid-month. The counter is read from the orders, never edited.
 
 | Parameter | In | Type | Required | Notes |
@@ -4112,7 +4124,7 @@ Evaluates the given supplier invoices exactly as create will: eligible lines wit
 
 **Pitfalls:**
 - Excluded reasons: not_payable (draft, paid, credited...), nothing_remaining, credit_note, foreign_currency (only SEK), payee_missing / payee_invalid (fix the supplier's bankgiro, plusgiro or clearing + account number), reference_missing (no payment reference and no supplier invoice number: add one of them to the invoice), payee_unconfirmed / payee_rejected (the invoice states bank details the supplier card lacks and a person has not approved them, or rejected them: a person decides in Accounted under Att göra; accounted_confirm_supplier_payee stages the approval), attest_required (the attest policy of the company requires attest for the invoice and it has not been given: an attester approves it first), payment_already_booked (the books hold a payment verifikat the invoice does not name: link or reverse it first), not_found, in_bank_payment, at_payment_provider (handed over to a connected payment provider to be paid there: a person takes it back in Accounted before it is paid another way), swedbank_iso2_giro_payee (the company pays through Swedbank, whose ISO 2.0 file agreement pays to bank accounts only: a supplier with a bankgiro or plusgiro is left out; pay those invoices with a bank payment or in the internet bank), lb_bank_account_payee (the company's bank takes only an LB file, which here pays to bankgiro and plusgiro only: a supplier paid to a bank account is left out; pay it in the internet bank).
-- debtor_ok false means create will refuse with SI_BATCH_DEBTOR_INCOMPLETE: debtor_missing names what to fill in (iban or bic: the paying account, named in debtor_account, has no IBAN or its bank cannot be determined; fill it in on that account under Inställningar → Fakturor, Bankkonton för kundfakturor, or make another account primary under Inställningar → Bokföring. org_number, swedbank_ids: a Swedbank company's swedbank_signer_id and swedbank_corporate_pay_id, which Swedbank assigns and refuses a file without, nordea_signer_id and nordea_agreement_id: a Nordea company's Signer ID and CCM agreement id, which Nordea assigns and refuses a file without (nordea_signer_id is named while the Signer ID is missing, nordea_agreement_id when only the agreement id is), or bankgiro: the company's bankgiro, which an LB file is sent from).
+- debtor_ok false means create will refuse with SI_BATCH_DEBTOR_INCOMPLETE: debtor_missing names what to fill in (iban or bic: the paying account, named in debtor_account, has no IBAN or its bank cannot be determined; fill it in on that account under Inställningar → Fakturor, Bankkonton för kundfakturor, or make another account primary under Pengar → Konton och saldo. org_number, swedbank_ids: a Swedbank company's swedbank_signer_id and swedbank_corporate_pay_id, which Swedbank assigns and refuses a file without, nordea_signer_id and nordea_agreement_id: a Nordea company's Signer ID and CCM agreement id, which Nordea assigns and refuses a file without (nordea_signer_id is named while the Signer ID is missing, nordea_agreement_id when only the agreement id is), or bankgiro: the company's bankgiro, which an LB file is sent from).
 - already_batched is a warning here but a refusal at create unless confirm_already_batched is true: paying the same invoice twice is the risk.
 - Only SEK invoices; at most 100 per call.
 
@@ -4145,7 +4157,7 @@ Response `200`:
     currency: "SEK",
     debtor_ok: boolean,
     debtor_missing: "iban" | "bic" | "org_number" | "swedbank_ids" | "nordea_signer_id" | "nordea_agreement_id" | "bankgiro" | null,
-    debtor_account: { cash_account_id: string | null, name: string | null, ledger_account: string, iban_last4: string | null } | null
+    debtor_account: { cash_account_id: string | null, name: string | null, ledger_account: string, iban_last4: string | null, no_payment_files?: true } | null
   },
   meta: {
     request_id: string,

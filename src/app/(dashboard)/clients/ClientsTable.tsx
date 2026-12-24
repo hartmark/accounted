@@ -1,16 +1,19 @@
 'use client'
 
-import { useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState, Fragment } from 'react'
 import { useLocale, useTranslations } from 'next-intl'
 import { ClientLinkDialog } from '@/components/client-link/ClientLinkDialog'
 import { Cog6ToothIcon, PaperAirplaneIcon, SpinnerIcon } from '@/components/icons'
 import { useEnterClient } from '@/components/byra/use-enter-client'
 import { ToolbarSearch, TOOLBAR_SEARCH_END_CLASS } from '@/components/ui/toolbar-search'
+import { RowFailure, useRowFailure } from '@/components/ui/row-failure'
 import { cn, formatDate } from '@/lib/utils'
+import { shortDate } from '@/lib/byra/tasks/format'
+import { todayIsoStockholm } from '@/lib/dates/iso'
 import { AttnLine } from '@/components/ui/attn-line'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { TOOLBAR_FIELD_CLASS } from '@/components/ui/field-classes'
+import { FIELD_CLASS, TOOLBAR_FIELD_CLASS } from '@/components/ui/field-classes'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -31,9 +34,7 @@ import { createOrderedSave } from '@/lib/ui-state/ordered-save'
 import { saveUiState } from '@/lib/ui-state/client'
 import type { AttestQueue } from '@/lib/supplier-invoices/attest-queues'
 import { CLIENT_NUMBER_MAX_LENGTH } from '@/lib/clients/client-number'
-import type { ClientsAccessView } from '@/lib/byra-billing/view'
 import { awaitsAssessment, CLIENTS_KYC_PARAM, type KycSummary } from '@/lib/clients/kyc-fields'
-import { AccessCell, AccessDialog } from './ClientAccess'
 import { ClientKycDrawer, KycCell } from './ClientKyc'
 import { ConnectCell } from './ClientConnect'
 import type { ClientConnectCell } from '@/lib/clients/connect-link/overview'
@@ -46,19 +47,12 @@ export interface BankSwitchCampaignView {
 
 interface ClientsTableProps {
   clients: ClientOverviewRow[]
-  /** Null while the campaign is off: no column, no nudges. */
+  /** Null while the campaign is off: no column, no nudges. The column also stays away while no client has a switch left to make. */
   bankSwitchCampaign?: BankSwitchCampaignView | null
   /** The byrå's owners and admins edit the customer number in place; members only read it. */
   canEditClientNumber?: boolean
   /** Owners and admins have Nytt klientbolag in the header; the empty list points members elsewhere. */
   canCreate?: boolean
-  /**
-   * Who pays for each client's full access (lib/byra-billing): the Åtkomst
-   * column and its choice. Null where byrå billing is off; the column also
-   * stays away for a byrå on an open-ended agreement, which has nothing to
-   * choose.
-   */
-  access?: ClientsAccessView | null
   /**
    * The byrå's kundkännedom record in force per client (lib/clients/kyc.ts),
    * keyed by company id; a client without one is missing. Null when it could
@@ -102,18 +96,20 @@ type NudgeTarget = { kind: 'one'; row: ClientOverviewRow } | { kind: 'all'; coun
  * Inställningar in the cockpit is the account's, never a company's, since
  * company settings are edited from inside the company (crm#1237).
  *
- * While the bank connection switch campaign is on, a Bankkoppling column
- * says where each client stands (a chip only where the client deviates:
- * byt senast, stoppad) and the byrå can ask one client, or every client that
- * has not switched, to connect the bank: a mail to the client's own owners
- * and admins (POST /api/clients/bank-switch/remind), since the switch is
- * signed with the client's BankID, not the byrå's.
+ * While the bank connection switch campaign is on and a client still has
+ * the switch to make, a Bankkoppling column says where each client stands (a
+ * chip only where the client deviates: byt senast, stoppad) and the byrå can
+ * ask one client, or every client that has not switched, to connect the bank:
+ * a mail to the client's own owners and admins (POST
+ * /api/clients/bank-switch/remind), since the switch is signed with the
+ * client's BankID, not the byrå's.
  *
  * The first column is the byrå's own customer number for each client
  * (crm#1279): owners and admins click it to set, change or clear it in place
  * (PUT /api/clients/:companyId/client-number), so a byrå fills its whole
- * list without entering any client; the filter matches it too. The column
- * hides for a plain member while no client has a number.
+ * list without entering any client; the filter matches it too. While no
+ * client has a number the column stays away, and an owner or admin brings it
+ * in by sorting on Kundnummer.
  *
  * Where any client attests its supplier invoices (the attest policy), two
  * columns say what waits on whom: Väntar på kund (invoices the client has not
@@ -124,9 +120,8 @@ type NudgeTarget = { kind: 'one'; row: ClientOverviewRow } | { kind: 'all'; coun
  * on the supplier invoice list's matching tab. Same queues as the client's
  * own Att göra row (lib/supplier-invoices/attest-queues.ts).
  *
- * Where the byrå chooses who pays for its clients (lib/byra-billing), an
- * Åtkomst column says each client's state, and the byrå's owners and admins
- * open the choice from it (ClientAccess.tsx).
+ * Who pays for each client's full access is chosen on Betalning
+ * (the byrå's settings, /settings/byra-billing), not in this list.
  *
  * A Kundkännedom column says when the byrå last assessed each client under
  * the anti-money-laundering act, with a chip where the client has answered on
@@ -140,7 +135,7 @@ type NudgeTarget = { kind: 'one'; row: ClientOverviewRow } | { kind: 'all'; coun
  * groups together) or by name. The choice is the person's, kept in
  * ui_state.client_sort for every byrå and device.
  */
-export default function ClientsTable({ clients, bankSwitchCampaign = null, canEditClientNumber = false, canCreate = false, access = null, kyc = null, kycAnswered = NO_ANSWERS, kycOpen = null, attentionTaken = false, connect = null, initialSort = DEFAULT_CLIENT_SORT }: ClientsTableProps) {
+export default function ClientsTable({ clients, bankSwitchCampaign = null, canEditClientNumber = false, canCreate = false, kyc = null, kycAnswered = NO_ANSWERS, kycOpen = null, attentionTaken = false, connect = null, initialSort = DEFAULT_CLIENT_SORT }: ClientsTableProps) {
   const t = useTranslations('clients')
   const tCommon = useTranslations('common')
   const locale = useLocale() as ErrorLocale
@@ -148,7 +143,6 @@ export default function ClientsTable({ clients, bankSwitchCampaign = null, canEd
   const [query, setQuery] = useState('')
   const { pendingId, enter } = useEnterClient()
   const [nudge, setNudge] = useState<NudgeTarget | null>(null)
-  const [accessTarget, setAccessTarget] = useState<ClientOverviewRow | null>(null)
   const [kycTarget, setKycTarget] = useState<ClientOverviewRow | null>(null)
   const [connectTarget, setConnectTarget] = useState<ClientOverviewRow | null>(null)
   // A link sent on this page reads as sent at once, over the server-rendered cell.
@@ -157,6 +151,8 @@ export default function ClientsTable({ clients, bankSwitchCampaign = null, canEd
   const [savedKyc, setSavedKyc] = useState<Record<string, KycSummary>>({})
   // Numbers saved on this page, over the server-rendered rows.
   const [savedNumbers, setSavedNumbers] = useState<Record<string, string | null>>({})
+  // A client number that could not be saved says so under the client's row (RowFailure), never in a toast.
+  const { failureFor, fail: failRow, clear: clearRowFailure } = useRowFailure()
   const [sort, setSort] = useState<ClientSort>(initialSort)
   // One save at a time, in choice order (lib/ui-state/ordered-save.ts): two
   // in flight could land in either order and leave the older choice stored.
@@ -167,17 +163,25 @@ export default function ClientsTable({ clients, bankSwitchCampaign = null, canEd
     [clients, savedNumbers],
   )
   const rows = useMemo(() => sortClientRowsBy(filterClientRows(withNumbers, query), sort), [withNumbers, query, sort])
-  const showClientNumber = canEditClientNumber || withNumbers.some((c) => c.clientNumber)
-  const showBankSwitch = bankSwitchCampaign !== null
-  const showAttest = withNumbers.some((c) => c.attest)
-  const showAccess = access !== null && access.licence.kind !== 'agreement'
-  const showKyc = kyc !== null
-  const showConnect = connect !== null
-  const columnCount = 6 + (showClientNumber ? 1 : 0) + (showBankSwitch ? 1 : 0) + (showAttest ? 2 : 0) + (showAccess ? 1 : 0) + (showKyc ? 1 : 0) + (showConnect ? 1 : 0)
+  // A column of dashes says nothing: the number shows once a client has one,
+  // or while the list is sorted on it, which is how an owner adds the first.
+  const showClientNumber = withNumbers.some((c) => c.clientNumber) || sort === 'client_number'
   const notSwitched = useMemo(
     () => clients.filter((c) => c.bankSwitch?.state === 'pending' || c.bankSwitch?.state === 'stopped'),
     [clients],
   )
+  const showBankSwitch = bankSwitchCampaign !== null && notSwitched.length > 0
+  const showAttest = withNumbers.some((c) => c.attest)
+  const showKyc = kyc !== null
+  const showConnect = connect !== null
+  // While a client has the bank switch left, Senast bokfört, the deadline's
+  // day and the end of a long deadline title give Bankkoppling its width up
+  // to 1536 px; the title says the whole deadline.
+  const lastBookedClass = showBankSwitch ? 'hidden 2xl:table-cell' : LAST_BOOKED_CLASS
+  const columnCount = 6 + (showClientNumber ? 1 : 0) + (showBankSwitch ? 1 : 0) + (showAttest ? 2 : 0) + (showKyc ? 1 : 0) + (showConnect ? 1 : 0)
+  // A day in a narrow cell: "14 dec.", with the year only when it is another.
+  const today = todayIsoStockholm()
+  const day = (iso: string) => shortDate(iso, locale, today)
 
   const connectCell = (companyId: string) => {
     const cell = connect?.[companyId]
@@ -202,7 +206,8 @@ export default function ClientsTable({ clients, bankSwitchCampaign = null, canEd
     void saveSort(next, () => {})
   }
 
-  async function sendNudge(target: NudgeTarget) {
+  /** Sends the reminder; answers why it failed (the confirm says it in its footer), null when sent. */
+  async function sendNudge(target: NudgeTarget): Promise<string | null> {
     const res = await fetch('/api/clients/bank-switch/remind', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -210,17 +215,18 @@ export default function ClientsTable({ clients, bankSwitchCampaign = null, canEd
     })
     const body = (await res.json().catch(() => ({}))) as { data?: { sent?: number; recently_sent?: number; recipients?: number }; error?: unknown }
     if (!res.ok || body.error) {
-      toast({ title: t('bank_switch_nudge_failed'), description: getErrorMessage(body, { locale, statusCode: res.status }), variant: 'destructive' })
-      throw new Error('nudge failed')
+      return `${t('bank_switch_nudge_failed')}: ${getErrorMessage(body, { locale, statusCode: res.status })}`
     }
     if (target.kind === 'one') {
       toast({ title: t('bank_switch_nudge_sent', { client: target.row.name }) })
     } else {
       toast({ title: t('bank_switch_bulk_sent', { sent: body.data?.sent ?? 0, recent: body.data?.recently_sent ?? 0 }) })
     }
+    return null
   }
 
   async function saveClientNumber(row: ClientOverviewRow, value: string | null): Promise<boolean> {
+    clearRowFailure()
     try {
       const res = await fetch(`/api/clients/${row.companyId}/client-number`, {
         method: 'PUT',
@@ -229,13 +235,13 @@ export default function ClientsTable({ clients, bankSwitchCampaign = null, canEd
       })
       const body = (await res.json().catch(() => ({}))) as { data?: { client_number: string | null }; error?: unknown }
       if (!res.ok || body.error) {
-        toast({ title: t('client_number_save_failed'), description: getErrorMessage(body, { locale, statusCode: res.status }), variant: 'destructive' })
+        failRow(row.companyId, `${t('client_number_save_failed')}: ${getErrorMessage(body, { locale, statusCode: res.status })}`)
         return false
       }
       setSavedNumbers((prev) => ({ ...prev, [row.companyId]: body.data?.client_number ?? null }))
       return true
     } catch (error) {
-      toast({ title: t('client_number_save_failed'), description: getErrorMessage(error, { locale }), variant: 'destructive' })
+      failRow(row.companyId, `${t('client_number_save_failed')}: ${getErrorMessage(error, { locale })}`)
       return false
     }
   }
@@ -256,7 +262,7 @@ export default function ClientsTable({ clients, bankSwitchCampaign = null, canEd
       )}
       {/* Toolbar: the bulk action first, search at the right end (V7 list toolbars). */}
       <div className="flex flex-wrap items-center gap-2">
-        {showBankSwitch && notSwitched.length > 0 && (
+        {showBankSwitch && (
           <Button variant="outline" size="toolbar" onClick={() => setNudge({ kind: 'all', count: notSwitched.length })}>
             <PaperAirplaneIcon className="h-4 w-4" />
             {t('bank_switch_bulk', { count: notSwitched.length })}
@@ -269,7 +275,7 @@ export default function ClientsTable({ clients, bankSwitchCampaign = null, canEd
           <SelectContent>
             <SelectItem value="urgent">{t('sort_urgent')}</SelectItem>
             {/* Offered where the column shows: without numbers it would read as by name. */}
-            {(showClientNumber || sort === 'client_number') && (
+            {(canEditClientNumber || showClientNumber) && (
               <SelectItem value="client_number">{t('sort_client_number')}</SelectItem>
             )}
             <SelectItem value="name">{t('sort_name')}</SelectItem>
@@ -284,7 +290,9 @@ export default function ClientsTable({ clients, bankSwitchCampaign = null, canEd
         />
       </div>
 
-      <div className="-mx-2 overflow-x-auto">
+      <ClientCards rows={rows} pendingId={pendingId} onEnter={(companyId) => void enter(companyId)} day={day} onClear={() => setQuery('')} />
+
+      <div className="-mx-2 hidden overflow-x-auto md:block">
         <table className="w-full border-collapse text-[13px]">
           <thead>
             <tr>
@@ -295,10 +303,9 @@ export default function ClientsTable({ clients, bankSwitchCampaign = null, canEd
               {showAttest && <th className={TH_CLASS}>{t('col_attest_waiting')}</th>}
               {showAttest && <th className={TH_CLASS}>{t('col_attest_ready')}</th>}
               <th className={TH_CLASS}>{t('col_next_deadline')}</th>
-              <th className={cn(TH_CLASS, LAST_BOOKED_CLASS)}>{t('col_last_booked')}</th>
+              <th className={cn(TH_CLASS, lastBookedClass)}>{t('col_last_booked')}</th>
               {showConnect && <th className={TH_CLASS}>{t('col_connect')}</th>}
               {showKyc && <th className={TH_CLASS}>{t('col_kyc')}</th>}
-              {showAccess && <th className={TH_CLASS}>{t('col_access')}</th>}
               {showBankSwitch && <th className={TH_CLASS}>{t('col_bank_switch')}</th>}
               <th className={TH_CLASS}>
                 <span className="sr-only">{t('col_actions')}</span>
@@ -319,198 +326,191 @@ export default function ClientsTable({ clients, bankSwitchCampaign = null, canEd
               </tr>
             )}
             {rows.map((row) => (
-              <tr
-                key={row.companyId}
-                onClick={() => void enter(row.companyId)}
-                className={cn(
-                  'group cursor-pointer transition-colors duration-150 hover:bg-secondary/35',
-                  pendingId && pendingId !== row.companyId && 'opacity-50',
-                )}
-              >
-                {showClientNumber && (
-                  <td
-                    className={cn(TD_CLASS, 'hidden whitespace-nowrap md:table-cell')}
-                    // The cell edits the number; a near miss must not enter the client.
-                    onClick={canEditClientNumber ? (e) => e.stopPropagation() : undefined}
-                  >
-                    <ClientNumberCell
-                      value={row.clientNumber}
-                      canEdit={canEditClientNumber}
-                      editLabel={t('client_number_edit_aria', { client: row.name })}
-                      onSave={(value) => saveClientNumber(row, value)}
-                    />
-                  </td>
-                )}
-                <td className={TD_CLASS}>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      void enter(row.companyId)
-                    }}
-                    disabled={pendingId !== null}
-                    title={row.orgNumber ? `${row.name}, ${row.orgNumber}` : row.name}
-                    className="flex items-center gap-2 whitespace-nowrap text-left"
-                  >
-                    {/* A long name gives way on a narrow window, so what waits at the client stays in view beside it. */}
-                    <span className="max-w-36 truncate font-medium text-foreground md:max-w-44 min-[1440px]:max-w-52 2xl:max-w-none">{row.name}</span>
-                    {/* Only where every column has room; the filter matches it at any width. */}
-                    {row.orgNumber && (
-                      <span className="hidden text-xs text-muted-foreground tabular-nums 2xl:inline">
-                        {row.orgNumber}
-                      </span>
-                    )}
-                    {pendingId === row.companyId && (
-                      <SpinnerIcon className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
-                    )}
-                  </button>
-                </td>
-                <td className={cn(TD_CLASS, 'text-right tabular-nums')}>
-                  {row.unbookedCount > 0 ? (
-                    row.unbookedCount
-                  ) : (
-                    <span className="text-muted-foreground">0</span>
+              <Fragment key={row.companyId}>
+                <tr
+                  onClick={() => void enter(row.companyId)}
+                  className={cn(
+                    'group cursor-pointer transition-colors duration-150 hover:bg-secondary/35',
+                    pendingId && pendingId !== row.companyId && 'opacity-50',
                   )}
-                </td>
-                <td className={cn(TD_CLASS, 'text-right tabular-nums')}>
-                  {row.inboxCount > 0 ? (
-                    row.inboxCount
-                  ) : (
-                    <span className="text-muted-foreground">0</span>
-                  )}
-                </td>
-                {showAttest && (
-                  <td className={TD_CLASS}>
-                    <AttestQueueCell
-                      value={row.attest ? row.attest.waiting : null}
-                      disabled={pendingId !== null}
-                      ariaLabel={t('attest_waiting_aria', { client: row.name })}
-                      overdueLabel={(count: number) => t('attest_overdue', { count })}
-                      onOpen={() => void enter(row.companyId, '/supplier-invoices?tab=registered')}
-                    />
-                  </td>
-                )}
-                {showAttest && (
-                  <td className={TD_CLASS}>
-                    <AttestQueueCell
-                      value={row.attest ? row.attest.ready : null}
-                      disabled={pendingId !== null}
-                      ariaLabel={t('attest_ready_aria', { client: row.name })}
-                      overdueLabel={(count: number) => t('attest_overdue', { count })}
-                      onOpen={() => void enter(row.companyId, '/supplier-invoices?tab=to_pay')}
-                    />
-                  </td>
-                )}
-                <td className={TD_CLASS}>
-                  {row.nextDeadline ? (
-                    <span className="flex items-center gap-2" title={formatDate(row.nextDeadline.dueDate)}>
-                      {/* Chips mark exceptions: only overdue/action_needed
-                          deviate; an ordinary upcoming deadline is muted text. */}
-                      {row.nextDeadline.urgency === 'overdue' && (
-                        <Badge variant="destructive">{t('deadline_overdue')}</Badge>
-                      )}
-                      {row.nextDeadline.urgency === 'action_needed' && (
-                        <Badge variant="warning">{t('deadline_action_needed')}</Badge>
-                      )}
-                      <span
-                        className={cn(
-                          'truncate',
-                          row.nextDeadline.urgency === 'upcoming' && 'text-muted-foreground',
-                        )}
-                      >
-                        {row.nextDeadline.title}
-                      </span>
-                      {/* The chip says how it stands; the day itself where there is room. */}
-                      <span className="hidden whitespace-nowrap text-muted-foreground tabular-nums min-[1440px]:inline">
-                        {formatDate(row.nextDeadline.dueDate)}
-                      </span>
-                    </span>
-                  ) : (
-                    <span className="text-muted-foreground">-</span>
-                  )}
-                </td>
-                <td className={cn(TD_CLASS, 'date-figures', LAST_BOOKED_CLASS)}>
-                  {row.lastBookedDate ? (
-                    <span className="text-muted-foreground">
-                      {formatDate(row.lastBookedDate)}
-                    </span>
-                  ) : (
-                    <span className="text-muted-foreground">{t('never_booked')}</span>
-                  )}
-                </td>
-                {showConnect && (
-                  <td className={TD_CLASS}>
-                    {connectCell(row.companyId) ? (
-                      <ConnectCell
-                        cell={connectCell(row.companyId)!}
-                        disabled={pendingId !== null}
-                        clientName={row.name}
-                        onOpen={() => setConnectTarget(row)}
+                >
+                  {showClientNumber && (
+                    <td
+                      className={cn(TD_CLASS, 'hidden whitespace-nowrap md:table-cell')}
+                      // The cell edits the number; a near miss must not enter the client.
+                      onClick={canEditClientNumber ? (e) => e.stopPropagation() : undefined}
+                    >
+                      <ClientNumberCell
+                        value={row.clientNumber}
+                        canEdit={canEditClientNumber}
+                        editLabel={t('client_number_edit_aria', { client: row.name })}
+                        onSave={(value) => saveClientNumber(row, value)}
                       />
-                    ) : (
-                      <span className="text-muted-foreground">-</span>
-                    )}
-                  </td>
-                )}
-                {showKyc && (
+                    </td>
+                  )}
                   <td className={TD_CLASS}>
-                    <KycCell
-                      summary={kycOf(row.companyId)}
-                      progress={kycReady(row.companyId) ? 'ready' : kycLinkOut(row.companyId) ? 'waiting' : null}
-                      disabled={pendingId !== null}
-                      clientName={row.name}
-                      onOpen={() => setKycTarget(row)}
-                    />
-                  </td>
-                )}
-                {showAccess && access && (
-                  <td className={TD_CLASS}>
-                    {access.companies[row.companyId] ? (
-                      <AccessCell
-                        state={access.companies[row.companyId]!.state}
-                        canManage={access.canManage}
-                        disabled={pendingId !== null}
-                        clientName={row.name}
-                        onChoose={() => setAccessTarget(row)}
-                      />
-                    ) : (
-                      <span className="text-muted-foreground">-</span>
-                    )}
-                  </td>
-                )}
-                {showBankSwitch && (
-                  <td className={TD_CLASS}>
-                    <BankSwitchCell
-                      value={row.bankSwitch ?? null}
-                      onNudge={() => setNudge({ kind: 'one', row })}
-                      nudgeLabel={t('bank_switch_nudge')}
-                      labels={{
-                        done: t('bank_switch_done'),
-                        fileImport: t('bank_switch_file_import'),
-                        stopped: t('bank_switch_stopped'),
-                        by: (date: string) => t('bank_switch_by', { date }),
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        void enter(row.companyId)
                       }}
-                    />
+                      disabled={pendingId !== null}
+                      title={row.orgNumber ? `${row.name}, ${row.orgNumber}` : row.name}
+                      className="flex items-center gap-2 whitespace-nowrap text-left"
+                    >
+                      {/* A long name gives way on a narrow window, so what waits at the client stays in view beside it. */}
+                      <span className="max-w-36 truncate font-medium text-foreground md:max-w-44 min-[1440px]:max-w-52 2xl:max-w-none">{row.name}</span>
+                      {/* Only where every column has room; the filter matches it at any width. */}
+                      {row.orgNumber && (
+                        <span className="hidden text-xs text-muted-foreground tabular-nums 2xl:inline">
+                          {row.orgNumber}
+                        </span>
+                      )}
+                      {pendingId === row.companyId && (
+                        <SpinnerIcon className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
+                      )}
+                    </button>
                   </td>
+                  <td className={cn(TD_CLASS, 'text-right tabular-nums')}>
+                    {row.unbookedCount > 0 ? (
+                      row.unbookedCount
+                    ) : (
+                      <span className="text-muted-foreground">0</span>
+                    )}
+                  </td>
+                  <td className={cn(TD_CLASS, 'text-right tabular-nums')}>
+                    {row.inboxCount > 0 ? (
+                      row.inboxCount
+                    ) : (
+                      <span className="text-muted-foreground">0</span>
+                    )}
+                  </td>
+                  {showAttest && (
+                    <td className={TD_CLASS}>
+                      <AttestQueueCell
+                        value={row.attest ? row.attest.waiting : null}
+                        disabled={pendingId !== null}
+                        ariaLabel={t('attest_waiting_aria', { client: row.name })}
+                        overdueLabel={(count: number) => t('attest_overdue', { count })}
+                        onOpen={() => void enter(row.companyId, '/supplier-invoices?tab=registered')}
+                      />
+                    </td>
+                  )}
+                  {showAttest && (
+                    <td className={TD_CLASS}>
+                      <AttestQueueCell
+                        value={row.attest ? row.attest.ready : null}
+                        disabled={pendingId !== null}
+                        ariaLabel={t('attest_ready_aria', { client: row.name })}
+                        overdueLabel={(count: number) => t('attest_overdue', { count })}
+                        onOpen={() => void enter(row.companyId, '/supplier-invoices?tab=to_pay')}
+                      />
+                    </td>
+                  )}
+                  <td className={TD_CLASS}>
+                    {row.nextDeadline ? (
+                      <span className="flex items-center gap-2" title={`${row.nextDeadline.title}, ${formatDate(row.nextDeadline.dueDate)}`}>
+                        {/* Chips mark exceptions: only overdue/action_needed
+                            deviate; an ordinary upcoming deadline is muted text. */}
+                        {row.nextDeadline.urgency === 'overdue' && (
+                          <Badge variant="destructive">{t('deadline_overdue')}</Badge>
+                        )}
+                        {row.nextDeadline.urgency === 'action_needed' && (
+                          <Badge variant="warning">{t('deadline_action_needed')}</Badge>
+                        )}
+                        <span
+                          className={cn(
+                            'truncate',
+                            row.nextDeadline.urgency === 'upcoming' && 'text-muted-foreground',
+                            showBankSwitch && 'max-w-32 2xl:max-w-none',
+                          )}
+                        >
+                          {row.nextDeadline.title}
+                        </span>
+                        {/* The chip says how it stands; the day itself where there is room. */}
+                        <span className={cn('date-figures hidden text-muted-foreground', showBankSwitch ? '2xl:inline' : 'xl:inline')}>{day(row.nextDeadline.dueDate)}</span>
+                      </span>
+                    ) : (
+                      <span className="text-muted-foreground">-</span>
+                    )}
+                  </td>
+                  <td className={cn(TD_CLASS, 'date-figures', lastBookedClass)}>
+                    {row.lastBookedDate ? (
+                      <span className="text-muted-foreground" title={formatDate(row.lastBookedDate)}>
+                        {day(row.lastBookedDate)}
+                      </span>
+                    ) : (
+                      <span className="text-muted-foreground">{t('never_booked')}</span>
+                    )}
+                  </td>
+                  {showConnect && (
+                    <td className={TD_CLASS}>
+                      {connectCell(row.companyId) ? (
+                        <ConnectCell
+                          cell={connectCell(row.companyId)!}
+                          disabled={pendingId !== null}
+                          clientName={row.name}
+                          onOpen={() => setConnectTarget(row)}
+                        />
+                      ) : (
+                        <span className="text-muted-foreground">-</span>
+                      )}
+                    </td>
+                  )}
+                  {showKyc && (
+                    <td className={TD_CLASS}>
+                      <KycCell
+                        summary={kycOf(row.companyId)}
+                        progress={kycReady(row.companyId) ? 'ready' : kycLinkOut(row.companyId) ? 'waiting' : null}
+                        disabled={pendingId !== null}
+                        clientName={row.name}
+                        onOpen={() => setKycTarget(row)}
+                      />
+                    </td>
+                  )}
+                  {showBankSwitch && (
+                    <td className={TD_CLASS}>
+                      <BankSwitchCell
+                        value={row.bankSwitch ?? null}
+                        onNudge={() => setNudge({ kind: 'one', row })}
+                        nudgeLabel={t('bank_switch_nudge')}
+                        day={day}
+                        labels={{
+                          done: t('bank_switch_done'),
+                          fileImport: t('bank_switch_file_import'),
+                          stopped: t('bank_switch_stopped'),
+                          by: (date: string) => t('bank_switch_by', { date }),
+                        }}
+                      />
+                    </td>
+                  )}
+                  <td className={cn(TD_CLASS, 'text-right')}>
+                    <Button
+                      type="button"
+                      size="icon"
+                      variant="ghost"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        void enter(row.companyId, '/settings/company')
+                      }}
+                      disabled={pendingId !== null}
+                      title={t('company_settings')}
+                      aria-label={t('company_settings_aria', { client: row.name })}
+                      className={cn(HOVER_REVEAL_CLASS, '-my-1')}
+                    >
+                      <Cog6ToothIcon className="h-4 w-4" aria-hidden="true" />
+                    </Button>
+                  </td>
+                </tr>
+                {failureFor(row.companyId) && (
+                  <tr>
+                    <td colSpan={columnCount} className="px-2 pb-2">
+                      <RowFailure>{failureFor(row.companyId)}</RowFailure>
+                    </td>
+                  </tr>
                 )}
-                <td className={cn(TD_CLASS, 'text-right')}>
-                  <Button
-                    type="button"
-                    size="icon"
-                    variant="ghost"
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      void enter(row.companyId, '/settings/company')
-                    }}
-                    disabled={pendingId !== null}
-                    title={t('company_settings')}
-                    aria-label={t('company_settings_aria', { client: row.name })}
-                    className={cn(HOVER_REVEAL_CLASS, '-my-1')}
-                  >
-                    <Cog6ToothIcon className="h-4 w-4" aria-hidden="true" />
-                  </Button>
-                </td>
-              </tr>
+              </Fragment>
             ))}
           </tbody>
         </table>
@@ -523,25 +523,6 @@ export default function ClientsTable({ clients, bankSwitchCampaign = null, canEd
           onSent={(companyId, asksKyc) => setSentLinks((prev) => ({ ...prev, [companyId]: { at: new Date().toISOString(), asksKyc } }))}
         />
       )}
-      {showAccess && access && (
-        <AccessDialog
-          access={access}
-          target={
-            accessTarget && access.companies[accessTarget.companyId]
-              ? {
-                  companyId: accessTarget.companyId,
-                  name: accessTarget.name,
-                  state: access.companies[accessTarget.companyId]!.state,
-                  clientContacts: access.companies[accessTarget.companyId]!.clientContacts,
-                }
-              : null
-          }
-          onOpenChange={(open) => {
-            if (!open) setAccessTarget(null)
-          }}
-        />
-      )}
-
       {showKyc && (
         <ClientKycDrawer
           target={kycTarget ? { companyId: kycTarget.companyId, name: kycTarget.name } : null}
@@ -573,9 +554,7 @@ export default function ClientsTable({ clients, bankSwitchCampaign = null, canEd
         title={nudge?.kind === 'one' ? t('bank_switch_nudge_title', { client: nudge.row.name }) : t('bank_switch_bulk_title', { count: nudge?.count ?? 0 })}
         description={nudge?.kind === 'one' ? t('bank_switch_nudge_description') : t('bank_switch_bulk_description')}
         confirmLabel={nudge?.kind === 'one' ? t('bank_switch_nudge_confirm') : t('bank_switch_bulk_confirm')}
-        onConfirm={async () => {
-          if (nudge) await sendNudge(nudge)
-        }}
+        onConfirm={async () => (nudge ? sendNudge(nudge) : null)}
       />
     </div>
   )
@@ -699,7 +678,7 @@ function ClientNumberCell({ value, canEdit, editLabel, onSave }: ClientNumberCel
           setEditing(false)
         }
       }}
-      className="-my-1 h-7 w-24 rounded-lg px-2 text-[13px] tabular-nums transition-colors duration-150 focus-visible:border-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-primary/20 disabled:opacity-50 bg-control shadow-raised"
+      className={cn(FIELD_CLASS, '-my-1 h-7 w-24 px-2 tabular-nums')}
     />
   )
 }
@@ -708,42 +687,50 @@ interface BankSwitchCellProps {
   value: ClientBankSwitch | null
   onNudge: () => void
   nudgeLabel: string
+  day: (iso: string) => string
   labels: { done: string; fileImport: string; stopped: string; by: (date: string) => string }
 }
 
 /**
  * One client's campaign state. Normal states are muted text (done, file
  * import, no bank feed at all); the two that need the client to act carry a
- * chip and the nudge button, which stops the row's click-through.
+ * chip and the nudge, which stops the row's click-through. The cell stays
+ * narrow beside the list's other columns: the day short, the banks in the
+ * title, the nudge an icon named by its label.
  */
-function BankSwitchCell({ value, onNudge, nudgeLabel, labels }: BankSwitchCellProps) {
+function BankSwitchCell({ value, onNudge, nudgeLabel, day, labels }: BankSwitchCellProps) {
   if (!value) return <span className="text-muted-foreground">-</span>
   if (value.state === 'done') return <span className="text-muted-foreground">{labels.done}</span>
+  const banks = value.banks.length > 0 ? value.banks.join(', ') : undefined
   if (value.state === 'uncovered') {
     return (
-      <span className="text-muted-foreground">
+      <span className="whitespace-nowrap text-muted-foreground" title={banks}>
         {labels.fileImport}
-        {value.banks.length > 0 && <span> · {value.banks.join(', ')}</span>}
       </span>
     )
   }
   return (
-    <span className="flex items-center gap-2">
-      {value.state === 'stopped' ? (
-        <Badge variant="destructive">{labels.stopped}</Badge>
-      ) : (
-        <Badge variant="warning">{labels.by(formatDate(value.deadline))}</Badge>
-      )}
-      {value.banks.length > 0 && <span className="truncate text-muted-foreground">{value.banks.join(', ')}</span>}
+    <span className="flex items-center gap-1 whitespace-nowrap">
+      <span title={banks}>
+        {value.state === 'stopped' ? (
+          <Badge variant="destructive">{labels.stopped}</Badge>
+        ) : (
+          <Badge variant="warning">{labels.by(day(value.deadline))}</Badge>
+        )}
+      </span>
       <Button
+        type="button"
+        size="icon"
         variant="ghost"
-        className="ml-auto text-muted-foreground hover:text-foreground"
+        className="-my-1 text-muted-foreground hover:text-foreground"
+        title={nudgeLabel}
+        aria-label={nudgeLabel}
         onClick={(e) => {
           e.stopPropagation()
           onNudge()
         }}
       >
-        {nudgeLabel}
+        <PaperAirplaneIcon className="h-4 w-4" aria-hidden="true" />
       </Button>
     </span>
   )
@@ -753,4 +740,69 @@ function BankSwitchCell({ value, onNudge, nudgeLabel, labels }: BankSwitchCellPr
 function withSentLink(cell: ClientConnectCell, sent: { at: string; asksKyc: boolean } | undefined): ClientConnectCell {
   if (!sent) return cell
   return { ...cell, link: { sentAt: sent.at, openedAt: null, finishedAt: null, expired: false, asksKyc: sent.asksKyc } }
+}
+
+interface ClientCardsProps {
+  rows: ClientOverviewRow[]
+  pendingId: string | null
+  onEnter: (companyId: string) => void
+  day: (iso: string) => string
+  onClear: () => void
+}
+
+/**
+ * The list on a phone, where the table would scroll sideways: one entry per
+ * client, its name with what waits there (unbooked rows, the inbox) beside it
+ * and its nearest deadline under it. A client with nothing waiting is its
+ * name alone. The table's other columns stay on the wider window.
+ */
+function ClientCards({ rows, pendingId, onEnter, day, onClear }: ClientCardsProps) {
+  const t = useTranslations('clients')
+  const tCommon = useTranslations('common')
+  return (
+    <ul className="-mx-2 text-[13px] md:hidden">
+      {rows.length === 0 && (
+        <li className="flex flex-wrap items-center gap-x-3 border-b-hairline px-2 py-3 text-muted-foreground">
+          <span>{t('no_matches')}</span>
+          <Button variant="link" onClick={onClear}>
+            {tCommon('clear_search')}
+          </Button>
+        </li>
+      )}
+      {rows.map((row) => {
+        const waits = [
+          row.unbookedCount > 0 ? t('phone_unbooked', { count: row.unbookedCount }) : null,
+          row.inboxCount > 0 ? t('phone_inbox', { count: row.inboxCount }) : null,
+        ].filter((text): text is string => text !== null)
+        const deadline = row.nextDeadline
+        return (
+          <li key={row.companyId} className="border-b-hairline">
+            <button
+              type="button"
+              disabled={pendingId !== null}
+              onClick={() => onEnter(row.companyId)}
+              className={cn(
+                'flex w-full flex-col gap-1 rounded-md px-2 py-3 text-left transition-colors duration-150 hover:bg-secondary/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/70',
+                pendingId && pendingId !== row.companyId && 'opacity-50',
+              )}
+            >
+              <span className="flex w-full min-w-0 items-center gap-2">
+                <span className="min-w-0 truncate font-medium text-foreground">{row.name}</span>
+                {pendingId === row.companyId && <SpinnerIcon className="h-3.5 w-3.5 shrink-0 animate-spin text-muted-foreground" />}
+                {waits.length > 0 && <span className="ml-auto shrink-0 tabular-nums text-muted-foreground">{waits.join(' · ')}</span>}
+              </span>
+              {deadline && (
+                <span className="flex w-full min-w-0 items-center gap-2">
+                  {deadline.urgency === 'overdue' && <Badge variant="destructive">{t('deadline_overdue')}</Badge>}
+                  {deadline.urgency === 'action_needed' && <Badge variant="warning">{t('deadline_action_needed')}</Badge>}
+                  <span className={cn('min-w-0 truncate', deadline.urgency === 'upcoming' && 'text-muted-foreground')}>{deadline.title}</span>
+                  <span className="date-figures ml-auto shrink-0 text-muted-foreground">{day(deadline.dueDate)}</span>
+                </span>
+              )}
+            </button>
+          </li>
+        )
+      })}
+    </ul>
+  )
 }

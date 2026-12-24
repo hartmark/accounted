@@ -57,6 +57,8 @@ export function RunProgressBar(props: RunProgressBarProps) {
   // before that a run whose calculation went stale is back on this step, in
   // review too (a run that reached review before the review step checked it).
   const calculationDone = rank > 1 || isCalculated
+  // Marked as filed outside Accounted: nothing left to ask for.
+  const agiDone = agiState === 'signed' || run.agi_period_mark?.marked === true
 
   const steps: Step[] = [
     {
@@ -90,7 +92,7 @@ export function RunProgressBar(props: RunProgressBarProps) {
     {
       key: 'agi',
       label: t('rail_agi'),
-      state: agiState === 'signed' ? 'done' : run.status === 'booked' ? 'active' : 'upcoming',
+      state: agiDone ? 'done' : run.status === 'booked' ? 'active' : 'upcoming',
     },
   ]
 
@@ -110,9 +112,9 @@ export function RunProgressBar(props: RunProgressBarProps) {
           failed: deliveries.failed - (deliveries.unconfirmed ?? 0),
           skipped: deliveries.skipped,
         })
-      : run.status === 'booked' && agiState === 'awaiting_signing'
+      : run.status === 'booked' && !agiDone && agiState === 'awaiting_signing'
         ? t('rail_agi_awaiting_signature')
-        : run.status === 'booked' && agiState === 'underlag_submitted'
+        : run.status === 'booked' && !agiDone && agiState === 'underlag_submitted'
           ? t('rail_agi_underlag_submitted')
           : null
 
@@ -152,7 +154,7 @@ export function RunProgressBar(props: RunProgressBarProps) {
             <li key={step.key} className="flex-1 min-w-0 space-y-2">
               <span className={`block h-1 rounded-full transition-colors duration-150 ${segClass(step.state)}`} aria-hidden />
               <p
-                className={`text-[11px] truncate ${
+                className={`text-xs truncate ${
                   step.state === 'active'
                     ? 'font-medium text-foreground'
                     : step.state === 'done'

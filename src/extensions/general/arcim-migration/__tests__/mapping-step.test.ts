@@ -7,7 +7,8 @@
 import { describe, expect, it } from 'vitest'
 import { canSkipMappingStep, registrationDuringMigration, type MappingStepRow } from '../lib/mapping-step'
 import { obsAccountsOf, suggestSIEMappings } from '@/lib/import/sie-preview-mappings'
-import { vatReviewForRegistration } from '@/lib/import/account-vat-treatment'
+import { applySourceVatCodes, enrichAccountMappingsWithVat, vatReviewForRegistration, vatReviewToAsk } from '@/lib/import/account-vat-treatment'
+import { fortnoxVatCodeToTreatment } from '@/lib/providers/fortnox/vat-codes'
 import { getMappingStats } from '@/lib/import/account-mapper'
 import { parseSIEFile } from '@/lib/import/sie-parser'
 import { BAS_REFERENCE } from '@/lib/bookkeeping/bas-data'
@@ -41,6 +42,23 @@ describe('canSkipMappingStep', () => {
     expect(canSkipMappingStep(vatReviewForRegistration([sales], false), { unmapped: 0 })).toBe(true)
   })
 
+  it('skips a first move whose momskoder Fortnox states, and shows it on a re-sync over a momskod cleared in the kontoplan', () => {
+    const CREATED = '2026-12-18T15:27:27.946985+00:00'
+    const seeded = { account_number: '3001', default_vat_treatment: null, default_vat_rate: null, created_at: CREATED, updated_at: CREATED }
+    const fetched = applySourceVatCodes(
+      [{
+        sourceAccount: '3001', sourceName: 'Försäljning', targetAccount: '3001', targetName: 'Försäljning',
+        confidence: 1, matchType: 'exact', isOverride: false,
+      }],
+      new Map([['3001', 'MP1']]),
+      fortnoxVatCodeToTreatment,
+    )
+    const firstMove = enrichAccountMappingsWithVat(fetched, [seeded as never])
+    expect(canSkipMappingStep(vatReviewToAsk(firstMove, true), { unmapped: 0 })).toBe(true)
+    const resync = enrichAccountMappingsWithVat(fetched, [{ ...seeded, updated_at: '2027-03-02T09:12:00+00:00' } as never])
+    expect(canSkipMappingStep(vatReviewToAsk(resync, true), { unmapped: 0 })).toBe(false)
+  })
+
   it('shows the page when the server sent a class 9 account to 2999 OBS-konto', () => {
     expect(canSkipMappingStep([row('1930', '1930'), row('9999', '2999', { matchType: 'class' })], { unmapped: 0 })).toBe(false)
   })
@@ -48,6 +66,26 @@ describe('canSkipMappingStep', () => {
   it('skips when the user already chose 2999 by hand, and when everything is already imported', () => {
     expect(canSkipMappingStep([row('9999', '2999', { matchType: 'manual' })], { unmapped: 0 })).toBe(true)
     expect(canSkipMappingStep([row('9999', '2999', { matchType: 'class' }), row('4599', '')], { unmapped: 1, allImported: true })).toBe(true)
+  })
+
+  it('skips repeated VAT review when every source comparison has zero new vouchers', () => {
+    const pending=[row('3071','3071',{requiresVatTreatmentReview:true,vatTreatmentReviewed:false})]
+    // allImported is false for changed metadata or an existing-voucher review.
+    expect(canSkipMappingStep(pending,{unmapped:0,allImported:false,
+      fileStatuses:[{delta:{added:0}},{delta:{added:0}}]})).toBe(true)
+  })
+
+  it('retains the missing-target gate for a metadata-only comparison', () => {
+    expect(canSkipMappingStep([row('4599','')],{unmapped:1,fileStatuses:[{delta:{added:0}}]})).toBe(false)
+  })
+
+  it('retains mapping approval when a compared year has new vouchers', () => {
+    const pending=[row('3071','3071',{requiresVatTreatmentReview:true})]
+    expect(canSkipMappingStep(pending,{unmapped:0,fileStatuses:[{delta:{added:0}},{delta:{added:1}}]})).toBe(false)
+  })
+
+  it.each([{fileStatuses:[]},{fileStatuses:[{delta:null}]},{fileStatuses:[{delta:{added:0}},{}]}])('does not treat an absent comparison as no new data: %j',({fileStatuses})=>{
+    expect(canSkipMappingStep([row('3071','3071',{requiresVatTreatmentReview:true})],{unmapped:0,fileStatuses})).toBe(false)
   })
 
   it('shows the page for the /sie-data decision on a fresh company with class 9 amounts', () => {

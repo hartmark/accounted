@@ -22,6 +22,7 @@ function facts(overrides: Partial<KallorFacts> = {}): KallorFacts {
     digital: { kivra: true, billo: true },
     nyehandel: true,
     paymentFeeds: { offered: [], connected: [] },
+    pos: { offered: [], connected: [] },
     spend: false,
     ai: { connected: false, clients: [] },
     ...overrides,
@@ -37,7 +38,7 @@ describe('kallorGroups', () => {
     const input = facts()
     expect(kallorGroups(input).map((g) => g.id)).toEqual(['money', 'documents', 'sales', 'authorities'])
     expect(keys(input, 'money')).toEqual(['bank_connect', 'stripe', 'zettle', 'pos'])
-    expect(keys(input, 'documents')).toEqual(['gmail_connect', 'intake', 'kivra', 'billo', 'peppol', 'whatsapp', 'upload'])
+    expect(keys(input, 'documents')).toEqual(['gmail_connect', 'intake', 'kivra', 'billo', 'peppol', 'whatsapp'])
     expect(keys(input, 'sales')).toEqual(['shopify', 'woocommerce', 'nyehandel'])
     expect(keys(input, 'authorities')).toEqual(['skatteverket', 'ai:claude', 'ai:chatgpt'])
   })
@@ -54,6 +55,14 @@ describe('kallorGroups', () => {
     expect(keys(facts({ openPayments: false, extensions: new Set(['mail']) }), 'money')).toEqual(['pos'])
     // Enable Banking alone still connects a bank.
     expect(keys(facts({ openPayments: false }), 'money')).toContain('bank_connect')
+  })
+
+  it('puts Betalningar via banken beside the banks where it is on or waits for a paid plan, and nowhere else', () => {
+    expect(keys(facts({ bankPayments: 'on' }), 'money').slice(0, 2)).toEqual(['bank_connect', 'bank_payments'])
+    expect(keys(facts({ bankPayments: 'subscription' }), 'money')).toContain('bank_payments')
+    expect(keys(facts({ bankPayments: 'hidden' }), 'money')).not.toContain('bank_payments')
+    expect(keys(facts({}), 'money')).not.toContain('bank_payments')
+    expect(keys(facts({ sandbox: true, bankPayments: 'on' }), 'money')).toEqual([])
   })
 
   it('shows each connected mailbox, then Lägg till brevlåda where a new one may be connected', () => {
@@ -78,8 +87,18 @@ describe('kallorGroups', () => {
 
   it('shows Kivra and Billo only where they deliver, and leaves out the extensions this build lacks', () => {
     const input = facts({ digital: { kivra: false, billo: false }, extensions: new Set(['invoice-inbox']), nyehandel: false })
-    expect(keys(input, 'documents')).toEqual(['intake', 'peppol', 'upload'])
+    expect(keys(input, 'documents')).toEqual(['intake', 'peppol'])
     expect(kallorGroups(input).map((g) => g.id)).not.toContain('sales')
+  })
+
+  it('names each kassasystem by its own name, connected first, and says Kassasystem only when none is named', () => {
+    expect(keys(facts({ pos: { offered: ['Heynow'], connected: [] } }), 'money')).toEqual(['bank_connect', 'stripe', 'zettle', 'pos:heynow'])
+    expect(keys(facts({ pos: { offered: ['heynow', 'Kassan'], connected: ['Heynow'] } }), 'money')).toEqual(['bank_connect', 'stripe', 'zettle', 'pos:heynow', 'pos:kassan'])
+    expect(keys(facts({ pos: { offered: [], connected: [] } }), 'money')).toEqual(['bank_connect', 'stripe', 'zettle', 'pos'])
+  })
+
+  it('offers no upload tile: Ladda upp is the menu\'s own button', () => {
+    expect(kallorGroups(facts()).flatMap((g) => g.tiles.map((tile) => tile.key))).not.toContain('upload')
   })
 
   it('names each payment provider once, the connected ones first', () => {

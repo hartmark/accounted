@@ -7,6 +7,7 @@ import {
   DialogContent,
   DialogDescription,
   DialogFooter,
+  DialogFailure,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
@@ -69,9 +70,9 @@ export function NewBudgetDialog({
           <Label htmlFor="budget-name">{t('name_label')}</Label>
           <Input id="budget-name" value={name} maxLength={100} onChange={(e) => setName(e.target.value)} placeholder={t('name_placeholder')} />
         </div>
-        {error && <p className="text-sm text-destructive">{error}</p>}
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
+          {error && <DialogFailure>{error}</DialogFailure>}
+          <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>
             {t('cancel')}
           </Button>
           <Button onClick={submit} disabled={name.trim() === ''} loading={busy}>
@@ -168,9 +169,9 @@ export function SpreadDialog({
             </Select>
           </div>
         </div>
-        {error && <p className="text-sm text-destructive">{error}</p>}
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
+          {error && <DialogFailure>{error}</DialogFailure>}
+          <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>
             {t('cancel')}
           </Button>
           <Button onClick={submit} disabled={!valid} loading={busy}>
@@ -259,9 +260,9 @@ export function CopyActualsDialog({
             className="w-32 tabular-nums"
           />
         </div>
-        {error && <p className="text-sm text-destructive">{error}</p>}
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={busy}>
+          {error && <DialogFailure>{error}</DialogFailure>}
+          <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>
             {t('cancel')}
           </Button>
           <Button onClick={submit} disabled={!valid} loading={busy}>

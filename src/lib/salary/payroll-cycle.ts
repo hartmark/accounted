@@ -14,8 +14,13 @@
  *              missed sick day or travel compensation on the payslip can say
  *              so while the run can still be unapproved and calculated again
  *   pay        the net pay is paid out (paid_at)
- *   agi        the arbetsgivardeklaration for the payout month is filed
- *              (agiPeriodFiled), the tax and avgifter paid by its day
+ *   owner_interest  only with Ägarskuld turned on: the month's kontoförd
+ *              ränta on the owner's loan is booked, so its skatteavdrag is in
+ *              the AGI (lib/owner-debt/agi-step.ts; the AGI refuses before)
+ *   agi        the arbetsgivardeklaration for the payout month is filed, with
+ *              a kvittens (agiPeriodFiled) or marked as filed outside
+ *              Accounted after the pay went out (agiPeriodMarkedFiled), the
+ *              tax and avgifter paid by its day
  *   book       the run is booked
  *
  * The cycle is the oldest live run of the last months whose payroll is not
@@ -25,14 +30,15 @@
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { addDaysIso, todayIsoStockholm } from '@/lib/dates/iso'
 import { agiReportingPeriod } from '@/lib/deadlines/agi-reporting-period'
-import { agiPeriodFiled } from '@/lib/deadlines/agi-period-filed'
+import { agiPeriodFiled, agiPeriodMarkedFiled } from '@/lib/deadlines/agi-period-filed'
 import { previousBankDayIso } from '@/lib/payments/bank-days'
 import { getAgiPaymentDueDate } from '@/lib/tax/deadline-config'
 import { runCalculationState, type RunCalculationState } from './calculation-state'
 import { defaultRunPaymentDate, nextRunPeriod, type RunPeriod } from './next-run-period'
 import { isPayslipSentStatus } from './payslips/delivery-status'
+import { ownerInterestForAgiPeriod } from '@/lib/owner-debt/agi-step'
 
-export const CYCLE_STEP_KEYS = ['inputs', 'calculate', 'approve', 'payslips', 'pay', 'agi', 'book'] as const
+export const CYCLE_STEP_KEYS = ['inputs', 'calculate', 'approve', 'payslips', 'pay', 'owner_interest', 'agi', 'book'] as const
 export type CycleStepKey = (typeof CYCLE_STEP_KEYS)[number]
 
 /** done; current: the step to take now; attention: waits on someone and holds the month up; upcoming: later. */
@@ -66,6 +72,17 @@ export interface PayrollCycle {
   }
   /** The day the month's run is created by itself (lib/salary/auto-run.ts), while it has none; else null. */
   auto_run_date: string | null
+  /** With Ägarskuld on: the kontoförd ränta to book before the AGI (pending), or null when it is booked. Absent when off. */
+  owner_interest?: { pending: OwnerInterestPending | null }
+}
+
+/** The month's kontoförd ränta still to book: the period it covers and its amounts. */
+export interface OwnerInterestPending {
+  from: string
+  through: string
+  gross: number
+  tax: number
+  net: number
 }
 
 /** A salary run as the cycle reads it. */
@@ -78,6 +95,10 @@ export interface CycleRun {
   calculation_params: unknown
   /** Roster rows without a calculation: >0 on a draft or review run makes it stale. */
   uncalculated_rows: number
+  /** Every roster row; with the totals, an emptied run that still holds pay reads stale. Unknown when absent. */
+  roster_rows?: number
+  total_gross?: unknown
+  total_net?: unknown
   payslips: { sent: number; failed: number }
   agi_filed: boolean
 }
@@ -91,6 +112,8 @@ export interface CycleFacts {
   taxSettings: { vat_registered: boolean; vat_taxable_base_over_40m: boolean }
   /** company_settings.salary_auto_run_days_before: null when off. */
   autoRunDaysBefore?: number | null
+  /** Ägarskuld turned on: the kontoförd ränta of the AGI month still to book, or null. Absent when off (no step). */
+  ownerInterest?: { pending: OwnerInterestPending | null }
 }
 
 const STATUS_RANK: Record<string, number> = { draft: 0, review: 1, approved: 2, paid: 3, booked: 4 }
@@ -120,10 +143,25 @@ export function buildPayrollCycle(facts: CycleFacts): PayrollCycle {
   const agiDue = getAgiPaymentDueDate(agiPeriod.periodYear, agiPeriod.periodMonth, facts.taxSettings)
   const approveBy = previousBankDayIso(paymentDate)
   // The roster as runCalculationState reads it: one row with no
-  // calculation stands for every one the loader counted.
-  const roster = open && open.uncalculated_rows > 0 ? [{}] : []
+  // calculation stands for every one the loader counted, one calculated row
+  // for a roster that has rows and all calculated, none for an empty roster
+  // (whose totals then decide: an emptied run still holding pay is stale).
+  const roster =
+    open && open.uncalculated_rows > 0
+      ? [{}]
+      : open && (open.roster_rows ?? 0) > 0
+        ? [{ calculation_breakdown: true }]
+        : []
   const calculation: RunCalculationState = open
-    ? runCalculationState({ status: open.status, calculation_params: open.calculation_params }, roster)
+    ? runCalculationState(
+        {
+          status: open.status,
+          calculation_params: open.calculation_params,
+          // Only a roster known to be empty reads the totals.
+          ...(open.roster_rows === 0 ? { total_gross: open.total_gross, total_net: open.total_net } : {}),
+        },
+        roster,
+      )
     : 'not_calculated'
 
   const reports =
@@ -136,6 +174,7 @@ export function buildPayrollCycle(facts: CycleFacts): PayrollCycle {
     calculate: status !== null && (rank(status) >= rank('approved') || calculation === 'current'),
     approve: status !== null && rank(status) >= rank('approved'),
     pay: status !== null && rank(status) >= rank('paid'),
+    owner_interest: !facts.ownerInterest?.pending,
     payslips: open !== null && open.payslips.sent > 0 && open.payslips.failed === 0,
     agi: open?.agi_filed === true,
     book: status === 'booked',
@@ -146,6 +185,8 @@ export function buildPayrollCycle(facts: CycleFacts): PayrollCycle {
     approve: approveBy,
     pay: paymentDate,
     payslips: paymentDate,
+    // Credited in the AGI month, so the month's declaration carries it.
+    owner_interest: lastDayOfAgiMonth(agiPeriod.periodYear, agiPeriod.periodMonth),
     agi: agiDue,
     book: null,
   }
@@ -159,6 +200,7 @@ export function buildPayrollCycle(facts: CycleFacts): PayrollCycle {
     approve: 'you',
     pay: 'you',
     payslips: 'you',
+    owner_interest: 'you',
     agi: 'you',
     book: 'you',
   }
@@ -166,8 +208,9 @@ export function buildPayrollCycle(facts: CycleFacts): PayrollCycle {
   // The order a run moves in: payslips, pay and AGI follow approval, booking
   // follows payment; each may be done before the step listed above it (the
   // pay never waits for the payslips).
-  const nextStep = CYCLE_STEP_KEYS.find((key) => !done[key]) ?? null
-  const steps: CycleStep[] = CYCLE_STEP_KEYS.map((key) => {
+  const keys = CYCLE_STEP_KEYS.filter((key) => key !== 'owner_interest' || facts.ownerInterest !== undefined)
+  const nextStep = keys.find((key) => !done[key]) ?? null
+  const steps: CycleStep[] = keys.map((key) => {
     let state: CycleStepState
     if (done[key]) state = 'done'
     else if (key === 'inputs' && reports > 0) state = 'attention'
@@ -185,7 +228,13 @@ export function buildPayrollCycle(facts: CycleFacts): PayrollCycle {
     next_step: nextStep,
     waiting: facts.waiting,
     auto_run_date: !open && facts.autoRunDaysBefore ? addDaysIso(paymentDate, -facts.autoRunDaysBefore) : null,
+    ...(facts.ownerInterest ? { owner_interest: { pending: facts.ownerInterest.pending } } : {}),
   }
+}
+
+function lastDayOfAgiMonth(year: number, month: number): string {
+  const d = new Date(Date.UTC(year, month, 0)).getUTCDate()
+  return `${year}-${String(month).padStart(2, '0')}-${String(d).padStart(2, '0')}`
 }
 
 /** How far back a run that is not finished still makes the month: older ones are left to the runs list. */
@@ -198,6 +247,10 @@ type RunRow = {
   period_month: number
   payment_date: string
   calculation_params: unknown
+  is_correction: boolean | null
+  paid_at: string | null
+  total_gross: number | null
+  total_net: number | null
 }
 
 async function count(query: PromiseLike<{ count: number | null; error: unknown }>): Promise<number> {
@@ -229,7 +282,7 @@ export async function loadPayrollCycle(
       .maybeSingle(),
     supabase
       .from('salary_runs')
-      .select('id, status, period_year, period_month, payment_date, calculation_params')
+      .select('id, status, period_year, period_month, payment_date, calculation_params, is_correction, paid_at, total_gross, total_net')
       .eq('company_id', companyId)
       .neq('status', 'corrected')
       .gte('payment_date', since)
@@ -280,7 +333,7 @@ export async function loadPayrollCycle(
   const runs: CycleRun[] = await Promise.all(
     rows.map(async (row) => {
       const agiPeriod = agiReportingPeriod(row)
-      const [uncalculated, deliveries, declaration] = await Promise.all([
+      const [uncalculated, rosterRows, deliveries, declaration] = await Promise.all([
         count(
           supabase
             .from('salary_run_employees')
@@ -288,6 +341,13 @@ export async function loadPayrollCycle(
             .eq('company_id', companyId)
             .eq('salary_run_id', row.id)
             .is('calculation_breakdown', null),
+        ),
+        count(
+          supabase
+            .from('salary_run_employees')
+            .select('id', { count: 'exact', head: true })
+            .eq('company_id', companyId)
+            .eq('salary_run_id', row.id),
         ),
         supabase
           .from('salary_payslip_deliveries')
@@ -318,16 +378,25 @@ export async function loadPayrollCycle(
       }
       const filed = await agiPeriodFiled(supabase, companyId, agiPeriod, declaration.data as { status: string } | null)
       if (!filed.ok) throw filed.error
+      let agiFiled = filed.filed
+      if (!agiFiled && !row.is_correction) {
+        const marked = await agiPeriodMarkedFiled(supabase, companyId, agiPeriod, row.paid_at)
+        if (!marked.ok) throw marked.error
+        agiFiled = marked.marked
+      }
       return {
         ...row,
         uncalculated_rows: uncalculated,
+        roster_rows: rosterRows,
+        total_gross: row.total_gross,
+        total_net: row.total_net,
         payslips: { sent, failed },
-        agi_filed: filed.filed,
+        agi_filed: agiFiled,
       }
     }),
   )
 
-  return buildPayrollCycle({
+  const facts: CycleFacts = {
     today,
     payDay: settings?.salary_pay_day ?? null,
     runs,
@@ -342,5 +411,13 @@ export async function loadPayrollCycle(
       vat_taxable_base_over_40m: settings?.vat_taxable_base_over_40m === true,
     },
     autoRunDaysBefore: settings?.salary_auto_run_days_before ?? null,
-  })
+  }
+  // The AGI month is the cycle's own (its payout month); with Ägarskuld on,
+  // its kontoförd ränta, credited on the payment date, is a step before the
+  // declaration.
+  const cycle = buildPayrollCycle(facts)
+  const agiPeriod = agiReportingPeriod({ payment_date: cycle.payment_date, ...cycle.period })
+  const interest = await ownerInterestForAgiPeriod(supabase, companyId, agiPeriod.periodYear, agiPeriod.periodMonth, today, cycle.payment_date)
+  if (!interest.enabled) return cycle
+  return buildPayrollCycle({ ...facts, ownerInterest: { pending: interest.pending } })
 }

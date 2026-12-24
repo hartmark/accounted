@@ -9,9 +9,11 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFailure,
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  useDialogFailure,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -19,21 +21,25 @@ import { useToast } from '@/components/ui/use-toast'
 import { getErrorMessage as getUserErrorMessage, type ErrorLocale } from '@/lib/errors/get-error-message'
 import { formatDate } from '@/lib/utils'
 import type { FiscalYearReopenBlocker, FiscalYearReopenEligibility } from '@/types'
+import { AttnLine } from '@/components/ui/attn-line'
 
 interface FiscalYearReopenDialogProps {
   periodId: string
   periodName: string
   open: boolean
   onOpenChange: (open: boolean) => void
-  /** Called after a successful reopen so the parent can refetch. */
+  /** Called when the year may have changed, so the parent can refetch: after a reopen, and after one that stopped midway. */
   onReopened: () => void
+  /** Called once the year is open again and its bokslut reversed, for a page that moves on from there. */
+  onDone?: () => void
 }
 
 /**
- * The owner reopens a year closed with a bokslut in Accounted (crm#1290).
+ * The owner, or an admin of the byrå that manages the company, reopens a year
+ * closed with a bokslut in Accounted (crm#1290).
  * Same shape as FiscalYearResetDialog: a preview with the gates that refuse
  * it, what the reopen does (the verifikat it reverses by storno, the unsigned
- * årsredovisning it supersedes), and a typed confirmation: the owner's
+ * årsredovisning it supersedes), and a typed confirmation: the person's
  * statement about the årsredovisning plus the year's name. Every gate and the
  * confirmation are enforced again server-side.
  */
@@ -43,6 +49,7 @@ export function FiscalYearReopenDialog({
   open,
   onOpenChange,
   onReopened,
+  onDone,
 }: FiscalYearReopenDialogProps) {
   const t = useTranslations('settings_bookkeeping')
   const errorLocale = useLocale() as ErrorLocale
@@ -52,6 +59,7 @@ export function FiscalYearReopenDialog({
   const [loadError, setLoadError] = useState<string | null>(null)
   const [isLoading, setIsLoading] = useState(false)
   const [isReopening, setIsReopening] = useState(false)
+  const [failure, setFailure] = useDialogFailure(open)
   const [confirmName, setConfirmName] = useState('')
   const [confirmedStatement, setConfirmedStatement] = useState(false)
 
@@ -138,6 +146,7 @@ export function FiscalYearReopenDialog({
     !isReopening
 
   async function handleReopen() {
+    setFailure(null)
     if (!canReopen) return
     setIsReopening(true)
     try {
@@ -151,11 +160,7 @@ export function FiscalYearReopenDialog({
       })
       const body = await response.json().catch(() => ({}))
       if (!response.ok) {
-        toast({
-          title: t('fy_reopen_closed_failed_title'),
-          description: getUserErrorMessage(body, { locale: errorLocale, fallback: t('fy_reopen_closed_failed_default') }),
-          variant: 'destructive',
-        })
+        setFailure(`${t('fy_reopen_closed_failed_title')}: ${getUserErrorMessage(body, { locale: errorLocale, fallback: t('fy_reopen_closed_failed_default') })}`)
         setIsReopening(false)
         // A run that stopped midway is resumable: the year is open now, so
         // the parent's list must show it as it is.
@@ -171,12 +176,9 @@ export function FiscalYearReopenDialog({
       onOpenChange(false)
       resetForm()
       onReopened()
+      onDone?.()
     } catch (error) {
-      toast({
-        title: t('fy_reopen_closed_failed_title'),
-        description: getUserErrorMessage(error, { locale: errorLocale, fallback: t('fy_reopen_closed_failed_default') }),
-        variant: 'destructive',
-      })
+      setFailure(`${t('fy_reopen_closed_failed_title')}: ${getUserErrorMessage(error, { locale: errorLocale, fallback: t('fy_reopen_closed_failed_default') })}`)
       setIsReopening(false)
     }
   }
@@ -216,7 +218,7 @@ export function FiscalYearReopenDialog({
 
             <div>
               <h3 className="mb-2 text-sm font-medium">{t('fy_reopen_closed_summary_heading')}</h3>
-              <dl className="divide-y divide-border border-y border-border">
+              <dl className="divide-y-hairline border-y-hairline">
                 <div className="flex items-center justify-between py-2 text-sm">
                   <dt className="text-muted-foreground">{t('fy_reopen_closed_summary_year')}</dt>
                   <dd className="font-medium">
@@ -249,12 +251,9 @@ export function FiscalYearReopenDialog({
             </div>
 
             {eligibility.annual_report.agm_date ? (
-              <div className="bg-warning/12 flex items-start gap-2 rounded-lg p-3 text-sm">
-                <ExclamationTriangleIcon className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
-                <span>
-                  {t('fy_reopen_closed_agm_warning', { date: formatDate(eligibility.annual_report.agm_date) })}
-                </span>
-              </div>
+              <AttnLine>
+                {t('fy_reopen_closed_agm_warning', { date: formatDate(eligibility.annual_report.agm_date) })}
+              </AttnLine>
             ) : null}
 
             {eligibility.eligible ? (
@@ -290,7 +289,8 @@ export function FiscalYearReopenDialog({
         ) : null}
 
         <DialogFooter>
-          <Button variant="outline" onClick={() => handleOpenChange(false)} disabled={isReopening}>
+          {failure && <DialogFailure>{failure}</DialogFailure>}
+          <Button variant="ghost" onClick={() => handleOpenChange(false)} disabled={isReopening}>
             {t('fy_confirm_cancel')}
           </Button>
           {eligibility?.eligible ? (

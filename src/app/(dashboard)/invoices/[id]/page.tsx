@@ -172,6 +172,7 @@ import { isInvoiceOverdue, isInvoiceOwed } from '@/lib/invoices/overdue'
 import { newEditorHref } from '@/lib/invoices/editor/new-editor-params'
 import { CHANNEL_BLOCK_KEYS, isMailboxChannel, type EditorChannel } from '@/lib/invoices/editor/channel'
 import { DRAFT_SEND_SURFACE, draftChannelContext, resolveDraftSendFace } from '@/lib/invoices/draft-send-mode'
+import { checkedPeppolRefusal, peppolRefusalForInvoice, type PeppolRefusalState } from '@/components/invoices/peppol-refusal-state'
 import { preIssueRefusalText, savedDraftPreIssueRefusal } from '@/lib/invoices/editor/pre-issue-refusal'
 import { SplitButton, type SplitButtonOption } from '@/components/ui/split-button'
 import { useUiState } from '@/lib/hooks/use-ui-state'
@@ -232,6 +233,19 @@ type ReminderHistoryRow = Pick<
 // serverless start plus the invoice and settings reads, not the render itself.
 const PDF_PROBE_TIMEOUT_MS = 20_000
 
+// How long the Peppol send dialog's dry run may take before Send stops
+// waiting for it: an unreachable check never holds Send.
+const PEPPOL_CHECK_TIMEOUT_MS = 15_000
+
+// Whether a Peppol send's answer refuses the invoice as it stands (a BIS rule,
+// a gate), so Send stays off. A usage cap, a sign-in, a rate limit or a server
+// error do not: the send itself answers those.
+function peppolSendRefused(status: number, code: string | undefined): boolean {
+  return status >= 400 && status < 500
+    && status !== 401 && status !== 429
+    && code !== 'USAGE_LIMIT_REACHED'
+}
+
 // Why the downloaded file is not the invoice the customer received. One key
 // per reason: "no archived copy exists" and "the archive could not be reached"
 // are different facts and must not be told as the same story.
@@ -254,7 +268,7 @@ const itemHasAccrual = (item: InvoiceItem): boolean =>
 // In-row text actions inside DefRow values: always underlined so they read as
 // actions next to plain values, the hairline underline darkening on hover.
 const ROW_ACTION_CLASS =
-  'underline decoration-foreground/25 underline-offset-4 transition-colors duration-150 hover:decoration-foreground disabled:opacity-50'
+  'underline decoration-foreground/25 underline-offset-[3px] transition-colors duration-150 hover:decoration-foreground disabled:opacity-50'
 
 /**
  * The file the customer received, in the page as the file itself (V7: an
@@ -263,7 +277,7 @@ const ROW_ACTION_CLASS =
  */
 function InvoiceSentDocument({ url, label, openLabel }: { url: string; label: string; openLabel: string }) {
   const openLink = (
-    <a href={url} target="_blank" rel="noopener noreferrer" className="text-[13px] text-muted-foreground underline underline-offset-4 hover:text-foreground">
+    <a href={url} target="_blank" rel="noopener noreferrer" className="text-[13px] text-muted-foreground underline underline-offset-[3px] hover:text-foreground">
       {openLabel}
     </a>
   )
@@ -523,7 +537,8 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
   // until the next press, as in the email dialog: a send the Peppol rules stop
   // leaves no delivery on the page to say it. A dialog opened again starts
   // clean, and one closed meanwhile, or left with the page, gets the toast.
-  const [peppolRefusal, setPeppolRefusal] = useState<string | null>(null)
+  const [peppolRefusalState, setPeppolRefusal] = useState<PeppolRefusalState | null>(null)
+  const peppolRefusal = peppolRefusalForInvoice(peppolRefusalState, invoice?.id)
   const peppolDialogOpenRef = useRef(false)
   useEffect(() => {
     peppolDialogOpenRef.current = showPeppolSendDialog
@@ -534,6 +549,77 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
   }, [showPeppolSendDialog])
   // A file uploading into the Peppol dialog's Bilagor: the send waits (crm#1545).
   const [peppolAttachmentsBusy, setPeppolAttachmentsBusy] = useState(false)
+  // The send dialog's own check (a dry run of the send: every gate and BIS
+  // rule, nothing written, no network): Send waits for it and stays off while
+  // the invoice would be refused. The reason stays visible on the page too.
+  const [peppolCheck, setPeppolCheck] = useState<'idle' | 'checking' | 'clear' | 'refused'>('idle')
+  // Bumped as a real send starts: a check begun before it answers for an
+  // older state and is dropped, so it never overwrites the send's answer.
+  const peppolSendGeneration = useRef(0)
+  // A real send running: the check does not start meanwhile (the send after a
+  // usage charge opens the dialog and sends at once).
+  const peppolSendInFlight = useRef(false)
+  // As the send dialog opens, and again once a Bilaga has finished uploading
+  // into it, the send runs as a dry run, so a refusal (a BIS rule such as no
+  // Märkning or Er referens, a gate) is said before Send is pressed. A usage
+  // cap, a server error or a check that does not answer do not hold Send: the
+  // send itself answers those. A clean check clears a dry-run refusal: the
+  // invoice has changed enough for the preview gates to pass.
+  const peppolCheckInvoiceId = invoice?.id ?? null
+  useEffect(() => {
+    if (!showPeppolSendDialog || peppolAttachmentsBusy || !peppolCheckInvoiceId) return
+    if (peppolSendInFlight.current) return
+    const generation = peppolSendGeneration.current
+    let cancelled = false
+    // Dropped once the dialog closed or a real send started since: its answer is the newer one.
+    const stale = () => cancelled || peppolSendInFlight.current || generation !== peppolSendGeneration.current
+    void (async () => {
+      setPeppolCheck('checking')
+      try {
+        const response = await fetch(`/api/invoices/${peppolCheckInvoiceId}/peppol/send`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ dry_run: true }),
+          // A stalled check lands in the catch below and lets Send go.
+          signal: AbortSignal.timeout(PEPPOL_CHECK_TIMEOUT_MS),
+        })
+        let body: { error?: { code?: string } } | null = null
+        try {
+          body = await response.json() as { error?: { code?: string } } | null
+        } catch {
+          // Best effort: if the refusal envelope stalls past the timeout, the
+          // check must not hold Send on status alone.
+          if (!stale()) {
+            setPeppolRefusal(current => checkedPeppolRefusal(current, peppolCheckInvoiceId, null))
+            setPeppolCheck('clear')
+          }
+          return
+        }
+        if (stale()) return
+        if (response.ok || !peppolSendRefused(response.status, body?.error?.code)) {
+          setPeppolRefusal(current => checkedPeppolRefusal(current, peppolCheckInvoiceId, null))
+          setPeppolCheck('clear')
+          return
+        }
+        const reason = getUserErrorMessage(body, {
+          context: 'invoice',
+          locale: locale.startsWith('sv') ? 'sv' : 'en',
+          fallback: t('peppol_send_failed_description'),
+        })
+        setPeppolRefusal(current => checkedPeppolRefusal(current, peppolCheckInvoiceId, reason))
+        setPeppolCheck('refused')
+      } catch {
+        // Best effort: an unreachable or stalled check never holds Send.
+        if (!stale()) {
+          setPeppolRefusal(current => checkedPeppolRefusal(current, peppolCheckInvoiceId, null))
+          setPeppolCheck('clear')
+        }
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [showPeppolSendDialog, peppolAttachmentsBusy, peppolCheckInvoiceId, locale, t])
   // Whether this deployment has a contracted Access Point switched on; the
   // menu item stays a truthful "provider required" note otherwise.
   const [peppolTransportAvailable, setPeppolTransportAvailable] = useState(false)
@@ -1710,7 +1796,10 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
 
   async function sendViaPeppol() {
     if (!invoice) return
+    peppolSendGeneration.current += 1
+    peppolSendInFlight.current = true
     setIsSendingPeppol(true)
+    setPeppolCheck('idle')
     setPeppolRefusal(null)
 
     try {
@@ -1731,6 +1820,9 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
         return
       }
       if (!response.ok) {
+        // The check does not run again as the send ends: Send stays off
+        // here as the check would hold it.
+        if (peppolSendRefused(response.status, body?.error?.code)) setPeppolCheck('refused')
         throw body?.error ?? new Error(t('peppol_send_failed_description'))
       }
 
@@ -1754,13 +1846,14 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
             context: 'invoice',
             locale: locale.startsWith('sv') ? 'sv' : 'en',
           })
-      if (peppolDialogOpenRef.current) setPeppolRefusal(reason)
+      if (peppolDialogOpenRef.current) setPeppolRefusal({ invoiceId: invoice.id, text: reason, source: 'send' })
       else toast({ title: t('peppol_send_failed_title'), description: reason, variant: 'destructive' })
       // A failed send can still have issued the draft and recorded a failed
       // delivery: show where the invoice stands.
       await fetchInvoice()
       await loadPeppolDeliveries()
     } finally {
+      peppolSendInFlight.current = false
       setIsSendingPeppol(false)
     }
   }
@@ -3095,6 +3188,17 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
         </AttnLine>
       )}
 
+      {peppolRefusal && !showPeppolSendDialog && (
+        <AttnLine
+          action={isEditableDraft && canWrite
+            ? { label: t('edit_draft'), href: `/invoices/${invoice.id}/edit` }
+            : undefined}
+        >
+          <span className="font-medium">{t('peppol_send_failed_title')}.</span>{' '}
+          <span data-ph-mask="">{peppolRefusal}</span>
+        </AttnLine>
+      )}
+
       {/* Inkasso lives on the invoice: an open case as a compact card under
           the header, else, on an owed invoice past its due date, the overdue
           banner with its one send button. Neither renders while collections
@@ -3179,7 +3283,7 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
               <button
                 type="button"
                 onClick={peppolOtherWay.onClick}
-                className="text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                className="text-muted-foreground underline underline-offset-[3px] hover:text-foreground"
               >
                 {peppolOtherWay.label}
               </button>
@@ -3212,7 +3316,7 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
               {' '}
               <Link
                 href={`/customers/${customer.id}`}
-                className="text-muted-foreground underline underline-offset-2 hover:text-foreground print:hidden"
+                className="text-muted-foreground underline underline-offset-[3px] hover:text-foreground print:hidden"
               >
                 {t('email_failed_customer_action')}
               </Link>
@@ -3324,7 +3428,7 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
                 </table>
 
                 {/* Mobile: one flat row per line, no numeric columns to cram. */}
-                <div className="divide-y divide-border text-sm sm:hidden">
+                <div className="divide-y-hairline text-sm sm:hidden">
                   {invoice.items.map((item) =>
                     isTextLikeLine(item) ? (
                       <p key={item.id} className="whitespace-pre-line py-3 text-muted-foreground">{item.description || ' '}</p>
@@ -3776,7 +3880,7 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
                 ) : paymentGap.kind === 'unreadable' ? (
                   <span className="text-muted-foreground">{t('payment_status_unavailable')}</span>
                 ) : (
-                  <ul className="divide-y divide-border">
+                  <ul className="divide-y-hairline">
                     {paymentHistory.map((p) => {
                       const voucherLabel =
                         p.voucher_series && p.voucher_number != null
@@ -3900,7 +4004,7 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
               }
             >
               {reminders.length > 0 ? (
-                <ul className="divide-y divide-border text-sm">
+                <ul className="divide-y-hairline text-sm">
                   {reminders.map((reminder) => (
                     <li key={reminder.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2">
                       <span className="tabular-nums text-muted-foreground">{formatDate(reminder.sent_at)}</span>
@@ -4103,7 +4207,7 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
               </DialogConsequence>
             )}
             <Button
-              variant="outline"
+              variant="ghost"
               onClick={() => setShowPeppolSendDialog(false)}
               disabled={isSendingPeppol}
             >
@@ -4111,8 +4215,8 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
             </Button>
             <Button
               onClick={() => void sendViaPeppol()}
-              loading={isSendingPeppol}
-              disabled={peppolAttachmentsBusy}
+              loading={isSendingPeppol || peppolCheck === 'checking'}
+              disabled={peppolAttachmentsBusy || peppolCheck === 'checking' || peppolCheck === 'refused'}
             >
               {isSendingPeppol ? t('peppol_sending') : t('peppol_send_confirm_action')}
             </Button>
@@ -4143,7 +4247,7 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
           </DialogHeader>
           <DialogFooter>
             <Button
-              variant="outline"
+              variant="ghost"
               onClick={() => setMailboxConfirmProvider(null)}
               disabled={isSendingMailbox}
             >
@@ -4193,7 +4297,7 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setShowDeleteDialog(false)} disabled={isDeleting}>
+            <Button variant="ghost" onClick={() => setShowDeleteDialog(false)} disabled={isDeleting}>
               {t('delete_dialog_cancel')}
             </Button>
             <Button variant="destructive" onClick={deleteInvoice} loading={isDeleting}>
@@ -4232,7 +4336,7 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
             </AttnLine>
           )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setShowFinalizeDialog(false)} disabled={isFinalizing}>
+            <Button variant="ghost" onClick={() => setShowFinalizeDialog(false)} disabled={isFinalizing}>
               {t('finalize_dialog_cancel')}
             </Button>
             <Button onClick={finalizeInvoice} loading={isFinalizing}>
@@ -4268,7 +4372,7 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
             </DialogDescription>
           </DialogHeader>
           <DialogFooter className="sm:flex-wrap sm:gap-2 sm:space-x-0">
-            <Button variant="outline" onClick={() => setDraftDownloadPrompt(null)}>
+            <Button variant="ghost" onClick={() => setDraftDownloadPrompt(null)}>
               {tCommon('cancel')}
             </Button>
             <Button
@@ -4325,7 +4429,7 @@ export default function InvoiceDetailPage({ params }: { params: Promise<{ id: st
           </DialogHeader>
           <DialogFooter>
             <Button
-              variant="outline"
+              variant="ghost"
               onClick={() => setPdfArchiveIssue(null)}
               disabled={isDownloading}
             >

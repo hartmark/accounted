@@ -5,6 +5,7 @@ import dynamic from 'next/dynamic'
 import Link from 'next/link'
 import { useTranslations, useLocale } from 'next-intl'
 import { Button } from '@/components/ui/button'
+import { RowFailure, useRowFailure } from '@/components/ui/row-failure'
 import { BulkSelectionBar } from '@/components/ui/bulk-selection-bar'
 import { Badge } from '@/components/ui/badge'
 import { PageHeader } from '@/components/ui/page-header'
@@ -21,14 +22,6 @@ import {
   RowSelectCheckbox,
 } from '@/components/ui/dry-table'
 import { OpenInNewTab } from '@/components/ui/open-in-new-tab'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
 import { useToast } from '@/components/ui/use-toast'
 import { useViewerLock } from '@/components/ui/viewer-lock'
 import { ToastAction } from '@/components/ui/toast'
@@ -41,9 +34,9 @@ import { cn, formatRowAmount } from '@/lib/utils'
 import {
   formatCurrency,
   formatDate,
-  formatDateLong,
   formatDateTime,
 } from '@/lib/utils'
+import { useFormat } from '@/lib/hooks/use-format'
 import { formatVoucher } from '@/lib/bookkeeping/voucher-series-resolver'
 import { useBulkSelection } from '@/lib/hooks/use-bulk-selection'
 import { rowsNeedingInterestDate } from '@/lib/skatteverket/interest-period'
@@ -52,7 +45,7 @@ import {
   skvStatusNeedsReconnect,
   type SkvStatusLike,
 } from '@/lib/notices/predicates'
-import { ArrowPathIcon, Square2StackIcon } from '@/components/icons'
+import { ArrowPathIcon } from '@/components/icons'
 import { useCapability } from '@/contexts/CompanyContext'
 import type { SkattekontoPaymentDue } from '@/lib/worklist/types'
 import { CAPABILITY } from '@/lib/entitlements/keys'
@@ -71,20 +64,17 @@ import { nextSkattekontoCharge } from '@/lib/skatteverket/skattekonto-next-charg
 import { refreshWorklistBadges } from '@/lib/hooks/use-worklist-badges'
 import { useSkattekontoLedgerProposalCount } from '@/components/skattekonto/use-ledger-proposal-count'
 import { useSkattekontoBulkOutcome } from '@/components/skattekonto/use-skattekonto-bulk-outcome'
-import { fetchPaymentsAvailability } from '@/components/payments/payments-client'
-import { BankAppQrDisclosure } from '@/components/payments/BankAppQr'
-import { skattekontoBankAppQr, skattekontoBankAppQrDay } from '@/lib/payments/bank-app-qr'
+import {
+  SkattekontoPaymentAttnLine,
+  SkattekontoPaymentDialogs,
+  useSkattekontoPaymentDialogs,
+} from '@/components/skattekonto/SkattekontoPayment'
 
 const SkattekontoMatchDialog = dynamic(
   () =>
     import('@/components/skattekonto/SkattekontoMatchDialog').then(
       (module) => module.SkattekontoMatchDialog,
     ),
-  { loading: DialogLoadingSkeleton },
-)
-
-const PaySkattekontoViaBankDialog = dynamic(
-  () => import('@/components/payments/PaySkattekontoViaBankDialog'),
   { loading: DialogLoadingSkeleton },
 )
 
@@ -132,22 +122,23 @@ interface TransaktionerEnvelope {
 
 export default function SkattekontoPage() {
   const { toast } = useToast()
+  const { formatDateLong } = useFormat()
   const { canWrite, lockedTitle } = useViewerLock()
   const t = useTranslations('skattekonto')
   const errorLocale = useLocale() as ErrorLocale
   const tStart = useTranslations('start_cards')
   const hasSkvCapability = useCapability(CAPABILITY.skatteverket)
-  const [showPayment, setShowPayment] = useState(false)
-  // Betala via banken is offered where bank payments are switched on for the
-  // company (GET /api/payments/availability), beside the manual details.
-  const [bankPaymentsAvailable, setBankPaymentsAvailable] = useState(false)
-  const [showBankPayment, setShowBankPayment] = useState(false)
   // /skattekonto?betala=1 (the Hem row Betala in till Skatteverket) opens the
   // payment at once: through the bank where it is switched on, else the
-  // details to pay by hand.
+  // details to pay by hand. Once: a reload of the page shows it without
+  // opening the payment again.
   const [paymentAsked] = useState(
     () => typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('betala') === '1',
   )
+  const payment = useSkattekontoPaymentDialogs({
+    asked: paymentAsked,
+    onAsked: () => window.history.replaceState(null, '', window.location.pathname),
+  })
   const [saldo, setSaldo] = useState<SaldoEnvelope | null>(null)
   const [tx, setTx] = useState<TransaktionerEnvelope['data'] | null>(null)
   // The company's skattekonto account (1630, or 2012 for an enskild firma that
@@ -201,6 +192,8 @@ export default function SkattekontoPage() {
   const [showIgnored, setShowIgnored] = useState(false)
   // Skatteverket's informationstext: folded until asked for.
   const [showSkvMessages, setShowSkvMessages] = useState(false)
+  // A row action that failed says so under its row (RowFailure), never in a toast.
+  const { failureFor, fail: failRow, clear: clearRowFailure } = useRowFailure()
   const { dialogProps: ignoreConfirmProps, confirm: confirmIgnore } =
     useDestructiveConfirm()
   // Bulk ignore (hover-checkbox pattern from /transactions and /orders): a
@@ -294,34 +287,6 @@ export default function SkattekontoPage() {
   useEffect(() => {
     void reload()
   }, [reload])
-
-  useEffect(() => {
-    let cancelled = false
-    const asked = () => {
-      if (!paymentAsked || cancelled) return
-      // Once: a reload of the page shows it without opening the payment again.
-      window.history.replaceState(null, '', window.location.pathname)
-    }
-    fetchPaymentsAvailability()
-      .then((data) => {
-        if (cancelled) return
-        setBankPaymentsAvailable(data.available)
-        if (paymentAsked) {
-          if (data.available) setShowBankPayment(true)
-          else setShowPayment(true)
-        }
-        asked()
-      })
-      .catch(() => {
-        if (cancelled) return
-        setBankPaymentsAvailable(false)
-        if (paymentAsked) setShowPayment(true)
-        asked()
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [paymentAsked])
 
   // Auto-recover from the "inte anslutet" empty state when the user returns
   // to this tab: the connect flow lives in Inställningar (often completed in
@@ -455,6 +420,7 @@ export default function SkattekontoPage() {
   }
 
   async function unignoreRow(id: string) {
+    clearRowFailure()
     try {
       const res = await fetch(
         `/api/extensions/ext/skatteverket/skattekonto/transaktioner/${id}/ignore`,
@@ -466,20 +432,12 @@ export default function SkattekontoPage() {
       )
       if (!res.ok) {
         const json = await res.json().catch(() => ({}))
-        toast({
-          title: t('unignore_failed'),
-          description: getUserErrorMessage(json, { statusCode: res.status }),
-          variant: 'destructive',
-        })
+        failRow(id, `${t('unignore_failed')}: ${getUserErrorMessage(json, { statusCode: res.status })}`)
         return
       }
       await reload()
     } catch (err) {
-      toast({
-        title: t('unignore_failed'),
-        description: err instanceof Error ? getUserErrorMessage(err) : undefined,
-        variant: 'destructive',
-      })
+      failRow(id, err instanceof Error ? `${t('unignore_failed')}: ${getUserErrorMessage(err)}` : t('unignore_failed'))
     }
   }
 
@@ -511,12 +469,8 @@ export default function SkattekontoPage() {
         )
         if (!res.ok) {
           const json = await res.json().catch(() => ({}))
-          toast({
-            title: t('ignore_failed'),
-            description: getUserErrorMessage(json, { statusCode: res.status }),
-            variant: 'destructive',
-          })
-          throw new Error('ignore failed')
+          // The confirm stays open and says why (DialogFailure); Avbryt still leaves.
+          return `${t('ignore_failed')}: ${getUserErrorMessage(json, { statusCode: res.status })}`
         }
       },
     )
@@ -778,18 +732,6 @@ export default function SkattekontoPage() {
   // the next charge it does not cover. The server counts the payments already
   // on their way, so this page never asks for the same money twice.
   const paymentDue = data ? (saldo?.payment_due ?? null) : null
-  const belowZero = paymentDue?.kind === 'negative_balance'
-  // Betalningsuppgifter's bank-app code: what is missing, with the company's
-  // OCR, today for a saldo below zero, else on the banking day before
-  // Skatteverket draws. Nothing missing, no code.
-  const bankAppQr =
-    data && paymentDue
-      ? skattekontoBankAppQr({
-          ocr: data.ocrNummer,
-          amount: paymentDue.amount,
-          date: belowZero ? paymentDue.due : skattekontoBankAppQrDay(paymentDue.due, todayIsoStockholm()),
-        })
-      : null
   // The page's one ochre line (convention 6). The shortfall outranks the
   // ledger proposals: it has a date and costs kostnadsränta if missed, while
   // linking the imported rows can wait. The proposals then stay as a quiet
@@ -953,19 +895,7 @@ export default function SkattekontoPage() {
                 shown while a reconnect is pending: it is the warning that
                 prevents kostnadsränta, and its action is this page's only
                 route to the bankgiro and OCR. */}
-            {paymentDue ? (
-              <AttnLine
-                action={{ label: t('attn_show_payment'), onClick: () => setShowPayment(true) }}
-              >
-                {belowZero
-                  ? t('attn_negative_balance', { missing: formatCurrency(paymentDue.amount) })
-                  : t('attn_shortfall', {
-                      date: formatDateLong(paymentDue.due),
-                      charge: formatCurrency(paymentDue.charge),
-                      missing: formatCurrency(paymentDue.amount),
-                    })}
-              </AttnLine>
-            ) : null}
+            <SkattekontoPaymentAttnLine due={paymentDue} onShow={() => payment.setDetailsOpen(true)} />
 
             {/* Optional chain on purpose: `data` is Skatteverket's raw saldo
                 JSON cast to our interface, and informationstext is not a
@@ -1046,6 +976,7 @@ export default function SkattekontoPage() {
         onMatch={openMatch}
         onIgnore={ignoreRow}
         onUnignore={(row) => void unignoreRow(row.id)}
+        failureFor={failureFor}
       />
 
       {/* Ignored rows never disappear silently: a standing count line with a
@@ -1142,80 +1073,13 @@ export default function SkattekontoPage() {
         skattekontoAccount={skattekontoAccount}
       />
 
-      <Dialog open={showPayment} onOpenChange={setShowPayment}>
-        <DialogContent size="confirm">
-          <DialogHeader>
-            <DialogTitle className="text-lg">
-              {t('payment_title')}
-            </DialogTitle>
-            {belowZero ? (
-              <DialogDescription className="text-[13px] leading-relaxed">
-                {t('payment_description_negative')}
-              </DialogDescription>
-            ) : nextCharge ? (
-              <DialogDescription className="text-[13px] leading-relaxed">
-                {t('payment_description', {
-                  date: formatDateLong(nextCharge.due),
-                  charge: formatCurrency(nextCharge.amount),
-                })}
-              </DialogDescription>
-            ) : null}
-          </DialogHeader>
-          <dl className="space-y-3 text-sm">
-            <div className="flex items-baseline justify-between gap-4">
-              <dt className="text-muted-foreground">{t('payment_bankgiro_label')}</dt>
-              <dd className="font-medium tabular-nums">5050-1055</dd>
-            </div>
-            <div className="flex items-baseline justify-between gap-4">
-              <dt className="text-muted-foreground">OCR</dt>
-              <dd className="flex items-center gap-2 font-medium tabular-nums">
-                {data?.ocrNummer}
-                {data && (
-                  <button
-                    type="button"
-                    onClick={() => copyOcr(data.ocrNummer)}
-                    className="text-muted-foreground transition-colors hover:text-foreground"
-                    aria-label="Kopiera OCR"
-                  >
-                    <Square2StackIcon className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </dd>
-            </div>
-            {paymentDue && (
-              <div className="flex items-baseline justify-between gap-4">
-                <dt className="text-muted-foreground">{t('payment_shortfall_label')}</dt>
-                <dd className="font-medium tabular-nums">{formatCurrency(paymentDue.amount)}</dd>
-              </div>
-            )}
-          </dl>
-          <BankAppQrDisclosure qr={bankAppQr} />
-          {bankPaymentsAvailable && (
-            <DialogFooter>
-              <Button
-                disabled={!canWrite}
-                title={lockedTitle}
-                onClick={() => {
-                  setShowPayment(false)
-                  setShowBankPayment(true)
-                }}
-              >
-                {t('payment_pay_via_bank')}
-              </Button>
-            </DialogFooter>
-          )}
-        </DialogContent>
-      </Dialog>
-
-      {showBankPayment && (
-        <PaySkattekontoViaBankDialog
-          open
-          onOpenChange={(open) => {
-            if (!open) setShowBankPayment(false)
-          }}
-          onDone={() => void reload()}
-        />
-      )}
+      <SkattekontoPaymentDialogs
+        dialogs={payment}
+        due={paymentDue}
+        nextCharge={nextCharge}
+        ocr={data?.ocrNummer ?? null}
+        onDone={() => void reload()}
+      />
     </div>
   )
 }
@@ -1255,6 +1119,7 @@ function SkattekontoTable({
   onMatch,
   onIgnore,
   onUnignore,
+  failureFor,
 }: {
   tx: TransaktionerEnvelope['data'] | null
   showIgnored: boolean
@@ -1266,6 +1131,7 @@ function SkattekontoTable({
   onMatch: (row: StoredSkattekontoTransaction) => void
   onIgnore: (row: StoredSkattekontoTransaction) => void
   onUnignore: (row: StoredSkattekontoTransaction) => void
+  failureFor?: (id: string) => string | null
 }) {
   const t = useTranslations('skattekonto')
   const { refusalReason } = useSkattekontoBulkOutcome()
@@ -1338,10 +1204,10 @@ function SkattekontoTable({
         <tbody className="stagger-enter">
           {sections.map((section) => (
             <Fragment key={section.key}>
-              <tr className="bg-muted/30">
+              <tr>
                 <td
                   colSpan={5}
-                  className="px-4 py-2 text-xs font-semibold text-muted-foreground"
+                  className="border-b-hairline px-4 pt-4 pb-1 text-xs font-medium text-muted-foreground"
                 >
                   {section.label}
                   {inBooks && section.key === 'booked' && section.rows.some((r) => isOpenSkattekontoRow(r, openingDate)) && (
@@ -1366,6 +1232,7 @@ function SkattekontoTable({
                   inOpeningBalance={section.key === 'booked' && isSkattekontoRowBeforeHistory(row, openingDate)}
                   refusal={section.key === 'booked' ? refusalOf(row) : null}
                   inBooks={inBooks}
+                  failure={failureFor?.(row.id) ?? null}
                 />
               ))}
             </Fragment>
@@ -1389,6 +1256,7 @@ function SkattekontoRow({
   inOpeningBalance,
   refusal,
   inBooks,
+  failure,
 }: {
   row: SkattekontoTransactionWithSuggestion
   section: TableSection['key']
@@ -1405,6 +1273,8 @@ function SkattekontoRow({
   refusal: RowRefusal | null
   /** false: the skattekonto is kept outside the books; the row is shown, never worked. */
   inBooks: boolean
+  /** Why this row's last action failed, said in a line under it (RowFailure). */
+  failure: string | null
 }) {
   const t = useTranslations('skattekonto')
   // Whether shift was held on the checkbox click, for range selection.
@@ -1417,6 +1287,7 @@ function SkattekontoRow({
   const displayDate = rowDisplayDate(row, section)
 
   return (
+    <>
     <tr
       className={cn(
         'group transition-colors duration-150 hover:bg-secondary/35',
@@ -1561,5 +1432,13 @@ function SkattekontoRow({
         )}
       </td>
     </tr>
+    {failure && (
+      <tr>
+        <td colSpan={5} className="px-4 pb-2">
+          <RowFailure>{failure}</RowFailure>
+        </td>
+      </tr>
+    )}
+    </>
   )
 }

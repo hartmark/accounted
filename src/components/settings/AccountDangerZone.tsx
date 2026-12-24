@@ -13,6 +13,7 @@ import {
   DialogContent,
   DialogDescription,
   DialogFooter,
+  DialogFailure,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
@@ -239,7 +240,7 @@ export function AccountDangerZone() {
               onClick={() => setShowDialog(true)}
               disabled={!canDelete}
               aria-describedby={canDelete ? undefined : errorId}
-              className="text-sm font-medium text-destructive underline underline-offset-2 transition-colors duration-150 hover:text-destructive/80 disabled:cursor-not-allowed disabled:opacity-50"
+              className="text-sm font-medium text-destructive underline underline-offset-[3px] transition-colors duration-150 hover:text-destructive/80 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {t('delete_button')}
             </button>
@@ -295,11 +296,11 @@ export function AccountDangerZone() {
               // replay masking covers values, not attributes.
               className="ph-no-capture"
             />
-            {error && <p className="text-sm text-destructive">{error}</p>}
           </div>
           <DialogFooter>
+            {error && <DialogFailure>{error}</DialogFailure>}
             <Button
-              variant="outline"
+              variant="ghost"
               onClick={() => {
                 setShowDialog(false)
                 setConfirmText('')

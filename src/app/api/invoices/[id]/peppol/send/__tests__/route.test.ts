@@ -22,6 +22,7 @@ const serviceTables = createQueuedMockSupabase()
 const requireAuthMock = vi.fn()
 const serviceRpcMock = vi.fn()
 const markSentMock = vi.fn()
+const renewLinkMock = vi.fn(async (..._args: unknown[]): Promise<Array<{ step: string; reason: string }>> => [])
 const restoreDraftMock = vi.fn()
 const finishIssuedMock = vi.fn()
 
@@ -73,10 +74,17 @@ vi.mock('@/lib/bookkeeping/next-fiscal-year', () => ({
   openNextFiscalYear: (...args: unknown[]) => openYearMock(...args),
 }))
 
+vi.mock('@/lib/extensions/payment-links', () => ({
+  renewPaymentLinkOfEarlierTry: (...args: unknown[]) => renewLinkMock(...args),
+}))
+
 vi.mock('@/lib/invoices/issue-and-book-invoice', () => ({
   markInvoiceSentAndBook: (...args: unknown[]) => markSentMock(...args),
   restoreUnbookedDraft: (...args: unknown[]) => restoreDraftMock(...args),
   finishIssuedInvoice: (...args: unknown[]) => finishIssuedMock(...args),
+  // The dry run asks whether issuing would be refused (a verifikat already
+  // posted for the draft); none here.
+  issueStandingRefusal: async () => null,
 }))
 
 import { POST } from '../route'
@@ -406,6 +414,67 @@ describe('POST /api/invoices/[id]/peppol/send', () => {
     })
   })
 
+  describe('dry_run (the send dialog checks as it opens)', () => {
+    function dryRun() {
+      return POST(
+        createMockRequest(`/api/invoices/${INVOICE_ID}/peppol/send`, { method: 'POST', body: { dry_run: true } }),
+        createMockRouteParams({ id: INVOICE_ID }),
+      )
+    }
+
+    it('answers the BIS refusal a send would get, with its issues, touching nothing', async () => {
+      const transport = makeTransport()
+      unregister = registerPeppolTransport(transport)
+      realCompany()
+      grantAccess()
+      enqueue({ data: invoiceRow({ your_reference: null }), error: null })
+      enqueue({ data: company, error: null })
+      attachmentRows()
+
+      const response = await dryRun()
+      const body = await response.json()
+
+      expect(response.status).toBe(400)
+      expect(body.error.code).toBe('VALIDATION_ERROR')
+      expect(body.error.details.issues.map((issue: { code: string }) => issue.code)).toContain('BUYER_REFERENCE_REQUIRED')
+      expect(transport.lookupRecipient).not.toHaveBeenCalled()
+      expect(transport.submit).not.toHaveBeenCalled()
+      expect(findStageArgs()).toBeUndefined()
+      expect(serviceRpcMock).not.toHaveBeenCalled()
+      expect(markSentMock).not.toHaveBeenCalled()
+    })
+
+    it('answers a preview for an invoice that would go out, staging, numbering and sending nothing', async () => {
+      const transport = makeTransport()
+      unregister = registerPeppolTransport(transport)
+      realCompany()
+      grantAccess()
+      enqueue({ data: invoiceRow({ status: 'draft' }), error: null })
+      enqueue({ data: company, error: null })
+      attachmentRows()
+
+      const response = await dryRun()
+      const body = await response.json()
+
+      expect(response.status).toBe(200)
+      expect(body.data).toMatchObject({ network_submitted: false, recipient_lookup: 'on_commit', will_issue_invoice: true })
+      expect(transport.lookupRecipient).not.toHaveBeenCalled()
+      expect(transport.submit).not.toHaveBeenCalled()
+      expect(findStageArgs()).toBeUndefined()
+      expect(serviceRpcMock).not.toHaveBeenCalled()
+      expect(markSentMock).not.toHaveBeenCalled()
+    })
+
+    it('refuses a dry_run that is not a boolean', async () => {
+      const response = await POST(
+        createMockRequest(`/api/invoices/${INVOICE_ID}/peppol/send`, { method: 'POST', body: { dry_run: 'yes' } }),
+        createMockRouteParams({ id: INVOICE_ID }),
+      )
+      expect(response.status).toBe(400)
+      expect((await response.json()).error.code).toBe('VALIDATION_ERROR')
+    })
+  })
+
   it('stages once more when the send opened the year the invoice date was missing', async () => {
     unregister = registerPeppolTransport(makeTransport())
     realCompany()
@@ -447,10 +516,10 @@ describe('POST /api/invoices/[id]/peppol/send', () => {
     // The date and the way on, as every send door says it. An issued
     // invoice keeps its date, so the year is its only way on.
     expect(body.error.message).toBe(
-      'Det finns inget räkenskapsår som täcker fakturadatumet 2026-08-13. Skapa räkenskapsåret under Inställningar → Bokföring → Räkenskapsår och försök igen. Är företagets första räkenskapsår kortare än tolv månader kan du i stället förlänga det där, till högst 18 månader.',
+      'Det finns inget räkenskapsår som täcker fakturadatumet 2026-08-13. Skapa räkenskapsåret under Inställningar → Bokföring och skatt → Räkenskapsår och försök igen. Är företagets första räkenskapsår kortare än tolv månader kan du i stället förlänga det där, till högst 18 månader.',
     )
     expect(body.error.message_en).toBe(
-      'No fiscal year covers the invoice date 2026-08-13. Create the fiscal year under Settings → Bookkeeping → Fiscal years and try again. If the company\'s first fiscal year is shorter than twelve months, you can extend it there instead, to at most 18 months.',
+      'No fiscal year covers the invoice date 2026-08-13. Create the fiscal year under Settings → Bookkeeping and tax → Fiscal years and try again. If the company\'s first fiscal year is shorter than twelve months, you can extend it there instead, to at most 18 months.',
     )
     expect(transport.lookupRecipient).not.toHaveBeenCalled()
     expect(serviceRpcMock).not.toHaveBeenCalled()
@@ -892,6 +961,23 @@ describe('POST /api/invoices/[id]/peppol/send', () => {
     expect(finishIssuedMock.mock.invocationCallOrder[0]).toBeGreaterThan(submitOrder)
   })
 
+  it('renews the payment link a refused send left on the draft before it is issued, and says when that failed', async () => {
+    unregister = registerPeppolTransport(makeTransport())
+    realCompany()
+    grantAccess()
+    stageInvoice({ status: 'draft', payment_link_url: 'https://buy.stripe.com/for_1250', stripe_payment_link_id: 'plink_1250' })
+    const linkFailure = { step: 'payment_link', reason: 'Betalningslänken kunde inte förnyas.' }
+    renewLinkMock.mockResolvedValueOnce([linkFailure])
+
+    const body = await (await send()).json()
+
+    expect(body.data.issuance.partial_failures).toEqual([linkFailure])
+    expect(renewLinkMock).toHaveBeenCalledExactlyOnceWith(
+      expect.anything(), 'company-1', 'user-1', expect.objectContaining({ stripe_payment_link_id: 'plink_1250' }), expect.anything(),
+    )
+    expect(renewLinkMock.mock.invocationCallOrder[0]).toBeLessThan(markSentMock.mock.invocationCallOrder[0])
+  })
+
   it.each([
     [{ review_shown: false }, true],
     [undefined, undefined],
@@ -1263,8 +1349,8 @@ describe('POST /api/invoices/[id]/peppol/send', () => {
     it.each([
       [
         'CONNECTOR_PEPPOL_SENDER_NOT_REGISTERED',
-        'Fakturan kunde inte skickas via Peppol ännu: Bolagets Peppol-id är inte registrerat hos operatören. Slå på mottagning under Inställningar > Kopplingar > E-faktura via Peppol, eller kontakta support.',
-        "The invoice could not be sent via Peppol yet: The company's Peppol id is not registered with the access point. Switch on receiving under Settings > Connections > E-invoicing via Peppol, or contact support.",
+        'Fakturan kunde inte skickas via Peppol ännu: Bolagets Peppol-id är inte registrerat hos operatören. Slå på mottagning under Inställningar > Källor > E-faktura via Peppol, eller kontakta support.',
+        "The invoice could not be sent via Peppol yet: The company's Peppol id is not registered with the access point. Switch on receiving under Settings > Sources > E-invoicing via Peppol, or contact support.",
       ],
       [
         'CONNECTOR_SCOPE_MISSING',

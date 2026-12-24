@@ -18,20 +18,24 @@ import {
   DialogDescription,
   DialogTrigger,
   DialogClose,
+  DialogFailure,
+  useDialogFailure,
 } from '@/components/ui/dialog'
 import { Switch } from '@/components/ui/switch'
 import { KPI_DEFINITIONS, getDefaultPreferences } from '@/lib/reports/kpi-definitions'
 import type { KPIPreferences } from '@/types'
 import { ACCOUNT_NUMBER_RE } from '@/lib/invariants/account-number'
+import { FIELD_CLASS, FIELD_LINE_CLASS } from '@/components/ui/field-classes'
+import { cn } from '@/lib/utils'
 
 interface KPISettingsDialogProps {
   preferences: KPIPreferences
   /**
-   * Resolves true when the layout was actually stored. The dialog awaits it, so
-   * `saving` gets a chance to render, and stays open on false so the draft is
-   * still there to retry with.
+   * Resolves null when the layout was actually stored, or why it was not. The
+   * dialog awaits it, so `saving` gets a chance to render, and on a reason
+   * stays open, says it in its footer and keeps the draft to retry with.
    */
-  onSave: (prefs: KPIPreferences) => Promise<boolean>
+  onSave: (prefs: KPIPreferences) => Promise<string | null>
   saving: boolean
 }
 
@@ -42,6 +46,7 @@ export function KPISettingsDialog({ preferences, onSave, saving }: KPISettingsDi
   const [draft, setDraft] = useState<KPIPreferences>(preferences)
   const [expandedKpi, setExpandedKpi] = useState<string | null>(null)
   const [open, setOpen] = useState(false)
+  const [failure, setFailure] = useDialogFailure(open)
 
   function handleOpen(isOpen: boolean) {
     // Esc and click-outside must not discard a draft that is mid-save: the save
@@ -94,15 +99,17 @@ export function KPISettingsDialog({ preferences, onSave, saving }: KPISettingsDi
    * Closing first made the parent's `saving` state unrenderable and, worse, made
    * a failed save look identical to a successful one: the dialog vanished, the
    * grid showed the draft, and the layout was gone on the next page load. On
-   * failure the parent shows the one toast that says why and this dialog stays
-   * open with the draft intact.
+   * failure this dialog says why in its footer and stays open with the draft
+   * intact.
    */
   async function handleSave() {
     // Closes the double-click race before React has re-rendered the disabled
     // button; a second PUT would race the first over the same row.
     if (saving) return
-    const saved = await onSave(draft)
-    if (saved) setOpen(false)
+    setFailure(null)
+    const reason = await onSave(draft)
+    if (reason) setFailure(reason)
+    else setOpen(false)
   }
 
   return (
@@ -110,7 +117,7 @@ export function KPISettingsDialog({ preferences, onSave, saving }: KPISettingsDi
       <DialogTrigger asChild>
         {/* Same height as the year picker beside it (review 2026-09-07). */}
         <Button size="toolbar" variant="outline" className="gap-1.5">
-          <AdjustmentsHorizontalIcon className="h-3.5 w-3.5" />
+          <AdjustmentsHorizontalIcon className="h-4 w-4" />
           {t('customize')}
         </Button>
       </DialogTrigger>
@@ -198,7 +205,7 @@ export function KPISettingsDialog({ preferences, onSave, saving }: KPISettingsDi
                             setAccountOverride(def.id, e.target.value)
                           }
                           placeholder={def.defaultAccounts.join(', ')}
-                          className="w-full rounded-lg px-2.5 py-1.5 text-xs font-mono tabular-nums placeholder:text-muted-foreground/50 bg-control shadow-raised"
+                          className={cn(FIELD_CLASS, FIELD_LINE_CLASS, 'font-mono tabular-nums')}
                         />
                         <p className="mt-1 text-xs text-muted-foreground">
                           {t('settings_account_hint', { example: def.defaultAccounts.slice(0, 3).join(', ') })}
@@ -240,7 +247,7 @@ export function KPISettingsDialog({ preferences, onSave, saving }: KPISettingsDi
           </div>
         </div>
 
-        <div className="flex items-center justify-between pt-2 border-t mt-2">
+        <div className="flex items-center justify-between pt-2 border-t-hairline mt-2">
           <button
             type="button"
             onClick={handleReset}
@@ -249,13 +256,14 @@ export function KPISettingsDialog({ preferences, onSave, saving }: KPISettingsDi
             <ArrowUturnLeftIcon className="h-3 w-3" />
             {t('settings_reset_all')}
           </button>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {failure && <DialogFailure className="mr-0">{failure}</DialogFailure>}
             <DialogClose asChild>
-              <Button variant="outline" disabled={saving}>
+              <Button variant="ghost" disabled={saving}>
                 {tCommon('cancel')}
               </Button>
             </DialogClose>
-            <Button onClick={handleSave} disabled={!canWrite || saving} title={lockedTitle}>
+            <Button loading={saving} onClick={handleSave} disabled={!canWrite || saving} title={lockedTitle}>
               {saving ? tCommon('saving') : tCommon('save')}
             </Button>
           </div>

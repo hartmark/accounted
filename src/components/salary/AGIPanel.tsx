@@ -135,6 +135,19 @@ type AgiRetryAction = 'chain' | 'submit' | 'download'
  * Extract a human message from either the canonical { error: { message } }
  * envelope (internal routes) or a plain { error: string } (extension routes).
  */
+/**
+ * The Ägarskuld page for a refusal that the month's kontoförd ränta is not
+ * booked yet (OWNER_INTEREST_NOT_BOOKED, lib/owner-debt/agi-step.ts), else null.
+ */
+function ownerInterestHref(body: unknown): string | null {
+  if (!body || typeof body !== 'object') return null
+  const err = (body as { error?: unknown }).error
+  if (!err || typeof err !== 'object' || (err as { code?: unknown }).code !== 'OWNER_INTEREST_NOT_BOOKED') return null
+  const details = (err as { details?: unknown }).details
+  const href = details && typeof details === 'object' ? (details as { href?: unknown }).href : null
+  return typeof href === 'string' && (href.startsWith('/salary/runs/') || href.startsWith('/bookkeeping/agarskuld')) ? href : '/bookkeeping/agarskuld'
+}
+
 function errText(data: unknown): string | null {
   if (!data || typeof data !== 'object') return null
   const err = (data as { error?: unknown }).error
@@ -170,6 +183,8 @@ export function AGIPanel(props: AGIPanelProps) {
   const [loading, setLoading] = useState(true)
   const [actionLoading, setActionLoading] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // A refusal naming the month's kontoförd ränta: the link to book it, shown with that error only.
+  const [interestFix, setInterestFix] = useState<{ href: string; error: string } | null>(null)
   const [success, setSuccess] = useState<string | null>(null)
   const [chain, setChain] = useState<ChainProgress | null>(null)
   // True when the last submit's server refresh replaced the stored XML
@@ -602,6 +617,8 @@ export function AGIPanel(props: AGIPanelProps) {
    */
   function refuseStep(message: string, body: unknown) {
     setError(message)
+    const href = ownerInterestHref(body)
+    setInterestFix(href ? { href, error: message } : null)
     const fields = agiMissingCompanyFields(body)
     const action = lastActionRef.current
     setCompanyFix(fields.length > 0 && action ? { fields, action, error: message } : null)
@@ -916,10 +933,18 @@ export function AGIPanel(props: AGIPanelProps) {
   )
   // The connected branch renders `error` in its own block; the early branches
   // only need it for a failed download.
+  const interestLink = interestFix && error === interestFix.error && (
+    <div className="mt-2">
+      <Button variant="outline" asChild>
+        <a href={interestFix.href}>{t('owner_interest_open_page')}</a>
+      </Button>
+    </div>
+  )
   const downloadError = error && (
     <div className="mt-3 text-sm text-destructive">
       <ExclamationCircleIcon className="mr-1 inline h-3.5 w-3.5" />
       {error}
+      {interestLink}
     </div>
   )
 
@@ -1071,7 +1096,7 @@ export function AGIPanel(props: AGIPanelProps) {
               type="button"
               onClick={handleDisconnect}
               disabled={actionLoading === 'disconnect' || connecting}
-              className="inline-flex items-center gap-1 underline decoration-foreground/25 underline-offset-4 transition-colors duration-150 hover:text-destructive disabled:cursor-not-allowed disabled:opacity-50"
+              className="inline-flex items-center gap-1 underline decoration-foreground/25 underline-offset-[3px] transition-colors duration-150 hover:text-destructive disabled:cursor-not-allowed disabled:opacity-50"
               title={t('disconnect_title')}
             >
               {actionLoading === 'disconnect' && <SpinnerIcon className="h-3 w-3 animate-spin" />}
@@ -1148,7 +1173,7 @@ export function AGIPanel(props: AGIPanelProps) {
         {missingAgdScope && !readOnly && attn !== 'scope' && (
           <p className="text-xs text-muted-foreground">
             {t('missing_scope_title')}. {t('missing_scope_description')}{' '}
-            <a href="/settings/skatteverket" className="underline underline-offset-2 hover:text-foreground">
+            <a href="/settings/skatteverket" className="underline underline-offset-[3px] hover:text-foreground">
               {t('open_settings')}
             </a>
           </p>
@@ -1161,13 +1186,13 @@ export function AGIPanel(props: AGIPanelProps) {
           <p className="text-xs text-muted-foreground">
             <span className="text-foreground">{t('kvittens_scope_title')}.</span>{' '}
             {t('kvittens_scope_description')}{' '}
-            <a href="/settings/skatteverket" className="underline underline-offset-2 hover:text-foreground">
+            <a href="/settings/skatteverket" className="underline underline-offset-[3px] hover:text-foreground">
               {t('open_settings')}
             </a>{' '}
             <button
               type="button"
               onClick={dismissKvittensNotice}
-              className="underline underline-offset-2 hover:text-foreground"
+              className="underline underline-offset-[3px] hover:text-foreground"
             >
               {t('kvittens_scope_dismiss')}
             </button>
@@ -1175,7 +1200,7 @@ export function AGIPanel(props: AGIPanelProps) {
         )}
 
         {/* Status summary: one line per step, hairlines between. */}
-        <div className="divide-y divide-border text-sm">
+        <div className="divide-y-hairline text-sm">
           <StatusRow
             ok={!!agiGeneratedAt}
             okText={agiGeneratedAt ? t('file_generated', { date: formatDateTime(agiGeneratedAt) }) : ''}
@@ -1225,7 +1250,7 @@ export function AGIPanel(props: AGIPanelProps) {
               href={submission.signeringslank}
               target="_blank"
               rel="noreferrer"
-              className="mt-2 inline-flex items-center gap-1 font-medium underline underline-offset-2 hover:opacity-80"
+              className="mt-2 inline-flex items-center gap-1 font-medium underline underline-offset-[3px] hover:opacity-80"
             >
               {t('open_signing_link')} <ArrowTopRightOnSquareIcon className="h-3.5 w-3.5" />
             </a>
@@ -1271,7 +1296,7 @@ export function AGIPanel(props: AGIPanelProps) {
               href={submission.signeringslank}
               target="_blank"
               rel="noreferrer"
-              className="mt-2 inline-flex items-center gap-1 font-medium text-destructive underline underline-offset-2 hover:opacity-80"
+              className="mt-2 inline-flex items-center gap-1 font-medium text-destructive underline underline-offset-[3px] hover:opacity-80"
             >
               {t('open_error_report')} <ArrowTopRightOnSquareIcon className="h-3.5 w-3.5" />
             </a>
@@ -1295,7 +1320,7 @@ export function AGIPanel(props: AGIPanelProps) {
             severity carried by the text tone (terracotta for STOPP, ochre
             for ärende/warning), no box. */}
         {kontroller.length > 0 && (
-          <div className="divide-y divide-border text-xs">
+          <div className="divide-y-hairline text-xs">
             {kontroller.map((k, i) => (
               <div
                 key={i}
@@ -1329,10 +1354,11 @@ export function AGIPanel(props: AGIPanelProps) {
                 <ExclamationCircleIcon className="mr-1 inline h-3.5 w-3.5" />
                 {error}
               </div>
+              {interestLink}
               {sessionExpired && !readOnly && (
                 <div className="mt-2">
                   <Button variant="outline" onClick={handleConnect} disabled={connecting}>
-                    <LinkIcon className="h-3.5 w-3.5" />
+                    <LinkIcon className="h-4 w-4" />
                     {reconnectLabel}
                   </Button>
                 </div>

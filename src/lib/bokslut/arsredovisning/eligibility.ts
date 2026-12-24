@@ -203,7 +203,7 @@ const PREVIOUS_YEAR_WITHOUT_FIGURES: Record<'missing' | PreviousYearGap, { reaso
   empty: {
     reason: 'Föregående räkenskapsår saknar bokföring i Accounted',
     remediation:
-      'Bokför eller SIE-importera föregående räkenskapsår i Accounted, så att jämförelsetalen och storleken kan tas fram; ett klarmarkerat år öppnas igen under Inställningar > Bokföring > Räkenskapsår.',
+      'Bokför eller SIE-importera föregående räkenskapsår i Accounted, så att jämförelsetalen och storleken kan tas fram; ett klarmarkerat år öppnas igen under Inställningar > Bokföring och skatt > Räkenskapsår.',
   },
   opening_balances: {
     reason: 'Föregående räkenskapsår har bara ingående balanser i Accounted',
@@ -276,7 +276,7 @@ export function k3TransitionIssue(
     transition
       ? `${firstYear} Övergången till K3 (K3 kapitel 35) är påbörjad men inte bokförd.`
       : `${firstYear} Övergången till K3 (K3 kapitel 35) är inte gjord för året.`,
-    'Gör övergången i bokslutet, steg Kontroll, och bokför den. Ett räkenskapsår som redan är stängt öppnas först under Inställningar > Bokföring > Räkenskapsår.',
+    'Gör övergången i bokslutet, steg Kontroll, och bokför den. Ett räkenskapsår som redan är stängt öppnas först under Inställningar > Bokföring och skatt > Räkenskapsår.',
   )
 }
 
@@ -435,7 +435,7 @@ function throughTheStep(
     )
   }
   if (access.year === 'closed') {
-    parts.push('Bokslutet för räkenskapsåret är gjort, och bara företagets ägare kan öppna året igen, med Öppna igen under Inställningar, Räkenskapsår.')
+    parts.push('Bokslutet för räkenskapsåret är gjort, och bara företagets ägare eller en administratör på redovisningsbyrån kan öppna året igen, med Öppna igen under Inställningar, Räkenskapsår.')
   } else if (access.year === 'marked_closed') {
     parts.push('Räkenskapsåret är markerat som avslutat i ett tidigare program, och en ägare eller administratör öppnar det igen med Öppna igen under Inställningar, Räkenskapsår.')
   } else if (access.year === 'locked') {

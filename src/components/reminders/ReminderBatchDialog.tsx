@@ -6,7 +6,7 @@ import { useLocale, useTranslations } from 'next-intl'
 import { ExclamationTriangleIcon } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogFailure, DialogHeader, DialogTitle, DialogConsequence } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { useCompany } from '@/contexts/CompanyContext'
@@ -91,7 +91,7 @@ function InvoiceWithReason({ invoiceId, number, customer, reason }: { invoiceId:
       <span className="min-w-0 truncate">
         <Link
           href={`/invoices/${encodeURIComponent(invoiceId)}`}
-          className="tabular-nums underline decoration-foreground/25 underline-offset-4 transition-colors duration-150 hover:decoration-foreground"
+          className="tabular-nums underline decoration-foreground/25 underline-offset-[3px] transition-colors duration-150 hover:decoration-foreground"
         >
           {number}
         </Link>
@@ -195,7 +195,7 @@ export function ReminderBatchDialog({ operationId, open, onOpenChange, onCommitt
     <Dialog open={open} onOpenChange={(next) => !sending && onOpenChange(next)}>
       <DialogContent size="document">
         <DialogHeader>
-          <DialogTitle className="text-lg">{title}</DialogTitle>
+          <DialogTitle>{title}</DialogTitle>
           {!result && pending && <DialogDescription>{t('batch_intro')}</DialogDescription>}
         </DialogHeader>
 
@@ -218,7 +218,7 @@ export function ReminderBatchDialog({ operationId, open, onOpenChange, onCommitt
         {result && result.outcome.skipped.length > 0 && (
           <section>
             <h3 className={LABEL}>{t('batch_skip_heading')}</h3>
-            <ul className="mt-2 divide-y divide-border border-y border-border text-[13px]" data-ph-mask="">
+            <ul className="mt-2 divide-y-hairline border-y-hairline text-[13px]" data-ph-mask="">
               {reminderSkipLines(result.outcome, result.shown).map((line) => (
                 <InvoiceWithReason
                   key={line.invoice_id}
@@ -249,7 +249,7 @@ export function ReminderBatchDialog({ operationId, open, onOpenChange, onCommitt
                   </div>
                 )}
                 {/* Customer data throughout: names, invoice numbers, the addresses the reminders go to. */}
-                <Table className="min-w-[44rem] border-y border-border" data-ph-mask="">
+                <Table className="min-w-[44rem] border-y-hairline" data-ph-mask="">
                   <TableHeader>
                     <TableRow>
                       <TableHead className="w-8 px-2" aria-hidden />
@@ -317,7 +317,7 @@ export function ReminderBatchDialog({ operationId, open, onOpenChange, onCommitt
             {view.excluded.length > 0 && (
               <section>
                 <h3 className={LABEL}>{t('batch_excluded_heading')}</h3>
-                <ul className="mt-2 divide-y divide-border border-y border-border text-[13px]" data-ph-mask="">
+                <ul className="mt-2 divide-y-hairline border-y-hairline text-[13px]" data-ph-mask="">
                   {sortReminderExcluded(view.excluded).map((row) => (
                     <InvoiceWithReason
                       key={row.invoice_id}
@@ -340,14 +340,18 @@ export function ReminderBatchDialog({ operationId, open, onOpenChange, onCommitt
           </div>
         )}
 
-        {error && <p className="text-[13px] text-destructive">{error}</p>}
 
         <DialogFooter>
+          {error ? (
+            <DialogFailure>{error}</DialogFailure>
+          ) : !result && pending && canApprove ? (
+            <DialogConsequence>{t('batch_consequence')}</DialogConsequence>
+          ) : null}
           {result ? (
             <Button onClick={() => onOpenChange(false)}>{t('batch_close')}</Button>
           ) : (
             <>
-              <Button variant="outline" disabled={sending} onClick={() => onOpenChange(false)}>
+              <Button variant="ghost" disabled={sending} onClick={() => onOpenChange(false)}>
                 {t('batch_cancel')}
               </Button>
               {pending && canApprove && (

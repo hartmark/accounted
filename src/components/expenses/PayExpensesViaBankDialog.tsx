@@ -44,7 +44,7 @@ export default function PayExpensesViaBankDialog({
   const t = useTranslations('expense_bank_payment')
   const setup = useBankPaymentDialog(open)
   const { payableAccounts, accountId, setAccountId } = setup
-  const { busy, create: createDraft } = useDraftPaymentCreate('expense_bank_payment', setup, { onCreated, onOpenChange })
+  const { busy, create: createDraft, failure: createFailure } = useDraftPaymentCreate('expense_bank_payment', setup, { open, onCreated, onOpenChange })
 
   // One key per opened form: a second send of the same form returns the same draft.
   const [idempotencyKey] = useState(() => crypto.randomUUID())
@@ -76,6 +76,7 @@ export default function PayExpensesViaBankDialog({
       onOpenChange={onOpenChange}
       setup={setup}
       busy={busy}
+      failure={createFailure}
       ready={ready}
       onCreate={() => void create()}
     >
@@ -129,7 +130,7 @@ export default function PayExpensesViaBankDialog({
       <p className="text-xs text-muted-foreground">{t('account_hint')}</p>
       <p className="text-xs text-muted-foreground">
         {t('next_step')}{' '}
-        <Link href="/payments" className="underline underline-offset-2">
+        <Link href="/payments" className="underline underline-offset-[3px]">
           {t('next_step_link')}
         </Link>
       </p>

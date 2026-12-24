@@ -5,6 +5,8 @@ import { useRouter } from 'next/navigation'
 import { useTranslations } from 'next-intl'
 import { useForm, Controller, useFieldArray } from 'react-hook-form'
 import { Button } from '@/components/ui/button'
+import { AttnLine } from '@/components/ui/attn-line'
+import { RowFailure } from '@/components/ui/row-failure'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -13,7 +15,7 @@ import AiFilledIndicator from '@/components/ui/ai-filled-indicator'
 import { Textarea } from '@/components/ui/textarea'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import CustomerCombobox from '@/components/customers/CustomerCombobox'
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFailure, DialogFooter, useDialogFailure } from '@/components/ui/dialog'
 import { useToast } from '@/components/ui/use-toast'
 import { ConfirmationDialog } from '@/components/ui/confirmation-dialog'
 import { HOVER_REVEAL_CLASS, QUIET_LINK_CLASS } from '@/components/ui/dry-table'
@@ -344,6 +346,8 @@ export default function NewSupplierInvoiceForm({
   // beside the form stays readable while the card is typed from it.
   const formRootRef = useRef<HTMLDivElement>(null)
   const [isCreatingSupplier, setIsCreatingSupplier] = useState(false)
+  // A supplier that could not be made says so in the dialog's footer (DialogFailure), never in a toast.
+  const [newSupplierFailure, setNewSupplierFailure] = useDialogFailure(showNewSupplier)
   const [pendingSupplierSelect, setPendingSupplierSelect] = useState<string | null>(null)
   const [newSupplier, setNewSupplier] = useState<NewSupplierForm>(EMPTY_NEW_SUPPLIER)
   const [documentFiles, setDocumentFiles] = useState<UploadedFile[]>([])
@@ -584,6 +588,7 @@ export default function NewSupplierInvoiceForm({
     hasMatchedSupplier,
     setHasMatchedSupplier,
     isLoadingInbox,
+    inboxLoadFailure,
     applyCount: prefillApplyCount,
     applyInboxItem,
     readingRowsChoice,
@@ -596,7 +601,6 @@ export default function NewSupplierInvoiceForm({
     replace: replaceRowsFromReading,
     reset,
     getValues,
-    toast,
     t,
     onFieldPrefilled: handleFieldPrefilled,
     onInvoiceTotal: handleInvoiceTotalPrefilled,
@@ -1677,8 +1681,9 @@ export default function NewSupplierInvoiceForm({
   }
 
   async function handleCreateSupplier() {
+    setNewSupplierFailure(null)
     if (!newSupplier.name.trim()) {
-      toast({ title: t('name_missing_title'), description: t('name_missing_description'), variant: 'destructive' })
+      setNewSupplierFailure(`${t('name_missing_title')}: ${t('name_missing_description')}`)
       return
     }
     setIsCreatingSupplier(true)
@@ -1708,7 +1713,7 @@ export default function NewSupplierInvoiceForm({
     const result = await res.json()
 
     if (!res.ok) {
-      toast({ title: t('create_supplier_failed_title'), description: getErrorMessage(result, { context: 'supplier' }), variant: 'destructive' })
+      setNewSupplierFailure(`${t('create_supplier_failed_title')}: ${getErrorMessage(result, { context: 'supplier' })}`)
     } else {
       const created = result.data as Supplier
       // The shared supplier list feeds every picker: refresh it (awaited, so
@@ -2023,6 +2028,9 @@ export default function NewSupplierInvoiceForm({
     handleUncreditAndRetry,
     handlePickNewNumber,
     handlePickTransaction,
+    reviewFailure,
+    conflictFailure,
+    submitFailure,
   } = useSupplierInvoiceSubmit({
     t,
     ta,
@@ -2220,6 +2228,7 @@ export default function NewSupplierInvoiceForm({
         </div>
       )}
 
+      {inboxLoadFailure && !isLoadingInbox && <AttnLine className="mb-6">{inboxLoadFailure}</AttnLine>}
       {isLoadingInbox && (
         <Card className="mb-6">
           <CardContent className="flex items-center gap-3 text-sm text-muted-foreground">
@@ -2230,7 +2239,7 @@ export default function NewSupplierInvoiceForm({
       )}
 
       <form onSubmit={handleSubmit(onSubmit)}>
-        <div className="divide-y divide-border">
+        <div className="divide-y-hairline">
           {/* ── Underlag (first: dokument-först) ─────────────────── */}
           <section className="pb-6">
             <SectionLabel>{t('section_underlag')}</SectionLabel>
@@ -2752,7 +2761,7 @@ export default function NewSupplierInvoiceForm({
 
             <div className="overflow-x-auto">
               <table className="w-full min-w-[560px] border-collapse text-[13px]">
-                <thead className="[&_th]:font-medium [&_th]:text-xs [&_th]:tracking-wider [&_th]:text-muted-foreground">
+                <thead className="[&_th]:font-medium [&_th]:text-xs [&_th]:text-muted-foreground">
                   <tr className="border-b-hairline text-left">
                     <th className="w-28 pb-2 pr-2">{t('col_account')}</th>
                     <th className="pb-2 pr-2">{t('col_description')}</th>
@@ -3267,6 +3276,7 @@ export default function NewSupplierInvoiceForm({
               )}
             </Button>
           </div>
+          <RowFailure className="pb-3 text-right">{submitFailure}</RowFailure>
         </div>
       </form>
 
@@ -3282,6 +3292,7 @@ export default function NewSupplierInvoiceForm({
             onOpenChange={setShowReview}
             onConfirm={handleConfirm}
             isSubmitting={isSubmitting}
+            failure={reviewFailure}
             title={t('review_dialog_title')}
             // One attention sentence: a reference to acknowledge takes its
             // place, right above the button that acknowledges it.
@@ -3385,7 +3396,7 @@ export default function NewSupplierInvoiceForm({
               <div className="space-y-2">
                 <Label>{t('new_supplier_vat_number_label')}</Label>
                 <Input
-                  placeholder="SE..."
+                  placeholder="SE…"
                   value={newSupplier.vat_number}
                   onChange={(e) => setNewSupplier((p) => ({ ...p, vat_number: e.target.value }))}
                 />
@@ -3427,7 +3438,8 @@ export default function NewSupplierInvoiceForm({
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setShowNewSupplier(false)}>
+            {newSupplierFailure && <DialogFailure>{newSupplierFailure}</DialogFailure>}
+            <Button variant="ghost" onClick={() => setShowNewSupplier(false)}>
               {t('cancel')}
             </Button>
             <Button onClick={handleCreateSupplier} loading={isCreatingSupplier}>
@@ -3467,13 +3479,14 @@ export default function NewSupplierInvoiceForm({
               </Button>
             )}
             {conflict?.existing?.status === 'credited' && (
-              <Button onClick={handleUncreditAndRetry} disabled={isResolvingConflict}>
+              <Button loading={isResolvingConflict} onClick={handleUncreditAndRetry} disabled={isResolvingConflict}>
                 {isResolvingConflict ? t('processing') : t('uncredit_and_retry')}
               </Button>
             )}
             <Button variant="ghost" onClick={handlePickNewNumber} disabled={isResolvingConflict}>
               {t('use_different_number')}
             </Button>
+            {conflictFailure && <DialogFailure className="mr-0">{conflictFailure}</DialogFailure>}
           </div>
         </DialogContent>
       </Dialog>

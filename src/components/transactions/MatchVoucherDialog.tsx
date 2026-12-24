@@ -9,6 +9,8 @@ import {
   DialogHeader,
   DialogTitle,
   DialogFooter,
+  DialogFailure,
+  useDialogFailure,
 } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { HelpPopover } from '@/components/ui/help-popover'
@@ -22,7 +24,6 @@ import { buildSplitSelection, proposeSplitSelection } from '@/lib/reconciliation
 import { isStrongMatch } from '@/lib/reconciliation/match-strength'
 import { isKronorCurrency } from '@/lib/bookkeeping/currency-utils'
 import { getErrorMessage } from '@/lib/errors/get-error-message'
-import { useToast } from '@/components/ui/use-toast'
 import { ArrowDownRightIcon, ArrowUpRightIcon } from '@/components/icons'
 import { LateReveal, Skeleton } from '@/components/ui/skeleton'
 import { LoadError } from '@/components/ui/empty-state'
@@ -70,7 +71,6 @@ export function MatchVoucherDialog({
   preferredJournalEntryId = null,
   preferredNote = null,
 }: MatchVoucherDialogProps) {
-  const { toast } = useToast()
   const tCommon = useTranslations('common')
   const [glLines, setGlLines] = useState<UnlinkedGLLine[]>([])
   // Picked verifikat, in pick order. One = the plain link (1:1, or N:1 behind
@@ -90,6 +90,8 @@ export function MatchVoucherDialog({
   const [loadFailed, setLoadFailed] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const [submitting, setSubmitting] = useState(false)
+  // A refused match says so in the footer (DialogFailure), never in a toast.
+  const [dialogFailure, setDialogFailure] = useDialogFailure(open)
   const [wideRange, setWideRange] = useState(false)
   // Opt-in: also surface vouchers already matched to another bank transaction,
   // so several transactions can settle one verifikat (N:1: a salary run paid in
@@ -240,6 +242,7 @@ export function MatchVoucherDialog({
   async function handleConfirm() {
     if (!transaction || selected.length === 0) return
     if (isSplit && !splitReady) return
+    setDialogFailure(null)
     setSubmitting(true)
     try {
       const res = await fetch('/api/reconciliation/bank/link', {
@@ -253,21 +256,14 @@ export function MatchVoucherDialog({
       })
       const result = await res.json()
       if (!res.ok || result.error) {
-        toast({
-          title: 'Kunde inte matcha',
-          description: getErrorMessage(result, { context: 'transaction', statusCode: res.status }),
-          variant: 'destructive',
-        })
+        setDialogFailure(`Kunde inte matcha: ${getErrorMessage(result, { context: 'transaction', statusCode: res.status })}`)
         return
       }
       const label = selectedLines.map((l) => formatVoucher(l)).join(', ')
       onLinked(transaction.id, selected[0], label)
     } catch {
-      toast({
-        title: 'Kunde inte koppla',
-        description: 'Ett fel uppstod. Försök igen.',
-        variant: 'destructive',
-      })
+      // A request that never answered: said in the footer beside Matcha.
+      setDialogFailure('Kunde inte koppla: Ett fel uppstod. Försök igen.')
     } finally {
       setSubmitting(false)
     }
@@ -280,22 +276,22 @@ export function MatchVoucherDialog({
           {/* Convention 7: the how-it-works copy lives behind the "?", not in
               the dialog flow. */}
           <div className="flex items-center gap-2">
-            <DialogTitle>Matcha mot befintlig verifikation</DialogTitle>
+            <DialogTitle>Matcha mot befintligt verifikat</DialogTitle>
             <HelpPopover>
               <p>
-                Kopplar bankhändelsen till en verifikation som redan är bokförd,
+                Kopplar bankhändelsen till ett verifikat som redan är bokfört,
                 t.ex. en lön eller en post importerad från Fortnox. Ingen ny
                 bokföring skapas.
               </p>
               <p className="mt-2">
-                Täcker bankhändelsen flera verifikationer, t.ex. en bankgirorad
+                Täcker bankhändelsen flera verifikat, t.ex. en bankgirorad
                 som klumpar ihop dagens inbetalningar? Välj alla som ingår.
                 Beloppen måste tillsammans bli bankhändelsens belopp; raden
                 delas inte, den kopplas till flera.
               </p>
               <p className="mt-2">
                 Med &quot;Visa även matchade&quot; kan flera bankhändelser kopplas
-                till samma verifikation, t.ex. en lön utbetald i flera
+                till samma verifikat, t.ex. en lön utbetald i flera
                 överföringar.
               </p>
             </HelpPopover>
@@ -340,12 +336,12 @@ export function MatchVoucherDialog({
               ))}
             </LateReveal>
           ) : loadFailed ? (
-            <LoadError title="Kunde inte hämta verifikationerna" onRetry={() => setAttempt((n) => n + 1)} />
+            <LoadError title="Kunde inte hämta verifikaten" onRetry={() => setAttempt((n) => n + 1)} />
           ) : glLines.length === 0 ? (
             <p className="py-3 text-[13px] text-muted-foreground">
               {includeMatched
-                ? `Inga verifikationer på ${accountNumber} i perioden.`
-                : `Inga omatchade verifikationer på ${accountNumber} i perioden.`}
+                ? `Inga verifikat på ${accountNumber} i perioden.`
+                : `Inga omatchade verifikat på ${accountNumber} i perioden.`}
             </p>
           ) : (
             <>
@@ -368,7 +364,7 @@ export function MatchVoucherDialog({
                 <p className="text-xs text-muted-foreground">
                   Verifikatet skiljer sig{' '}
                   {formatCurrency(Math.abs(split.difference), transaction.currency)} från
-                  bankhändelsen. Täcker raden flera verifikationer, t.ex. dagens
+                  bankhändelsen. Täcker raden flera verifikat, t.ex. dagens
                   bankgiroinbetalningar? Välj dem också i listan.
                 </p>
               )}
@@ -376,7 +372,7 @@ export function MatchVoucherDialog({
                   shows: what the picks sum to and what is left unexplained. */}
               {showingProposal && (
                 <p className="text-xs text-muted-foreground">
-                  Förslag: de här {selected.length} verifikationerna summerar exakt till
+                  Förslag: de här {selected.length} verifikaten summerar exakt till
                   bankhändelsen. Kontrollera och klicka Matcha.
                 </p>
               )}
@@ -386,7 +382,7 @@ export function MatchVoucherDialog({
                   data-ph-mask
                 >
                   <span>
-                    {selected.length} verifikationer valda:{' '}
+                    {selected.length} verifikat valda:{' '}
                     {formatCurrency(split.sum, transaction.currency)}
                   </span>
                   <span className={cn(split.balanced ? 'text-muted-foreground' : 'text-warning')}>
@@ -396,7 +392,7 @@ export function MatchVoucherDialog({
               )}
               {isSplit && !split.balanced && (
                 <p className="text-xs text-muted-foreground">
-                  Verifikationerna måste tillsammans motsvara bankhändelsens belopp.
+                  Verifikaten måste tillsammans motsvara bankhändelsens belopp.
                   Lägg till eller ta bort tills differensen är 0.
                 </p>
               )}
@@ -410,7 +406,7 @@ export function MatchVoucherDialog({
           <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 pt-1">
             <button
               type="button"
-              className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+              className="text-xs text-muted-foreground underline underline-offset-[3px] hover:text-foreground"
               onClick={() => setIncludeMatched((v) => !v)}
             >
               {includeMatched ? 'Dölj matchade' : 'Visa även matchade'}
@@ -418,7 +414,7 @@ export function MatchVoucherDialog({
             {!wideRange && (
               <button
                 type="button"
-                className="text-xs text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                className="text-xs text-muted-foreground underline underline-offset-[3px] hover:text-foreground"
                 onClick={() => setWideRange(true)}
               >
                 Visa alla datum
@@ -428,14 +424,15 @@ export function MatchVoucherDialog({
         </div>
 
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={submitting}>
+          {dialogFailure && <DialogFailure>{dialogFailure}</DialogFailure>}
+          <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={submitting}>
             Avbryt
           </Button>
           <Button onClick={handleConfirm} disabled={!canSubmit} loading={submitting}>
             {submitting ? (
               'Matchar…'
             ) : isSplit ? (
-              `Matcha ${selected.length} verifikationer`
+              `Matcha ${selected.length} verifikat`
             ) : (
               'Matcha'
             )}

@@ -49,6 +49,8 @@ import ts from 'typescript'
  * only if its whole job is Swedish law or the Swedish chart.
  */
 export const SE_PACK_TERRITORY = [
+  // Hallon receipt registration is specifically Swedish utlägg on BAS mobile-telephony accounts.
+  'lib/expenses/hallon-receipts.ts',
   // The BAS chart, its SRU mapping, and the generated account-number list.
   'lib/bookkeeping/bas-data/',
   'lib/bookkeeping/bas-account-numbers.ts',
@@ -79,6 +81,9 @@ export const SE_PACK_TERRITORY = [
   // Owner tax: K10 under IL 57 kap., owner loans on the BAS accounts for
   // loans with delägare and närstående (1360, 1685, 2393, 2893), and KU20.
   'lib/bolaget/owner-tax/',
+  // Kontoförd ränta on the owner's debt: BAS 84xx/2710/2893, 30 % skatteavdrag
+  // (SFF 10 kap.) and AGI fields 492/496.
+  'lib/owner-debt/',
   // Income tax returns and their SRU files.
   'lib/reports/ink2/',
   'lib/reports/ink3/',
@@ -100,6 +105,9 @@ export const SE_PACK_TERRITORY = [
   // likvida medel per 7.4). The ledger reports read it, so it lives beside
   // them in the kernel rather than in lib/bokslut.
   'lib/reports/kassaflodesanalys-statement.ts',
+  // The parts of its lines (K3 7.9 b, 7.11): which kind of holding each BAS
+  // 8xxx account names in a result on finansiella anläggningstillgångar.
+  'lib/reports/kassaflodesanalys-details.ts',
   // The momsdeklaration: rutor, their BAS 26xx mapping, and the eSKD file.
   'lib/reports/vat-declaration.ts',
   'lib/vat/moms-box-mapping.ts',

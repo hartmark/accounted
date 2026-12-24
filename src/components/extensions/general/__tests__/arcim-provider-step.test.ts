@@ -42,6 +42,9 @@ const BOKIO_CONSENT = {
   createdAt: '2026-10-01T09:00:00Z',
 }
 
+/** Visma still delivers the ledger only as an uploaded SIE file (Bokio exports it over the API). */
+const VISMA_CONSENT = { ...BOKIO_CONSENT, id: 'consent-4', provider: 'visma' as const }
+
 function status(imported: boolean, consents: ConnectionStatus['consents'] = [FORTNOX_CONSENT]): ConnectionStatus {
   return {
     consents,
@@ -80,7 +83,7 @@ describe('ProviderStep, a company without a completed ledger import (crm#1118)',
     expect(html).toContain(sv.extensions.ext_arcim_continue_import)
     expect(html).not.toContain(sv.extensions.ext_arcim_resync)
     // The provider list points at the same button.
-    expect(html).toContain(`Använd &quot;${sv.extensions.ext_arcim_continue_import}&quot; ovan`)
+    expect(html).toContain(`Använd ”${sv.extensions.ext_arcim_continue_import}” ovan`)
   })
 
   it('is headed as the move to finish, not as connecting another system', () => {
@@ -103,8 +106,8 @@ describe('ProviderStep, a company without a completed ledger import (crm#1118)',
     expect(html).not.toContain(sv.extensions.ext_arcim_documents_fetch_after_sie)
   })
 
-  it('tells a Bokio connection the bookkeeping comes as a SIE file first', () => {
-    const html = render(status(false, [BOKIO_CONSENT]))
+  it('tells a Visma connection the bookkeeping comes as a SIE file first', () => {
+    const html = render(status(false, [VISMA_CONSENT]))
     const fetchButton = html.slice(html.lastIndexOf('<button', html.indexOf(fetchDocuments)), html.indexOf(fetchDocuments))
     expect(fetchButton).toMatch(/\sdisabled=""/)
     expect(html).toContain(sv.extensions.ext_arcim_documents_fetch_after_sie)
@@ -262,15 +265,15 @@ describe('ProviderStep, a finished run without the files on the verifikat', () =
 
 describe('ProviderStep, a Visma or Bokio connection before the SIE upload', () => {
   it('keeps the re-run, since the ledger has to come in as a SIE file first', () => {
-    const html = render(status(false, [BOKIO_CONSENT]))
+    const html = render(status(false, [VISMA_CONSENT]))
     expect(html).toContain(sv.extensions.ext_arcim_resync)
     expect(html).not.toContain(sv.extensions.ext_arcim_continue_import)
     expect(html).toContain('Ladda upp SIE-fil')
     expect(html).toContain(sv.extensions.ext_arcim_connected_above)
   })
 
-  it('labels each connection by what it can do when Fortnox and Bokio sit side by side', () => {
-    const html = render(status(false, [FORTNOX_CONSENT, BOKIO_CONSENT]))
+  it('labels each connection by what it can do when Fortnox and Visma sit side by side', () => {
+    const html = render(status(false, [FORTNOX_CONSENT, VISMA_CONSENT]))
     expect(html).toContain(sv.extensions.ext_arcim_continue_import)
     expect(html).toContain(sv.extensions.ext_arcim_resync)
   })
@@ -452,7 +455,7 @@ describe('ProviderStep, underlag no run fetched', () => {
   it('names the count, the fetch and the files under the connection', () => {
     const html = render({ ...status(true), underlagNotFetched: { provider: 'fortnox', vouchers: 1240 } })
     expect(html).toContain('Underlag från Fortnox har inte hämtats: de 1')
-    expect(html).toContain('240 importerade verifikationerna finns i bokföringen men saknar underlag')
+    expect(html).toContain('240 importerade verifikaten finns i bokföringen men saknar underlag')
     expect(html).toContain(sv.extensions.ext_arcim_documents_not_fetched_files.replace('{provider}', 'Fortnox'))
     expect(html).toContain('href="/import?mode=underlag"')
     expect(html).toContain(fetchDocuments)

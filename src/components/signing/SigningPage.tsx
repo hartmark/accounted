@@ -2,7 +2,8 @@
 
 import { useCallback, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import Link from 'next/link'
-import { useFormatter, useLocale, useTranslations } from 'next-intl'
+import { useLocale, useTranslations } from 'next-intl'
+import { useFormat } from '@/lib/hooks/use-format'
 import { ArrowDownIcon, ArrowDownTrayIcon, CheckCircleIcon, CheckIcon } from '@/components/icons'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -143,7 +144,7 @@ export interface SigningPageProps {
 export function SigningPage({ basePath, initial, variant, nextStep = null }: SigningPageProps) {
   const t = useTranslations('signing_page')
   const locale = useLocale() as ErrorLocale
-  const format = useFormatter()
+  const { dateTime } = useFormat()
   const client = useMemo(() => createSignerClient(basePath), [basePath])
   const [data, setData] = useState<SignerPageData>(initial)
   const [stage, setStage] = useState<Stage>({ kind: 'ready' })
@@ -169,8 +170,8 @@ export function SigningPage({ basePath, initial, variant, nextStep = null }: Sig
 
   const { request, signer } = data
   const requester = request.requester
-  const moment = (iso: string) => format.dateTime(new Date(iso), { dateStyle: 'long', timeStyle: 'short' })
-  const day = (iso: string) => format.dateTime(new Date(iso), { dateStyle: 'long' })
+  const moment = (iso: string) => dateTime(new Date(iso), { dateStyle: 'long', timeStyle: 'short' })
+  const day = (iso: string) => dateTime(new Date(iso), { dateStyle: 'long' })
 
   /** Read the page again: the signer's status, the others', the request's state. A 404 means the link no longer opens. */
   const refresh = useCallback(async () => {
@@ -422,7 +423,7 @@ export function SigningPage({ basePath, initial, variant, nextStep = null }: Sig
       </section>
       <dl className="space-y-3 border-t-hairline pt-6 text-[13px]">
         <DetailRow label={t('detail_sent')}>
-          <span data-ph-mask="">{t('detail_sent_value', { date: format.dateTime(new Date(request.sent_at), { day: 'numeric', month: 'long' }), requester })}</span>
+          <span data-ph-mask="">{t('detail_sent_value', { date: dateTime(new Date(request.sent_at), { day: 'numeric', month: 'long' }), requester })}</span>
         </DetailRow>
         <DetailRow label={t('detail_expires')}>{day(request.expires_at)}</DetailRow>
         <DetailRow label={t('detail_file')}>
@@ -608,8 +609,8 @@ export function SigningPage({ basePath, initial, variant, nextStep = null }: Sig
     const showList = stage.kind !== 'link_gone'
     const offerCopy = showList && request.state === 'completed' && request.signed_copy && signer.status !== 'declined'
     const times = data.signers.map((s) => s.signed_at).filter((v): v is string => Boolean(v))
-    const oneDay = new Set(times.map((iso) => format.dateTime(new Date(iso), { dateStyle: 'short' }))).size <= 1
-    const when = (iso: string) => format.dateTime(new Date(iso), oneDay ? { timeStyle: 'short' } : { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+    const oneDay = new Set(times.map((iso) => dateTime(new Date(iso), { dateStyle: 'short' }))).size <= 1
+    const when = (iso: string) => dateTime(new Date(iso), oneDay ? { timeStyle: 'short' } : { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 
     const column = (
       <div className="flex flex-1 flex-col">
@@ -742,7 +743,7 @@ export function SigningPage({ basePath, initial, variant, nextStep = null }: Sig
         </main>
       </div>
       <div className="mx-auto w-full max-w-3xl px-4 md:px-6">
-        <aside className="flex flex-col gap-6 rounded-lg p-6 lg:fixed lg:bottom-0 lg:right-0 lg:top-16 lg:w-80 lg:gap-8 lg:overflow-y-auto lg:rounded-none lg:border-0 lg:border-l lg:px-6 lg:py-8 bg-control shadow-raised">
+        <aside className="flex flex-col gap-6 rounded-lg p-6 lg:fixed lg:bottom-0 lg:right-0 lg:top-16 lg:w-80 lg:gap-8 lg:overflow-y-auto lg:rounded-none lg:border-l-hairline lg:px-6 lg:py-8 bg-control shadow-raised">
           {details}
         </aside>
       </div>

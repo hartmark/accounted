@@ -2,14 +2,15 @@
 
 import { useCallback, useEffect, useState } from 'react'
 import { useLocale, useTranslations } from 'next-intl'
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogFailure, useDialogFailure, DialogConsequence } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { LateReveal, Skeleton } from '@/components/ui/skeleton'
 import { LoadError } from '@/components/ui/empty-state'
 import { useToast } from '@/components/ui/use-toast'
 import { getErrorMessage, type ErrorLocale } from '@/lib/errors/get-error-message'
-import { formatCurrency, formatDate } from '@/lib/utils'
+import { cn, formatCurrency, formatDate } from '@/lib/utils'
+import { VTD_CLASS, VTH_CLASS } from '@/components/ui/dry-table'
 
 /**
  * "Skicka till {betaltjänst}": hands supplier invoices over to a connected
@@ -91,6 +92,8 @@ export default function ProviderHandoffDialog({ open, onOpenChange, provider, in
   const [preview, setPreview] = useState<Preview | null>(null)
   const [previewError, setPreviewError] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
+  // A failed action says so in the footer (DialogFailure), never in a toast.
+  const [dialogFailure, setDialogFailure] = useDialogFailure(open)
   /** Set when some invoices were refused: the dialog then stays open and says which. */
   const [refused, setRefused] = useState<SendResult['refused'] | null>(null)
 
@@ -123,13 +126,14 @@ export default function ProviderHandoffDialog({ open, onOpenChange, provider, in
   }, [open, loadPreview])
 
   async function send() {
+    setDialogFailure(null)
     if (!preview || sending) return
     setSending(true)
     try {
       const res = await post('', preview.eligible.map((line) => line.id))
       const body = await res.json()
       if (!res.ok) {
-        toast({ title: t('send_failed_title'), description: getErrorMessage(body, { locale }), variant: 'destructive' })
+        setDialogFailure(`${t('send_failed_title')}: ${getErrorMessage(body, { locale })}`)
         // Some may have been stored before the refusal: the list says which.
         onSent()
         return
@@ -142,7 +146,7 @@ export default function ProviderHandoffDialog({ open, onOpenChange, provider, in
       else onOpenChange(false)
     } catch {
       // The invoices may have been stored before the connection broke: the list says which.
-      toast({ title: t('send_failed_title'), description: getErrorMessage(null, { locale }), variant: 'destructive' })
+      setDialogFailure(`${t('send_failed_title')}: ${getErrorMessage(null, { locale })}`)
       onSent()
     } finally {
       setSending(false)
@@ -193,16 +197,16 @@ export default function ProviderHandoffDialog({ open, onOpenChange, provider, in
                 {/* Every part wraps: the account and the amount are what a person checks here, so neither is ever cut off. */}
                 <table className="w-full border-collapse text-[13px]">
                   <thead>
-                    <tr className="border-b-hairline text-left text-xs text-muted-foreground">
-                      <th className="py-2 pr-3 font-medium">{t('th_supplier')}</th>
-                      <th className="py-2 pr-3 font-medium">{t('th_payee')}</th>
-                      <th className="py-2 text-right font-medium">{t('th_amount')}</th>
+                    <tr>
+                      <th className={VTH_CLASS}>{t('th_supplier')}</th>
+                      <th className={VTH_CLASS}>{t('th_payee')}</th>
+                      <th className={cn(VTH_CLASS, 'pr-0 text-right')}>{t('th_amount')}</th>
                     </tr>
                   </thead>
                   <tbody data-ph-mask="">
                     {preview.eligible.map((line) => (
-                      <tr key={line.id} className="border-b-hairline align-top">
-                        <td className="py-2 pr-3">
+                      <tr key={line.id} className="align-top">
+                        <td className={VTD_CLASS}>
                           <span className="block">{line.supplier_name}</span>
                           <span className="flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
                             {line.invoice_number && <span className="tabular-nums">{line.invoice_number}</span>}
@@ -213,11 +217,11 @@ export default function ProviderHandoffDialog({ open, onOpenChange, provider, in
                             ))}
                           </span>
                         </td>
-                        <td className="py-2 pr-3 tabular-nums">
+                        <td className={cn(VTD_CLASS, 'tabular-nums')}>
                           <span className="block">{line.payee_label}</span>
                           <span className="block break-words text-xs text-muted-foreground">{t('reference_line', { reference: line.reference })}</span>
                         </td>
-                        <td className="py-2 text-right tabular-nums">
+                        <td className={cn(VTD_CLASS, 'pr-0 text-right tabular-nums')}>
                           <span className="block">{formatCurrency(line.amount, line.currency)}</span>
                           <span className="block text-xs text-muted-foreground">{t('due_line', { date: formatDate(line.due_date) })}</span>
                         </td>
@@ -231,8 +235,13 @@ export default function ProviderHandoffDialog({ open, onOpenChange, provider, in
           </div>
         )}
         <DialogFooter>
+          {dialogFailure ? (
+            <DialogFailure>{dialogFailure}</DialogFailure>
+          ) : !refused && preview && preview.eligible.length > 0 ? (
+            <DialogConsequence>{t('send_consequence', { provider: provider.name })}</DialogConsequence>
+          ) : null}
           {/* A new button once some were refused: the pressed one is gone, and the focus goes to the one that is left. */}
-          <Button key={refused ? 'close' : 'cancel'} autoFocus={refused !== null} variant="outline" disabled={sending} onClick={() => onOpenChange(false)}>
+          <Button key={refused ? 'close' : 'cancel'} autoFocus={refused !== null} variant="ghost" disabled={sending} onClick={() => onOpenChange(false)}>
             {refused ? t('close') : t('cancel')}
           </Button>
           {!refused && preview && preview.eligible.length > 0 && (

@@ -3,14 +3,13 @@ import {
   getCompanyDocuments,
   getFiscalYears,
   getPayrolls,
-  getRepresentatives,
   getCompanyStatus,
   getBeneficialOwners,
 } from './tic-client'
 import type { TICCompanyProfile, TICFinancialReportSummary } from './tic-types'
-import { pickCompanyName, registrationDateToMs } from './lookup'
+import { orgNumberForLog, pickCompanyName, registrationDateToMs } from './lookup'
 import { isLensDocumentCeased } from './lens-status'
-import { beneficialOwnerName, currentPositions, latestNotification } from './register-facts'
+import { beneficialOwnerName, currentPositions, latestNotification, purposeInForce, representativesInForce } from './register-facts'
 import { currentSniCodes } from './sni-codes'
 import type { TicCallContext } from '@/lib/tic-budget/budget'
 
@@ -59,7 +58,7 @@ export async function buildCompanyProfile(
   log: ProfileLog,
   ctx: TicCallContext = {},
 ): Promise<TICCompanyProfile | null> {
-  const cleanedOrgNumber = orgNumber.replace(/[\s-]/g, '')
+  const loggedOrgNumber = orgNumberForLog(orgNumber)
   // Every call of the fan-out is charged to the caller's purpose ('profile'
   // when it named none).
   const callCtx: TicCallContext = { ...ctx, purpose: ctx.purpose ?? 'profile' }
@@ -67,7 +66,7 @@ export async function buildCompanyProfile(
 
   if (!doc) return null
 
-  const companyName = pickCompanyName(doc.names)
+  const companyName = pickCompanyName(doc)
   const companyId = doc.companyId
 
   // Phase 2: ONLY data not already present at the top level of the
@@ -86,7 +85,7 @@ export async function buildCompanyProfile(
     getCompanyDocuments(companyId, callCtx),
     getFiscalYears(companyId, callCtx),
     getPayrolls(companyId, callCtx),
-    getRepresentatives(companyId, callCtx),
+    representativesInForce(doc, callCtx),
     getCompanyStatus(companyId, callCtx),
     getBeneficialOwners(companyId, callCtx),
   ])
@@ -127,11 +126,10 @@ export async function buildCompanyProfile(
           .map(toFinancialReportSummary)
       : []
 
-  // Purpose: take `doc.mostRecentPurpose` directly. Dropped the
-  // /purposes call (which sorted history descending and picked
-  // the latest non-empty entry): the search doc's
-  // mostRecentPurpose is the same most-recently-registered string.
-  const purpose = doc.mostRecentPurpose ?? null
+  // Purpose: from the search doc. Dropped the /purposes call (which
+  // sorted history descending and picked the latest non-empty entry):
+  // the doc holds the same most-recently-registered string.
+  const purpose = purposeInForce(doc)
 
   // ── New v2 sections ─────────────────────────────────────────
   // Fiscal years: pick most-recently-updated row with both
@@ -272,22 +270,22 @@ export async function buildCompanyProfile(
 
   // Log Phase 2 failures
   if (documentsResult.status === 'rejected') {
-    log.warn('[tic] profile: documents fetch failed', { orgNumber: cleanedOrgNumber, companyId, reason: String(documentsResult.reason) })
+    log.warn('[tic] profile: documents fetch failed', { orgNumber: loggedOrgNumber, companyId, reason: String(documentsResult.reason) })
   }
   if (fiscalYearResult.status === 'rejected') {
-    log.warn('[tic] profile: fiscal years fetch failed', { orgNumber: cleanedOrgNumber, companyId, reason: String(fiscalYearResult.reason) })
+    log.warn('[tic] profile: fiscal years fetch failed', { orgNumber: loggedOrgNumber, companyId, reason: String(fiscalYearResult.reason) })
   }
   if (payrollsResult.status === 'rejected') {
-    log.warn('[tic] profile: payrolls fetch failed', { orgNumber: cleanedOrgNumber, companyId, reason: String(payrollsResult.reason) })
+    log.warn('[tic] profile: payrolls fetch failed', { orgNumber: loggedOrgNumber, companyId, reason: String(payrollsResult.reason) })
   }
   if (representativesResult.status === 'rejected') {
-    log.warn('[tic] profile: representatives fetch failed', { orgNumber: cleanedOrgNumber, companyId, reason: String(representativesResult.reason) })
+    log.warn('[tic] profile: representatives fetch failed', { orgNumber: loggedOrgNumber, companyId, reason: String(representativesResult.reason) })
   }
   if (statusResult.status === 'rejected') {
-    log.warn('[tic] profile: status fetch failed', { orgNumber: cleanedOrgNumber, companyId, reason: String(statusResult.reason) })
+    log.warn('[tic] profile: status fetch failed', { orgNumber: loggedOrgNumber, companyId, reason: String(statusResult.reason) })
   }
   if (beneficialOwnersResult.status === 'rejected') {
-    log.warn('[tic] profile: beneficial-owners fetch failed', { orgNumber: cleanedOrgNumber, companyId, reason: String(beneficialOwnersResult.reason) })
+    log.warn('[tic] profile: beneficial-owners fetch failed', { orgNumber: loggedOrgNumber, companyId, reason: String(beneficialOwnersResult.reason) })
   }
 
   // Flatten the beneficial-owners response. Bolagsverket returns one

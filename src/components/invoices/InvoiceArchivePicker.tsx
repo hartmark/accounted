@@ -7,6 +7,7 @@ import {
   DialogContent,
   DialogDescription,
   DialogFooter,
+  DialogFailure,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
@@ -227,7 +228,7 @@ export function InvoiceArchivePicker({
             />
           </div>
 
-          <div className="-mx-6 max-h-[55vh] divide-y overflow-y-auto px-6">
+          <div className="-mx-6 max-h-[55vh] divide-y-hairline overflow-y-auto px-6">
             {loading ? (
               <LateReveal className="space-y-3 py-3">
                 {Array.from({ length: 5 }).map((_, i) => (
@@ -318,14 +319,9 @@ export function InvoiceArchivePicker({
             )}
           </div>
 
-          {error && (
-            <p className="text-sm text-destructive" role="alert">
-              {error}
-            </p>
-          )}
-
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={close}>
+            {error && <DialogFailure>{error}</DialogFailure>}
+            <Button type="button" variant="ghost" onClick={close}>
               {t('picker_cancel')}
             </Button>
             <Button type="button" onClick={confirm} disabled={selected.length === 0}>
@@ -356,7 +352,7 @@ export function InvoiceArchivePicker({
             />
           )}
           <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setPreview(null)}>
+            <Button type="button" onClick={() => setPreview(null)}>
               {t('picker_close')}
             </Button>
           </DialogFooter>

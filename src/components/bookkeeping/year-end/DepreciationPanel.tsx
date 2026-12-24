@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { RowFailure } from '@/components/ui/row-failure'
 import { Button } from '@/components/ui/button'
 import { useViewerLock } from '@/components/ui/viewer-lock'
 import { Input } from '@/components/ui/input'
@@ -241,7 +242,7 @@ export function DepreciationPanel({ periodId, onPosted, onTaxDirtyChange }: Depr
             <CardTitle className="text-base">Planenliga avskrivningar</CardTitle>
             <p className="text-sm text-muted-foreground mt-1">
               {proposal.items.length} tillgång{proposal.items.length === 1 ? '' : 'ar'}.
-              {allPosted ? ' Allt redan bokfört.' : ' Bokförs som separata verifikationer.'}
+              {allPosted ? ' Allt redan bokfört.' : ' Bokförs som separata verifikat.'}
             </p>
           </div>
           <p className="font-display text-2xl tabular-nums shrink-0">
@@ -681,7 +682,7 @@ function TaxDepreciationCard({
             Överskjutande belopp behöver hanteras i deklarationen.
           </p>
         )}
-        {saveError && <p className="text-sm text-destructive" role="alert">{saveError}</p>}
+        <RowFailure>{saveError}</RowFailure>
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <p className="text-xs text-muted-foreground">
             {view.eligibleAssetCount} tillgång{view.eligibleAssetCount === 1 ? '' : 'ar'} i poolen,

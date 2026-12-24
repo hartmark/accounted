@@ -1,17 +1,20 @@
 'use client'
 
 import Link from 'next/link'
+import { usePathname } from 'next/navigation'
 import { useState } from 'react'
 import { useTranslations } from 'next-intl'
-import { ArrowUpTrayIcon, BuildingLibraryIcon, BuildingStorefrontIcon, CpuChipIcon, CreditCardIcon } from '@/components/icons'
+import { BanknotesIcon, BuildingLibraryIcon, BuildingStorefrontIcon, CpuChipIcon, CreditCardIcon } from '@/components/icons'
 import { connectionRowState } from '@/components/bank-feed/connection-kind'
 import { BilloRow, IntakeAddressRow, KivraRow, WhatsAppRow } from '@/components/inkorg/AddMailboxDialog'
 import { useDoorName } from '@/components/inkorg/door-icon'
-import { useInboxUpload } from '@/components/inkorg/UploadButton'
 import { Button } from '@/components/ui/button'
 import { useFormat } from '@/lib/hooks/use-format'
 import { bankLogoUrl } from '@/lib/cash-accounts/bank-logos'
 import { POPULAR_BANKS } from '@/lib/cash-accounts/popular-banks'
+import { cameFromForPage, withCameFrom } from '@/lib/navigation/came-from'
+import { paymentFeedLabel } from '@/lib/webshop-orders/payment-feeds/provider-label'
+import { firstSentence } from '@/lib/settings/first-sentence'
 import type { KallorTile } from '@/lib/kallor/sources'
 import { AI_CLIENTS, type AiClient } from '@/lib/onboarding/ai-clients'
 import { useKallorSources, type ConnectedPlatform } from './KallorSources'
@@ -51,12 +54,14 @@ export function KallorTileFor({ tile, compact = false }: { tile: KallorTile; com
       return <WhatsAppTile compact={compact} />
     case 'peppol':
       return <PeppolTile compact={compact} />
-    case 'upload':
-      return <UploadTile compact={compact} />
+    case 'pos_provider':
+      return <PosProviderTile provider={tile.provider} compact={compact} />
     case 'pos':
       return <PlatformTile kind="pos" compact={compact} />
     case 'spend':
       return <PlatformTile kind="spend" compact={compact} />
+    case 'bank_payments':
+      return <BankPaymentsTile compact={compact} />
     case 'skatteverket':
       return <SkatteverketTile compact={compact} />
     case 'ai_other':
@@ -71,10 +76,16 @@ export function KallorTileFor({ tile, compact = false }: { tile: KallorTile; com
 }
 
 /** A tile whose action opens the page that manages the source, as its Kopplingar row did. */
+/**
+ * A tile's link to the page its source is managed on. It says where it was
+ * opened from (lib/navigation/came-from.ts), so that page leads back here,
+ * not to Kopplingar or Importera where it is filed.
+ */
 function LinkAction({ href, label }: { href: string; label: string }) {
+  const from = cameFromForPage(usePathname())
   return (
     <Button asChild variant="row">
-      <Link href={href}>{label}</Link>
+      <Link href={withCameFrom(href, from)}>{label}</Link>
     </Button>
   )
 }
@@ -158,6 +169,32 @@ function BankConnectTile({ more, compact }: { more: boolean; compact: boolean })
   )
 }
 
+/**
+ * Betalningar via banken: its page where payments are open to the company;
+ * where a paid plan is all that is missing, that, and Abonnemang.
+ */
+function BankPaymentsTile({ compact }: { compact: boolean }) {
+  const t = useTranslations('kallor')
+  const tConn = useTranslations('settings_connections')
+  const { bankPayments } = useKallorSources()
+  const needsPlan = bankPayments === 'subscription'
+  return (
+    <SourceTile
+      logo={{ glyph: BanknotesIcon }}
+      name={tConn('bank_payments')}
+      line={needsPlan ? tConn('bank_payments_requires_subscription') : firstSentence(tConn('bank_payments_help')).first}
+      compact={compact}
+      actions={
+        needsPlan ? (
+          <LinkAction href="/settings/billing" label={tConn('bank_payments_add_card')} />
+        ) : (
+          <LinkAction href="/settings/bank-payments" label={t('open')} />
+        )
+      }
+    />
+  )
+}
+
 /** A connected platform's state, as its Kopplingar row says it: the name there, or that it needs the person. */
 function platformLine(connected: ConnectedPlatform[], attentionText: (provider: string) => string): { line: string | null; attention: boolean } {
   if (connected.length === 0) return { line: null, attention: false }
@@ -176,13 +213,41 @@ function PaymentFeedTile({ provider, compact }: { provider: string; compact: boo
   const connected = mine.length > 0
   return (
     <SourceTile
-      logo={{ brand: provider, src: bankLogoUrl(provider) ?? undefined }}
-      name={provider}
+      logo={{ brand: provider, src: bankLogoUrl(provider) ?? undefined, fit: 'contain' }}
+      name={paymentFeedLabel(provider)}
       line={line ?? t('payment_feed_line')}
       attention={attention}
       connected={connected && !attention}
       compact={compact}
       actions={<LinkAction href="/settings/payment-feeds" label={connected ? t('manage') : t('connect')} />}
+    />
+  )
+}
+
+/**
+ * One kassasystem through Accounted Connect, by its own name (Heynow), as the
+ * payment providers are: connected, the venue; not yet, the venue Connect
+ * finds under the company's organisation number where there is one, so the
+ * tile says what connecting would bring.
+ */
+function PosProviderTile({ provider, compact }: { provider: string; compact: boolean }) {
+  const t = useTranslations('kallor')
+  const tConn = useTranslations('settings_connections')
+  const { pos, posVenues } = useKallorSources()
+  const same = (name: string) => name.toLowerCase() === provider.toLowerCase()
+  const mine = (pos ?? []).filter((p) => same(p.provider))
+  const { line, attention } = platformLine(mine, (label) => tConn('pos_state_attention', { venue: label }))
+  const connected = mine.length > 0
+  const found = connected ? undefined : posVenues.find((venue) => same(venue.provider) && venue.available && !venue.connected)
+  return (
+    <SourceTile
+      logo={{ brand: provider }}
+      name={provider}
+      line={line ?? (found ? t('pos_venue_found', { venue: found.name }) : t('pos_line'))}
+      attention={attention}
+      connected={connected && !attention}
+      compact={compact}
+      actions={<LinkAction href="/settings/pos" label={connected ? t('manage') : t('connect')} />}
     />
   )
 }
@@ -218,23 +283,25 @@ const SHOPS = {
 
 /**
  * Stripe, Zettle and the web shops: each connects on its own page under
- * Importera, as its Kopplingar row led there. Only Nyehandel's status says
- * whether a store is connected; the others open the page that says it.
+ * Importera, as its Kopplingar row led there. The tile says whether one is
+ * connected (Hantera) or not (Koppla); while that is unknown it opens the
+ * page that says it.
  */
 function ShopTile({ kind, compact }: { kind: keyof typeof SHOPS; compact: boolean }) {
   const t = useTranslations('kallor')
   const tConn = useTranslations('settings_connections')
-  const { nyehandel } = useKallorSources()
+  const { nyehandel, shops } = useKallorSources()
   const shop = SHOPS[kind]
-  const connected = kind === 'nyehandel' && nyehandel.connected
+  // Nyehandel's own read says whether a store can be connected here at all; where it cannot, the page says why.
+  const connected = kind === 'nyehandel' ? (nyehandel.connected ? true : nyehandel.configured ? false : undefined) : shops[kind]
   return (
     <SourceTile
       logo={shop.logo}
       name={tConn(kind)}
       line={t(shop.line)}
-      connected={connected}
+      connected={connected === true}
       compact={compact}
-      actions={<LinkAction href={shop.href} label={connected ? t('manage') : t('open')} />}
+      actions={<LinkAction href={shop.href} label={connected === true ? t('manage') : connected === false ? t('connect') : t('open')} />}
     />
   )
 }
@@ -251,9 +318,10 @@ function IntakeTile() {
 /** WhatsApp: the Inkorg's own row (the linked number, the WhatsApp page), laid out as a tile. */
 function WhatsAppTile({ compact }: { compact: boolean }) {
   const t = useTranslations('kallor')
+  const pathname = usePathname()
   return (
     <TileFrameOptionsProvider value={{ compact, line: t('whatsapp_line') }}>
-      <WhatsAppRow Row={DoorTileFrame} actionVariant="row" />
+      <WhatsAppRow Row={DoorTileFrame} actionVariant="row" connectedLabel={t('manage')} href={withCameFrom('/settings/whatsapp', cameFromForPage(pathname))} />
     </TileFrameOptionsProvider>
   )
 }
@@ -291,32 +359,6 @@ function PeppolTile({ compact }: { compact: boolean }) {
       connected={peppol === 'receiving'}
       compact={compact}
       actions={<LinkAction href="/settings/peppol" label={peppol === 'off' ? t('connect') : peppol === 'sending' ? t('peppol_receive_action') : t('open')} />}
-    />
-  )
-}
-
-/** Ladda upp: the Inkorg's own upload, from here. */
-function UploadTile({ compact }: { compact: boolean }) {
-  const t = useTranslations('kallor')
-  const tInkorg = useTranslations('inkorg')
-  const doorName = useDoorName()
-  const { canWrite } = useKallorSources()
-  const upload = useInboxUpload(async () => {})
-  return (
-    <SourceTile
-      logo={{ door: 'upload' }}
-      name={doorName('upload')}
-      line={t('upload_line')}
-      compact={compact}
-      actions={
-        <>
-          {upload.input}
-          <Button type="button" variant="row" onClick={upload.pick} loading={upload.progress !== null} disabled={!canWrite}>
-            {upload.progress === null && <ArrowUpTrayIcon aria-hidden="true" className="h-3.5 w-3.5" />}
-            {upload.label ?? tInkorg('action_upload')}
-          </Button>
-        </>
-      }
     />
   )
 }

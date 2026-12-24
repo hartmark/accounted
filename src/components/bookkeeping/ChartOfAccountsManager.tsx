@@ -1,13 +1,15 @@
 'use client'
 
-import { Fragment, useState, useEffect, useCallback, useMemo, useRef } from 'react'
+import { Fragment, useState, useEffect, useCallback, useMemo } from 'react'
 import Link from 'next/link'
 import { useTranslations } from 'next-intl'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { RowFailure, useRowFailure } from '@/components/ui/row-failure'
 import { PageHeaderActions } from '@/components/ui/page-header-actions'
 import { BulkSelectionBar } from '@/components/ui/bulk-selection-bar'
 import { useBulkSelection } from '@/lib/hooks/use-bulk-selection'
+import { useAccounts } from '@/lib/reference-data/hooks'
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { ToolbarSearch, TOOLBAR_SEARCH_END_CLASS } from '@/components/ui/toolbar-search'
 import { Switch } from '@/components/ui/switch'
@@ -156,12 +158,14 @@ export default function ChartOfAccountsManager() {
   const [usageLoaded, setUsageLoaded] = useState(false)
 
   // Data state
-  const [accounts, setAccounts] = useState<BASAccount[]>([])
+  // The company's chart through the shared reference cache: one entry serves
+  // the active and the all-accounts view, so "Visa inaktiva" filters on the
+  // client instead of refetching, and a change elsewhere refreshes this page
+  // too. A failed read is said in the page with "Försök igen" (Stil v3 states).
+  const { accounts, isLoading: loading, error: accountsError, refresh: fetchAccounts } = useAccounts(!showInactive)
+  const loadFailed = !!accountsError
   const [referenceAccounts, setReferenceAccounts] = useState<ReferenceAccount[]>([])
   const [usageCounts, setUsageCounts] = useState<Map<string, number>>(new Map())
-  const [loading, setLoading] = useState(true)
-  // The user's chart could not load: said in the page with "Försök igen" (Stil v3 states).
-  const [loadFailed, setLoadFailed] = useState(false)
   // The BAS catalog + K2 default are fetched lazily the first time the user
   // opens that tab, so they never block the default "Mina konton" view.
   const [referenceLoaded, setReferenceLoaded] = useState(false)
@@ -179,38 +183,14 @@ export default function ChartOfAccountsManager() {
 
   // Action states
   const [togglingAccount, setTogglingAccount] = useState<string | null>(null)
+  // An account action that failed says so under its row (RowFailure), never in a toast.
+  const { failureFor, fail: failRow, clear: clearRowFailure } = useRowFailure()
   const [deletingAccount, setDeletingAccount] = useState<string | null>(null)
   const [activatingAccounts, setActivatingAccounts] = useState<Set<string>>(new Set())
 
   // -------------------------------------------
   // Data fetching
   // -------------------------------------------
-
-  // Read through a ref, not the state value: making fetchAccounts depend on
-  // showInactive would put it in the mount effect's dep list and re-run the
-  // whole blocking load on every toggle (the same double-fetch the comment
-  // below warns about for hideK2Excluded).
-  const showInactiveRef = useRef(showInactive)
-  showInactiveRef.current = showInactive
-
-  const fetchAccounts = useCallback(async () => {
-    // `?active=false` disables the filter entirely (active + inactive), it does
-    // not select inactive rows only - see list_company_accounts.
-    try {
-      const res = await fetch(
-        showInactiveRef.current ? '/api/bookkeeping/accounts?active=false' : '/api/bookkeeping/accounts',
-      )
-      if (!res.ok) {
-        setLoadFailed(true)
-        return
-      }
-      const { data } = await res.json()
-      setAccounts(data || [])
-      setLoadFailed(false)
-    } catch {
-      setLoadFailed(true)
-    }
-  }, [])
 
   // The server sends only the company's per-account activation status; the BAS
   // catalog is static and already bundled here, so we merge client-side rather
@@ -282,30 +262,8 @@ export default function ChartOfAccountsManager() {
   // must NOT depend on hideK2Excluded: doing so re-ran the whole load a second
   // time once the K2 default was set, doubling every fetch on each visit.
   useEffect(() => {
-    let cancelled = false
-    async function load() {
-      setLoading(true)
-      await fetchAccounts()
-      if (!cancelled) setLoading(false)
-    }
-    load()
     void fetchUsage()
-    return () => {
-      cancelled = true
-    }
-  }, [fetchAccounts, fetchUsage])
-
-  // Refetch when the inactive filter flips. Skips the first run (the mount
-  // effect above already fetched) and deliberately does not raise `loading`:
-  // swapping a filter should not blank the table back to the skeleton.
-  const showInactiveInitial = useRef(true)
-  useEffect(() => {
-    if (showInactiveInitial.current) {
-      showInactiveInitial.current = false
-      return
-    }
-    void fetchAccounts()
-  }, [showInactive, fetchAccounts])
+  }, [fetchUsage])
 
   // Loads the BAS catalog and the "hide not-for-K2 accounts" default on
   // demand, once, the first time the user opens the "BAS-katalog" tab.
@@ -364,6 +322,7 @@ export default function ChartOfAccountsManager() {
       if (!confirmed) return
     }
 
+    clearRowFailure()
     setTogglingAccount(account.account_number)
     try {
       const res = await fetch(`/api/bookkeeping/accounts/${account.account_number}`, {
@@ -374,7 +333,7 @@ export default function ChartOfAccountsManager() {
       if (!res.ok) throw new Error(t('toast_update_failed'))
       await refreshAll()
     } catch {
-      toast({ title: t('toast_update_failed'), variant: 'destructive' })
+      failRow(account.account_number, t('toast_update_failed'))
     } finally {
       setTogglingAccount(null)
     }
@@ -413,33 +372,37 @@ export default function ChartOfAccountsManager() {
     ]
       .filter(Boolean)
       .join(' ')
-    const confirmed = await confirm({
-      title: t('bulk_deactivate_confirm_title', { count: unused.length }),
-      description: [t('bulk_deactivate_confirm', { count: unused.length }), skippedNote]
-        .filter(Boolean)
-        .join(' '),
-      confirmLabel: t('deactivate_confirm_action'),
-      variant: 'warning',
-    })
-    if (!confirmed) return
-
-    setBulkDeactivating(true)
-    try {
-      const res = await fetch('/api/bookkeeping/accounts/deactivate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ account_numbers: unused }),
-      })
-      if (!res.ok) throw new Error(t('toast_update_failed'))
-      const body = (await res.json().catch(() => ({}))) as { deactivated?: number }
-      toast({ title: t('bulk_deactivate_done', { count: Number(body.deactivated ?? 0) }) })
-      selection.clear()
-      await refreshAll()
-    } catch {
-      toast({ title: t('toast_update_failed'), variant: 'destructive' })
-    } finally {
-      setBulkDeactivating(false)
-    }
+    // The action runs inside the confirm: a refusal stays there, said in its footer.
+    await confirm(
+      {
+        title: t('bulk_deactivate_confirm_title', { count: unused.length }),
+        description: [t('bulk_deactivate_confirm', { count: unused.length }), skippedNote]
+          .filter(Boolean)
+          .join(' '),
+        confirmLabel: t('deactivate_confirm_action'),
+        variant: 'warning',
+      },
+      async () => {
+        setBulkDeactivating(true)
+        try {
+          const res = await fetch('/api/bookkeeping/accounts/deactivate', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ account_numbers: unused }),
+          })
+          if (!res.ok) throw new Error(t('toast_update_failed'))
+          const body = (await res.json().catch(() => ({}))) as { deactivated?: number }
+          toast({ title: t('bulk_deactivate_done', { count: Number(body.deactivated ?? 0) }) })
+          selection.clear()
+          await refreshAll()
+        } catch {
+          // Not swallowed: the confirm stays open and says it in its footer.
+          return t('toast_update_failed')
+        } finally {
+          setBulkDeactivating(false)
+        }
+      },
+    )
   }
 
   async function deleteAccount(account: BASAccount) {
@@ -450,6 +413,7 @@ export default function ChartOfAccountsManager() {
       cancelLabel: tCommon('cancel'),
     })
     if (!confirmed) return
+    clearRowFailure()
     setDeletingAccount(account.account_number)
     try {
       const res = await fetch(`/api/bookkeeping/accounts/${account.account_number}`, {
@@ -461,25 +425,20 @@ export default function ChartOfAccountsManager() {
         // stringify that object to "[object Object]" and the reason would be
         // lost; hand getErrorMessage the parsed body plus the status instead.
         const body = await res.json().catch(() => null)
-        toast({
-          title: getUserErrorMessage(body, { statusCode: res.status }),
-          variant: 'destructive',
-        })
+        failRow(account.account_number, getUserErrorMessage(body, { statusCode: res.status }))
         return
       }
       toast({ title: t('toast_account_deleted'), description: `${account.account_number} ${account.account_name}` })
       await refreshAll()
     } catch (err) {
-      toast({
-        title: err instanceof Error ? getUserErrorMessage(err) : t('toast_delete_failed'),
-        variant: 'destructive',
-      })
+      failRow(account.account_number, err instanceof Error ? getUserErrorMessage(err) : t('toast_delete_failed'))
     } finally {
       setDeletingAccount(null)
     }
   }
 
   async function activateBASAccount(accountNumber: string) {
+    clearRowFailure()
     setActivatingAccounts((prev) => new Set(prev).add(accountNumber))
     try {
       const res = await fetch('/api/bookkeeping/accounts/activate', {
@@ -498,7 +457,7 @@ export default function ChartOfAccountsManager() {
       }
       await refreshAll()
     } catch {
-      toast({ title: t('toast_activate_failed'), variant: 'destructive' })
+      failRow(accountNumber, t('toast_activate_failed'))
     } finally {
       setActivatingAccounts((prev) => {
         const next = new Set(prev)
@@ -660,7 +619,7 @@ export default function ChartOfAccountsManager() {
           type="button"
           onClick={onToggle}
           aria-expanded={open}
-          className="flex w-full items-center gap-1.5 bg-muted/40 px-3 py-[7px] text-left text-xs font-semibold text-muted-foreground transition-colors duration-150 hover:bg-secondary/35"
+          className="flex w-full items-center gap-1.5 bg-muted/40 px-3 py-[7px] text-left text-xs font-medium text-muted-foreground transition-colors duration-150 hover:bg-secondary/35"
         >
           <ChevronRightIcon className={cn('h-3 w-3 shrink-0 transition-transform duration-150', open && 'rotate-90')} />
           {t('class_heading', { cls, label: classLabel(cls) })}
@@ -837,8 +796,8 @@ export default function ChartOfAccountsManager() {
                         {bandRow(classNum, open, () => toggleMyClass(classNum), 7)}
                         {open &&
                           classAccounts.map((account) => (
+                            <Fragment key={account.id}>
                             <tr
-                              key={account.id}
                               className={cn(
                                 'group transition-colors duration-150 hover:bg-secondary/35',
                                 // Dim the text rather than the whole row: a
@@ -919,7 +878,7 @@ export default function ChartOfAccountsManager() {
                                     disabled={!canWrite}
                                     title={lockedTitle}
                                   >
-                                    <PencilIcon className="h-3.5 w-3.5" />
+                                    <PencilIcon className="h-4 w-4" />
                                   </Button>
                                   {!account.is_system_account && (
                                     <Button
@@ -940,6 +899,14 @@ export default function ChartOfAccountsManager() {
                                 </span>
                               </td>
                             </tr>
+                            {failureFor(account.account_number) && (
+                              <tr>
+                                <td colSpan={7} className="px-2 pb-2">
+                                  <RowFailure>{failureFor(account.account_number)}</RowFailure>
+                                </td>
+                              </tr>
+                            )}
+                            </Fragment>
                           ))}
                       </Fragment>
                     )
@@ -1000,8 +967,8 @@ export default function ChartOfAccountsManager() {
                           {bandRow(classNum, open, () => toggleCatalogClass(classNum), 5)}
                           {open &&
                             classAccounts.map((account) => (
+                              <Fragment key={account.account_number}>
                               <tr
-                                key={account.account_number}
                                 className="group transition-colors duration-150 hover:bg-secondary/35"
                               >
                                 <td className={cn(TD_CLASS, 'whitespace-nowrap tabular-nums')}>
@@ -1051,6 +1018,14 @@ export default function ChartOfAccountsManager() {
                                   )}
                                 </td>
                               </tr>
+                              {failureFor(account.account_number) && (
+                                <tr>
+                                  <td colSpan={5} className="px-2 pb-2">
+                                    <RowFailure>{failureFor(account.account_number)}</RowFailure>
+                                  </td>
+                                </tr>
+                              )}
+                              </Fragment>
                             ))}
                         </Fragment>
                       )

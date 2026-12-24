@@ -1,6 +1,7 @@
 'use client'
 
 import Link from 'next/link'
+import { usePathname } from 'next/navigation'
 import { useState, type ReactNode } from 'react'
 import { useTranslations } from 'next-intl'
 import { BankTiles } from '@/components/bank-feed/BankTiles'
@@ -11,7 +12,9 @@ import { readsAutomatically, summarizeMailboxes, type MailConnectionsView } from
 import { useMailConnections } from '@/components/extensions/general/use-mail-connections'
 import { IntakeAddressRow, type DoorRowFrameProps } from '@/components/inkorg/AddMailboxDialog'
 import { DoorMark } from '@/components/inkorg/door-icon'
+import { AttnLine } from '@/components/ui/attn-line'
 import { Button } from '@/components/ui/button'
+import { QUIET_LINK_CLASS } from '@/components/ui/dry-table'
 import { StatusGlyph } from '@/components/ui/status-glyph'
 import { useCompany } from '@/contexts/CompanyContext'
 import { bankLogoUrl } from '@/lib/cash-accounts/bank-logos'
@@ -22,9 +25,9 @@ import { persistUiState } from '@/lib/ui-state/client'
 import { KallorSourcesProvider, useKallorSources } from './KallorSources'
 import { KallorTileFor } from './source-tiles'
 import { SOURCE_GRID_COMPACT_CLASS } from './SourceTile'
+import { KALLOR_HREF, cameFromForPage, withCameFrom } from '@/lib/navigation/came-from'
 
 /** Where the card's "Visa alla källor" leads: the gallery inside Att göra, where the card is. */
-const KALLOR_HREF = '/att-gora/kallor'
 
 /**
  * The first visit in the Inkorg: a block over the list, never a dialog, that
@@ -41,13 +44,13 @@ const KALLOR_HREF = '/att-gora/kallor'
  * mailboxes are read until they say the card is due: a company that has both
  * pays for nothing more.
  */
-export function KallorFirstRun({ closed }: { closed: boolean }) {
+export function KallorFirstRun({ closed, compact = false }: { closed: boolean; compact?: boolean }) {
   const [gone, setGone] = useState(closed)
   if (gone) return null
-  return <KallorFirstRunGate onClose={() => setGone(true)} />
+  return <KallorFirstRunGate onClose={() => setGone(true)} compact={compact} />
 }
 
-function KallorFirstRunGate({ onClose }: { onClose: () => void }) {
+function KallorFirstRunGate({ onClose, compact }: { onClose: () => void; compact: boolean }) {
   const { company, isSandbox, role } = useCompany()
   const openPayments = useOpenPaymentsAvailability()
   // Where this build connects no bank or no mailbox, that step asks nothing and counts as done.
@@ -59,6 +62,7 @@ function KallorFirstRunGate({ onClose }: { onClose: () => void }) {
   const hasMailbox = !hasMail ? true : mail.loading ? null : mail.view ? mail.view.connections.length > 0 : null
   if (!firstRunDue({ canWrite: role !== 'viewer', sandbox: isSandbox, closed: false, hasBank, hasMailbox })) return null
   return (
+    <KallorFirstRunFrame compact={compact} hasBank={hasBank === true} hasMailbox={hasMailbox === true} onClose={onClose}>
     <KallorSourcesProvider scope="first-run">
       <KallorFirstRunCard
         onClose={onClose}
@@ -69,6 +73,53 @@ function KallorFirstRunGate({ onClose }: { onClose: () => void }) {
         mailView={mail.view}
       />
     </KallorSourcesProvider>
+    </KallorFirstRunFrame>
+  )
+}
+
+/**
+ * Where the Inkorg already holds work, the card is one line over it, not a
+ * screen in front of it: the steps' progress and "Visa stegen", which opens
+ * the card, and "Klart för nu". Where the Inkorg is empty the card is the
+ * page, and shows whole from the start.
+ */
+function KallorFirstRunFrame({
+  compact,
+  hasBank,
+  hasMailbox,
+  onClose,
+  children,
+}: {
+  compact: boolean
+  hasBank: boolean
+  hasMailbox: boolean
+  onClose: () => void
+  children: ReactNode
+}) {
+  const t = useTranslations('kallor')
+  const { company } = useCompany()
+  const [open, setOpen] = useState(!compact)
+  if (open) return <>{children}</>
+  const progress = firstRunProgress({ hasBank, hasMailbox })
+  function close() {
+    onClose()
+    if (company?.id) persistUiState({ kallor_intro_closed: { [company.id]: new Date().toISOString() } })
+  }
+  return (
+    <AttnLine
+      tone="info"
+      action={{ label: t('first_run_show'), onClick: () => setOpen(true) }}
+      trailing={
+        <span className="print:hidden">
+          {' · '}
+          <button type="button" onClick={close} className={QUIET_LINK_CLASS}>
+            {t('first_run_close')}
+          </button>
+        </span>
+      }
+    >
+      {t('first_run_line_compact', { done: progress.done, of: progress.of })}
+    </AttnLine>
   )
 }
 
@@ -213,6 +264,7 @@ function BankWordmark({ name }: { name: string | null }) {
  */
 function FirstRunBankTiles() {
   const t = useTranslations('kallor')
+  const pathname = usePathname()
   const { bank, canWrite } = useKallorSources()
   const inPlace = bank.openPayments.status === 'available' && canWrite
   return (
@@ -221,7 +273,7 @@ function FirstRunBankTiles() {
       bankLabel={(choice) => t('first_run_bank_connect', { bank: choice.name })}
       otherLabel={t('first_run_bank_other')}
       onPick={inPlace ? (choice) => (choice ? bank.flow.open('new', chosenBankOptions(choice, bank.openPayments.banks)) : bank.flow.open('new')) : undefined}
-      href="/settings/banking"
+      href={withCameFrom('/settings/banking', cameFromForPage(pathname))}
       className="max-w-[520px] grid-cols-2 sm:grid-cols-3"
     />
   )

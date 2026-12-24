@@ -10,6 +10,7 @@ import { companyOrgNumber } from '@/lib/company/org-number'
 import type { OperationContext, OperationOutcome } from '@/lib/operations/types'
 import {
   getPaymentInitiationProvider,
+  getPaymentInitiationProviderById,
   PaymentProviderError,
   type PaymentInitiationProvider,
   type PaymentPartyContext,
@@ -54,12 +55,15 @@ async function openAvailability(ctx: OperationContext): Promise<{ availability: 
     availability: { available: false, reason, provider: null, accounts: [], signer_known: false, signer_remembered: false, cross_border: false },
     provider: null,
   })
-  if (!(await getPaymentInitiationProvider(ctx.companyId))) return unavailable('no_provider')
+  const defaultProvider = await getPaymentInitiationProvider(ctx.companyId)
+  const native = !defaultProvider ? await getPaymentInitiationProviderById('northmill') : null
+  const preferred = native?.isAvailableFor(ctx.companyId) ? 'northmill' as const : undefined
+  if (!defaultProvider && !preferred) return unavailable('no_provider')
   // Sandbox before the plan: a demo visitor is refused, never upsold.
   if (await isSandboxCompany(ctx.supabase, ctx.companyId)) return unavailable('sandbox')
-  const door = await openPaymentsDoor(ctx)
+  const door = await openPaymentsDoor(ctx, preferred)
   if (!door.ok) return unavailable(door.reason)
-  const accounts = await withOwnerSigns(ctx, await readPaymentAccounts(ctx.supabase, ctx.companyId))
+  const accounts = await withOwnerSigns(ctx, await readPaymentAccounts(ctx.supabase, ctx.companyId, door.provider.id))
   const signerSource = await signerSourceOnFile(ctx.userId, ctx.companyId)
   return {
     availability: {
@@ -89,7 +93,9 @@ async function openAvailability(ctx: OperationContext): Promise<{ availability: 
  * Anywhere else nothing is read and the accounts are returned as they are.
  */
 export async function withOwnerSigns(ctx: Pick<OperationContext, 'supabase' | 'companyId' | 'userId' | 'log'>, accounts: PayableAccount[]): Promise<PayableAccount[]> {
-  if (!accounts.some((account) => ownerSignsAccount(account.account_context))) return accounts
+  // A Northmill account signs with the bank's own BankID login, never through the connector.
+  const ownerSigns = (account: PayableAccount) => account.provider !== 'northmill' && ownerSignsAccount(account.account_context)
+  if (!accounts.some(ownerSigns)) return accounts
   let ownerKey: string | null
   let certain: string | null
   try {
@@ -102,7 +108,7 @@ export async function withOwnerSigns(ctx: Pick<OperationContext, 'supabase' | 'c
   }
   if (!ownerKey) return accounts
   return accounts.map((account) =>
-    ownerSignsAccount(account.account_context) ? { ...account, owner_must_sign: true as const, ...(certain ? { owner_signs: true as const } : {}) } : account,
+    ownerSigns(account) ? { ...account, owner_must_sign: true as const, ...(certain ? { owner_signs: true as const } : {}) } : account,
   )
 }
 
@@ -127,7 +133,7 @@ export interface PaymentsReadinessView extends PaymentsAvailability {
 export async function getPaymentsReadiness(ctx: OperationContext): Promise<PaymentsReadinessView> {
   const { availability, provider } = await openAvailability(ctx)
   let verification: CompanyVerificationView | null = null
-  if (provider) {
+  if (provider && provider.id !== 'northmill') {
     try {
       const outcome = await readCompanyVerification(ctx, provider)
       if (outcome.ok && !outcome.dryRun) verification = outcome.data
@@ -180,11 +186,23 @@ function toView(record: VerificationRecord | null, now: Date): CompanyVerificati
   }
 }
 
-function providerFailure(error: unknown): Extract<OperationOutcome<never>, { ok: false }> {
+/**
+ * A provider failure on the verification. No payment is involved, so a
+ * refusal carries its own sentence: the registry's for this code says that
+ * the bank did not accept the payment.
+ */
+function verificationFailure(error: unknown): Extract<OperationOutcome<never>, { ok: false }> {
   const retryable = error instanceof PaymentProviderError && error.retryable
   // The provider's own code, as on the signing doors: the log line names it.
   const providerCode = error instanceof PaymentProviderError ? error.code : 'UNEXPECTED_ERROR'
-  return { ok: false, code: retryable ? 'PAYMENT_PROVIDER_UNAVAILABLE' : 'PAYMENT_PROVIDER_REFUSED', details: { provider_code: providerCode } }
+  if (retryable) return { ok: false, code: 'PAYMENT_PROVIDER_UNAVAILABLE', details: { provider_code: providerCode } }
+  return {
+    ok: false,
+    code: 'PAYMENT_PROVIDER_REFUSED',
+    details: { provider_code: providerCode },
+    messageSv: 'Betalningsleverantören godtog inte förfrågan om företagets verifiering. Kontrollera organisationsnumret under Inställningar → Företagsuppgifter. Stämmer det, kontakta supporten.',
+    messageEn: 'The payment provider did not accept the request for the company\'s verification. Check the organisation number under Settings → Company details. If it is correct, contact support.',
+  }
 }
 
 /**
@@ -247,7 +265,7 @@ async function readCompanyVerification(
   try {
     answer = await provider.getCompanyVerification(party)
   } catch (error) {
-    if (!record) return providerFailure(error)
+    if (!record) return verificationFailure(error)
     ctx.log.warn('payments verification not refreshed; answering the stored record', {
       code: error instanceof PaymentProviderError ? error.code : 'UNEXPECTED_ERROR',
     })
@@ -314,7 +332,7 @@ export async function startCompanyPaymentVerification(
   try {
     url = (await provider.startCompanyVerification(party)).url
   } catch (error) {
-    return providerFailure(error)
+    return verificationFailure(error)
   }
   // The form exists at the provider now: the person gets its link even when
   // the record cannot be read or written, and the state is derived from the

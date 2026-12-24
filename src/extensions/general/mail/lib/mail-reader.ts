@@ -51,7 +51,10 @@
  *      was handled is left out without a fetch.
  *
  * Bounds: at most MAX_LISTED_PER_MAILBOX messages per mailbox per run, small
- * pages, and no step started that could run past the run's deadline. Connect
+ * pages, and no step started that could run past the run's deadline. A
+ * mailbox that catches up (from the oldest open fiscal year) reads its new
+ * mail first and one catch-up page after it, at most MAX_CATCH_UPS of them
+ * under way at once, so new mail never waits behind a catch-up. Connect
  * answers CONNECTOR_RATE_LIMITED both for one mailbox's own budget (a few
  * calls a minute) and for the whole key: the first waits that mailbox out
  * and the run goes on; KEY_LIMITED_AFTER refusals in a row, with no call
@@ -78,6 +81,7 @@ import {
 } from '@accounted/connect-contract'
 import { ConnectorCallError } from '@/lib/connect/instance/connector-fetch'
 import { addDaysIso, stockholmWallTimeToUtc, todayIsoStockholm } from '@/lib/dates/iso'
+import { ISO_DATE_RE } from '@/lib/invariants/iso-date'
 import { recordArrival } from '@/lib/intake/arrivals'
 import {
   FILE_RECEIVED_MAIL_SERVICE,
@@ -104,13 +108,17 @@ import {
   claimMailbox,
   companyOwnerId,
   companyOwnerIds,
+  completeBackfill,
   forgetReadPosition,
+  oldestOpenFiscalYearStart,
+  startBackfill,
   handledMessageIds,
   listAllReadableMailboxes,
   listReadableMailboxes,
   recordReadFailure,
   recordReadWait,
   releaseMailbox,
+  saveNewMailRead,
   saveReadPosition,
   type ReadableMailbox,
   type ReaderCompanies,
@@ -129,11 +137,38 @@ export const PAGE_LIMIT = 25
 /** Messages listed per mailbox per run, chosen or not; the rest wait for the next run. */
 export const MAX_LISTED_PER_MAILBOX = 100
 /** `messages` calls per mailbox per run: the pages, a token refresh's retry and a cursor restart. Bounds a run of empty pages too. */
-const MAX_CALLS_PER_MAILBOX = Math.ceil(MAX_LISTED_PER_MAILBOX / PAGE_LIMIT) + 2
 /** Runs a chosen mail is tried in before it is recorded as not filed and passed. */
 export const MAX_ATTEMPTS = 3
-/** The first read starts this many days back. */
+/** The first read starts this many days back, at the least: the catch-up starts at the oldest open fiscal year (backfillSince). */
 export const FIRST_READ_LOOKBACK_DAYS = 30
+/**
+ * The furthest back the catch-up reads: eighteen months, the longest a
+ * fiscal year may run (BFL 3 kap), so the oldest open year is read whole and
+ * an old year left open by mistake does not send the reader years back.
+ */
+export const BACKFILL_MAX_DAYS = 548
+/**
+ * Catch-ups under way at once, and moved on in one run, at most. The others
+ * wait their turn (a catch-up begins only while fewer are under way, one in
+ * a paused mailbox not counted), so the catch-ups of many new mailboxes never
+ * take the run's time, or the AI's pace, from every mailbox's new mail.
+ */
+export const MAX_CATCH_UPS = 10
+/**
+ * Messages a catch-up lists in one run: one page. Connect gives a mailbox a
+ * few calls a minute (CONNECT_MAIL_RPM_BUDGET, 3), and the new mail pass
+ * takes its share first.
+ */
+export const CATCH_UP_LISTED_PER_RUN = PAGE_LIMIT
+/**
+ * While a mailbox catches up, its own stream is the catch-up, and new mail
+ * would wait behind it. So each read first lists the mail of this many days,
+ * newest first, from a listing of its own (ReadPass new_mail), and the
+ * catch-up moves on only after it.
+ */
+export const NEW_MAIL_DAYS = 2
+/** Messages the new mail pass lists: the newest page. */
+export const NEW_MAIL_LISTED = PAGE_LIMIT
 /** After Connect refused the cursor, the read starts again this many days before the newest mail filed. */
 export const CURSOR_RESTART_MARGIN_DAYS = 2
 /** The wait after a rate limit that named no Retry-After: one cron interval. */
@@ -145,8 +180,13 @@ export const DEFAULT_RATE_LIMIT_WAIT_SECONDS = 15 * 60
  * every other mailbox would meet too.
  */
 export const KEY_LIMITED_AFTER = 2
-/** How long a mailbox Connect cannot read for us (another account's token, no mailbox) is left before it is tried again. */
-export const READER_PAUSE_MS = 24 * 60 * 60 * 1000
+/**
+ * How long a mailbox Connect cannot read for us (another account's token, no
+ * mailbox) is left before it is tried again. An hour: the refusal may be a
+ * passing fault at the provider, and one that stands costs a call an hour,
+ * fewer than a mailbox that is read.
+ */
+export const READER_PAUSE_MS = 60 * 60 * 1000
 /**
  * The Inkorg quota (lib/rate-limits/inbox.ts: 30 a minute, 500 a day, per
  * company) is shared with uploads, the intake address and WhatsApp. The reader
@@ -306,6 +346,24 @@ export function readSince(anchor: string | null, now: number): string {
   if (anchor) return addDaysIso(todayIsoStockholm(new Date(anchor)), -CURSOR_RESTART_MARGIN_DAYS)
   return addDaysIso(todayIsoStockholm(new Date(now)), -FIRST_READ_LOOKBACK_DAYS)
 }
+
+/**
+ * The first day the catch-up reads a mailbox from: the start of the
+ * company's oldest open fiscal year, so the books being kept get the
+ * invoices, receipts and letters of the whole year, not only of the last
+ * month. Never further back than BACKFILL_MAX_DAYS, never later than
+ * FIRST_READ_LOOKBACK_DAYS back (a year that began this week still reads a
+ * month), and FIRST_READ_LOOKBACK_DAYS back when no year is open.
+ */
+export function backfillSince(fiscalYearStart: string | null, now: number): string {
+  const today = todayIsoStockholm(new Date(now))
+  const latest = addDaysIso(today, -FIRST_READ_LOOKBACK_DAYS)
+  if (!fiscalYearStart || !ISO_DATE_RE.test(fiscalYearStart)) return latest
+  const earliest = addDaysIso(today, -BACKFILL_MAX_DAYS)
+  if (fiscalYearStart < earliest) return earliest
+  return fiscalYearStart < latest ? fiscalYearStart : latest
+}
+
 
 /** The later of two instants, either missing. */
 function later(a: string | null, b: string | null): string | null {
@@ -523,15 +581,27 @@ export async function runMailReader(run: MailReaderRun, deps: MailReaderDeps = {
   const quotaShort = new Set<string>()
   // Connect's rate-limit refusals since a call was last answered (KEY_LIMITED_AFTER).
   const pace = { limitedInARow: 0 }
+  const waitsPast = (mailbox: ReadableMailbox, at: number): boolean => mailbox.nextReadAt !== null && Date.parse(mailbox.nextReadAt) > at
+  // Catch-ups: under way now (begun, not done, and not waiting past the next run, as in a paused mailbox), and moved on
+  // this run (MAX_CATCH_UPS). A push names only some mailboxes, so only a run over every mailbox, which sees them all, begins one.
+  const nextRun = now() + DEFAULT_RATE_LIMIT_WAIT_SECONDS * 1000
+  let catchUpsUnderWay = queue.filter((q) => catchUpOf(q.mailbox) === 'running' && !waitsPast(q.mailbox, nextRun)).length
+  let catchUpsMoved = 0
 
   for (const { companyId, ownerId, mailbox } of queue) {
     // A page call is the longest step; none is started that could outlive the run.
     if (timeLeft() < MAIL_TIMEOUT_MS.messages) break
-    if (fallback !== null && leftToPush(mailbox, fallback, now())) {
+    const catchUp = catchUpOf(mailbox)
+    const catchUpTurn =
+      catchUpsMoved < MAX_CATCH_UPS &&
+      (catchUp === 'running' || (catchUp === 'due' && !run.mailboxIds && catchUpsUnderWay < MAX_CATCH_UPS))
+    // A mailbox on push has its new mail read as it comes; a run reads it only for its catch-up's turn.
+    const pushed = fallback !== null && leftToPush(mailbox, fallback, now())
+    if (pushed && !catchUpTurn) {
       summary.watched += 1
       continue
     }
-    if (quotaShort.has(companyId) || (mailbox.nextReadAt && Date.parse(mailbox.nextReadAt) > now())) {
+    if (quotaShort.has(companyId) || waitsPast(mailbox, now())) {
       summary.waiting += 1
       continue
     }
@@ -544,7 +614,7 @@ export async function runMailReader(run: MailReaderRun, deps: MailReaderDeps = {
         summary.held += 1
         continue
       }
-      stop = await readMailbox({
+      const read: MailboxRead = {
         ...run,
         companyId,
         ownerId,
@@ -559,7 +629,21 @@ export async function runMailReader(run: MailReaderRun, deps: MailReaderDeps = {
         quotaShort,
         pace,
         deps,
-      })
+      }
+      // New mail first. While a mailbox catches up its own stream is the catch-up: its newest mail is read
+      // from a listing of its own (unless push brings it), and the catch-up moves one page on only after
+      // it, on its turn, and while the mailbox's few calls a minute at Connect were not spent on new mail.
+      if (catchUp === 'done' || (catchUp === 'due' && !catchUpTurn)) {
+        stop = await readMailbox(read, { kind: 'stream', catchUp: false, maxListed: MAX_LISTED_PER_MAILBOX }, passOutcome())
+      } else {
+        const newMail = passOutcome()
+        if (catchUp === 'running' && !pushed) stop = await readMailbox(read, { kind: 'new_mail' }, newMail)
+        if (!stop && catchUpTurn && !newMail.held && !newMail.fetched && timeLeft() >= MAIL_TIMEOUT_MS.messages) {
+          catchUpsMoved += 1
+          if (catchUp === 'due') catchUpsUnderWay += 1
+          stop = await readMailbox(read, { kind: 'stream', catchUp: true, maxListed: CATCH_UP_LISTED_PER_RUN }, passOutcome())
+        }
+      }
     } catch (error) {
       // One mailbox's failure never costs the others their read.
       summary.errors += 1
@@ -612,10 +696,52 @@ function nextStockholmDay(now: number): number {
   return stockholmWallTimeToUtc(addDaysIso(todayIsoStockholm(new Date(now)), 1), '00:00').getTime()
 }
 
-/** One mailbox, while this run holds it. Answers the code that must stop the whole run, or null. */
-async function readMailbox(read: MailboxRead): Promise<string | null> {
+/**
+ * Where a mailbox's catch-up stands: done, running (its stream is the
+ * catch-up), or due (it has not begun: the next run with one to spare
+ * begins it).
+ */
+export function catchUpOf(mailbox: Pick<ReadableMailbox, 'backfillFrom' | 'backfillCompletedAt'>): 'done' | 'running' | 'due' {
+  if (mailbox.backfillCompletedAt !== null) return 'done'
+  return mailbox.backfillFrom !== null ? 'running' : 'due'
+}
+
+/** How a pass ended: on a failure or wait it recorded (nothing more is read this run), and whether it fetched copies. */
+interface PassOutcome {
+  held: boolean
+  fetched: boolean
+}
+const passOutcome = (): PassOutcome => ({ held: false, fetched: false })
+
+/** What one read of a mailbox does. */
+type ReadPass =
+  /**
+   * The mailbox's own stream, from its stored cursor: its catch-up while one
+   * runs (catchUp: begin one when it is due), else its new mail. Its
+   * position is stored page by page.
+   */
+  | { kind: 'stream'; catchUp: boolean; maxListed: number }
+  /**
+   * While a catch-up runs: the newest mail, NEW_MAIL_DAYS back, from a
+   * listing of its own. Nothing of it is stored: the stream's cursor, its
+   * held answer and their failures stay the catch-up's. What it files the
+   * catch-up later leaves out, as any mail already handled.
+   */
+  | { kind: 'new_mail' }
+
+/**
+ * One mailbox, while this run holds it, one pass (ReadPass). Answers the code
+ * that must stop the whole run, or null, and how the pass ended in `outcome`.
+ */
+async function readMailbox(read: MailboxRead, pass: ReadPass, outcome: PassOutcome): Promise<string | null> {
   const { service, companyId, mailbox, summary, log, now } = read
   const { connection } = mailbox
+  const newMail = pass.kind === 'new_mail'
+  const maxListed = newMail ? NEW_MAIL_LISTED : pass.maxListed
+  // The new mail and a catch-up read one page a run, short or not: the mailbox's calls at Connect are few.
+  const onePage = newMail || pass.catchUp
+  // A page call per page, and room for one token refresh and one restart.
+  const maxCalls = Math.ceil(maxListed / PAGE_LIMIT) + 2
   // The running state, written with every record.
   let failures = { ...mailbox.failures }
   let newestFiledAt = mailbox.newestFiledAt
@@ -623,9 +749,16 @@ async function readMailbox(read: MailboxRead): Promise<string | null> {
   // mail the hunt met first keeps the hunt's arrival, so this is how a
   // re-read of the same answer knows not to file it again.
   let pageFiled = [...mailbox.pageFiled]
-  const fail = (code: string, nextReadAt: number | null = null, onlyForGrant?: string) =>
-    recordReadFailure(service, connection, { code, now: now(), nextReadAt, failures, newestFiledAt, pageFiled, onlyForGrant })
-  const wait = (nextReadAt: number | null) => recordReadWait(service, connection, { nextReadAt, failures, newestFiledAt, pageFiled })
+  // The new mail pass keeps nothing of its own answers: what is written is the stream's, as it was.
+  const held = () => (newMail ? { failures: mailbox.failures, pageFiled: mailbox.pageFiled } : { failures, pageFiled })
+  const fail = (code: string, nextReadAt: number | null = null, onlyForGrant?: string) => {
+    outcome.held = true
+    return recordReadFailure(service, connection, { code, now: now(), nextReadAt, ...held(), newestFiledAt, onlyForGrant })
+  }
+  const wait = (nextReadAt: number | null) => {
+    outcome.held = true
+    return recordReadWait(service, connection, { nextReadAt, ...held(), newestFiledAt })
+  }
 
   const firstToken = await read.accessToken(service, connection, {})
   if (!firstToken) {
@@ -636,8 +769,25 @@ async function readMailbox(read: MailboxRead): Promise<string | null> {
   }
   let token: string = firstToken
 
-  let cursor = mailbox.cursor
-  let since: string | null = cursor ? null : readSince(newestFiledAt ?? mailbox.lastReadAt, now())
+  let cursor = newMail ? null : mailbox.cursor
+  // The catch-up: a mailbox is read once from the start of the oldest open fiscal year (backfillSince),
+  // a new one from its first read, one read before the catch-up existed from its next read. It begins
+  // with its cursor let go, keeps its own first day through a cursor restart, and ends where Connect
+  // says no more mail waits. Only a stream pass the run gave a catch-up to (runMailReader) moves it.
+  const backfilling = !newMail && pass.catchUp && mailbox.backfillCompletedAt === null
+  let backfillFrom = mailbox.backfillFrom
+  if (backfilling && backfillFrom === null) {
+    const from = backfillSince(await oldestOpenFiscalYearStart(service, companyId), now())
+    if (await startBackfill(service, connection, from)) {
+      backfillFrom = from
+      cursor = null
+      failures = {}
+      pageFiled = []
+    }
+  }
+  const firstDay = (): string =>
+    backfilling && backfillFrom !== null ? backfillFrom : readSince(newestFiledAt ?? mailbox.lastReadAt, now())
+  let since: string | null = newMail ? addDaysIso(todayIsoStockholm(new Date(now())), -NEW_MAIL_DAYS) : cursor ? null : firstDay()
   let refreshed = false
   let restarted = false
   let listed = 0
@@ -648,6 +798,7 @@ async function readMailbox(read: MailboxRead): Promise<string | null> {
 
   /** Connect's copies of these mails, refreshing the token once when Connect says it was refused, as a listing does. */
   const fetchCopies = async (ids: string[]): Promise<(MailFetchResponse & { ok: true }) | { ok: false; code: string; retryAfterSeconds: number | null }> => {
+    outcome.fetched = true
     for (;;) {
       try {
         const answer = await fetchMailCopies(companyId, token, { mailbox: connection.id, provider: 'gmail', ids }, read.deps.connect)
@@ -668,9 +819,9 @@ async function readMailbox(read: MailboxRead): Promise<string | null> {
     }
   }
 
-  while (listed < MAX_LISTED_PER_MAILBOX && calls < MAX_CALLS_PER_MAILBOX && read.timeLeft() >= MAIL_TIMEOUT_MS.messages) {
+  while (listed < maxListed && calls < maxCalls && read.timeLeft() >= MAIL_TIMEOUT_MS.messages) {
     calls += 1
-    const limit = Math.min(PAGE_LIMIT, MAX_LISTED_PER_MAILBOX - listed)
+    const limit = Math.min(PAGE_LIMIT, maxListed - listed)
     const request: MailMessagesRequest = cursor
       ? { mailbox: connection.id, provider: 'gmail', cursor, limit }
       : { mailbox: connection.id, provider: 'gmail', since, limit }
@@ -704,11 +855,13 @@ async function readMailbox(read: MailboxRead): Promise<string | null> {
         await fail(code, now() + READER_PAUSE_MS, connection.encrypted_refresh_token)
         return null
       }
+      // The new mail pass's own listing stops there: the next read lists afresh.
+      if (code === 'CONNECTOR_MAIL_CURSOR_INVALID' && newMail) return null
       if (code === 'CONNECTOR_MAIL_CURSOR_INVALID' && cursor && !restarted) {
         restarted = true
         await forgetReadPosition(service, connection)
         cursor = null
-        since = readSince(newestFiledAt ?? mailbox.lastReadAt, now())
+        since = firstDay()
         continue
       }
       if (code === 'CONNECTOR_MAIL_PROVIDER_RATE_LIMITED' || code === 'CONNECTOR_RATE_LIMITED') {
@@ -892,12 +1045,22 @@ async function readMailbox(read: MailboxRead): Promise<string | null> {
       await wait(waitFrom.nextReadAt)
       return stopRun
     }
+    if (newMail) {
+      // One page, the newest. The mailbox was read now; its position stays the catch-up's.
+      await saveNewMailRead(service, connection, { now: now(), newestFiledAt })
+      break
+    }
     await saveReadPosition(service, connection, { cursor: page.nextCursor, now: now(), newestFiledAt })
     failures = {}
     pageFiled = []
     cursor = page.nextCursor
     since = null
-    if (!page.more) break
+    if (!page.more) {
+      // The catch-up reached the newest mail: from here only what is new is read.
+      if (backfilling && backfillFrom !== null) await completeBackfill(service, connection, now())
+      break
+    }
+    if (onePage) break
   }
   return null
 }
@@ -983,7 +1146,8 @@ async function fileMessage(read: MailboxRead, message: MailMessage, copy: MailCo
       // The mailbox's own record of the message: Gmail's id and when Gmail received it.
       mail: { ...received.mail, provider: 'gmail', providerRef: message.id, receivedAt: message.receivedAt },
       dedupeKey: message.id,
-      door: MAILBOX_READER_DOOR,
+      // The mailbox it came out of goes with each item: a company with several sees which one.
+      door: { ...MAILBOX_READER_DOOR, mailbox: read.mailbox.connection.email_address },
       targets: [{ companyId, userId: ownerId, inboxId: null, tags: [], unknownTagCount: 0, kindHint: null, tagConflict: false }],
       // The cursor is not moved past a mail handed back, so it is read again.
       mayHandBack: () => true,

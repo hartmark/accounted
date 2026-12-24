@@ -12,7 +12,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { formatCurrency } from '@/lib/utils'
+import { formatCurrency, intlDateLocale } from '@/lib/utils'
 import {
   accrualCoversOnlyInvoiceMonth,
   computeInstallmentAmounts,
@@ -247,7 +247,7 @@ export default function AccrualPeriodControl({
             onClick={onRemove}
             aria-label={t('remove_aria')}
           >
-            <XMarkIcon className="h-3.5 w-3.5 text-muted-foreground" />
+            <XMarkIcon className="h-4 w-4 text-muted-foreground" />
           </Button>
         </div>
       </div>
@@ -313,7 +313,7 @@ export default function AccrualPeriodControl({
       )}
       {showMaterialityHint && (
         <p className="text-xs text-muted-foreground">
-          {t(materialityHintKey, { amount: new Intl.NumberFormat(locale === 'en' ? 'en-US' : 'sv-SE').format(thresholdSek ?? 0) })}
+          {t(materialityHintKey, { amount: formatCurrency(thresholdSek ?? 0) })}
         </p>
       )}
     </div>
@@ -324,7 +324,7 @@ export default function AccrualPeriodControl({
 export function formatPeriodMonth(date: string, locale: string): string {
   const year = Number(date.slice(0, 4))
   const month = Number(date.slice(5, 7))
-  return new Intl.DateTimeFormat(locale === 'en' ? 'en-US' : 'sv-SE', {
+  return new Intl.DateTimeFormat(intlDateLocale(locale), {
     month: 'long',
     year: 'numeric',
     timeZone: 'UTC',

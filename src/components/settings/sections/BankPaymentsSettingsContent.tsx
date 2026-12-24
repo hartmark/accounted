@@ -1,8 +1,10 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import Link from 'next/link'
 import { useLocale, useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
+import { RowFailure } from '@/components/ui/row-failure'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState, LoadError } from '@/components/ui/empty-state'
 import { SupportLink } from '@/components/ui/support-link'
@@ -10,8 +12,12 @@ import { UpgradeNote } from '@/components/billing/UpgradeNote'
 import { BankMark } from '@/components/banks/BankMark'
 import { useToast } from '@/components/ui/use-toast'
 import { SettingsLoadingSkeleton } from '@/components/settings/SettingsLoadingSkeleton'
+import { SettingsFormWrapper } from '@/components/settings/SettingsFormWrapper'
+import { SwedbankFileIdsSettings, swedbankFileIdUpdates } from '@/components/settings/SwedbankFileIdsSettings'
+import { NordeaSignerIdSettings, nordeaSignerIdUpdates } from '@/components/settings/NordeaSignerIdSettings'
+import { useSettings } from '@/components/settings/useSettings'
 import {
-  SettingsBackLink,
+  KallorBackLink,
   SettingsGroup,
   SettingsRow,
   SettingsRowEnd,
@@ -36,23 +42,31 @@ import { useDecidesUsageCharge } from '@/components/settings/use-decides-usage-c
 import { BuyPaymentPacksDialog, RequestMorePaymentsDialog, usePaymentPacks } from '@/components/payments/BankPaymentsAllowance'
 import { useFormat } from '@/lib/hooks/use-format'
 import { QUIET_LINK_CLASS } from '@/components/ui/dry-table'
+import { paysWithoutVerification } from '@/lib/payments/orders/readiness'
 import { NEEDS_LINK_STATES } from '@/lib/payments/orders/verification-state'
-import { formatCurrency } from '@/lib/utils'
+import { formatCurrency, formatMonth, formatTime } from '@/lib/utils'
+import { BANK_ACCOUNTS_HOME_HREF } from '@/lib/cash-accounts/home'
+import type { CompanySettings } from '@/types'
 
 /**
- * Kopplingar → Betalningar via banken: whether the payment provider has
+ * Källor → Betalningar via banken: whether the payment provider has
  * verified the company (know your customer, done once with BankID by a
  * signatory), this month's bank payments against the monthly cap (with
  * Begär fler betalningar), and which of the company's accounts a payment can
- * leave from. Shown only for companies where bank payments are switched on.
+ * leave from, for companies where bank payments are switched on. Below them,
+ * for every company, the bank's own ids that payment files (pain.001 for
+ * suppliers, salaries and tax) must carry: the one place they are edited.
  */
 export function BankPaymentsSettingsContent() {
   const t = useTranslations('settings_bank_payments')
+  const tAccounts = useTranslations('accounts_v2')
   const tNav = useTranslations('settings_nav')
   const tIntro = useTranslations('settings_intro')
   const locale = useLocale() as ErrorLocale
   const { toast } = useToast()
   const { canWrite } = useCanWrite()
+  // For the payment-file ids at the foot of the page.
+  const { settings, updateSettings } = useSettings()
 
   const [availability, setAvailability] = useState<PaymentsAvailability | null>(null)
   // The availability read failed. message: the server's sentence for a 4xx
@@ -66,6 +80,8 @@ export function BankPaymentsSettingsContent() {
   const [checkedAt, setCheckedAt] = useState<Date | null>(null)
   const [usage, setUsage] = useState<BankPaymentsUsage | null>(null)
   const [busy, setBusy] = useState(false)
+  // A verification that could not start says so under its row (RowFailure), never in a toast.
+  const [verificationFailure, setVerificationFailure] = useState<string | null>(null)
   const [refreshing, setRefreshing] = useState(false)
   const [requesting, setRequesting] = useState(false)
   const [buying, setBuying] = useState(false)
@@ -141,6 +157,7 @@ export function BankPaymentsSettingsContent() {
   }
 
   async function startVerification() {
+    setVerificationFailure(null)
     setBusy(true)
     try {
       const started = await startCompanyVerification()
@@ -151,21 +168,24 @@ export function BankPaymentsSettingsContent() {
       toast({ title: t('verification_started_title'), description: t('verification_started') })
     } catch (error) {
       const body = error instanceof PaymentsClientError ? error.body : null
-      toast({ title: t('verification_failed_title'), description: getErrorMessage(body, { locale }), variant: 'destructive' })
+      setVerificationFailure(`${t('verification_failed_title')}: ${getErrorMessage(body, { locale })}`)
     } finally {
       setBusy(false)
     }
   }
 
+  const verified = verification !== null && verification !== 'failed' && verification.state === 'valid'
+  // No account the company pays from waits for the verification (lib/payments/orders/readiness): none is asked for.
+  const notNeeded = !verified && paysWithoutVerification(availability?.accounts ?? [])
   const verificationText = (() => {
     if (verification === null) return null
+    if (notNeeded) return t('verification_not_needed')
     if (verification === 'failed') return t('verification_unknown')
     return <VerificationStateText verification={verification} />
   })()
-  const verified = verification !== null && verification !== 'failed' && verification.state === 'valid'
   // A new form is offered when none is out: first time, a dead link, or a renewal.
-  const canStart = verification !== null && verification !== 'failed' && NEEDS_LINK_STATES.has(verification.state)
-  const usageMonth = usage ? new Date(`${usage.period}-15T12:00:00Z`).toLocaleDateString(locale, { month: 'long' }) : ''
+  const canStart = !notNeeded && verification !== null && verification !== 'failed' && NEEDS_LINK_STATES.has(verification.state)
+  const usageMonth = usage ? formatMonth(`${usage.period}-15`, locale) : ''
   // The cap is hard: at it, no bank payment goes out this month until it is raised.
   // While extra payments are billed it is the safety ceiling, not what is included.
   const { decidesBankPayments } = useDecidesUsageCharge(usage?.byra_name)
@@ -177,12 +197,12 @@ export function BankPaymentsSettingsContent() {
   const moreLabel = offered && decidesBankPayments ? t('open_more') : canBuy ? t('buy_more') : t('request_more')
   const askOrBuy = () => (canBuy ? setBuying(true) : setRequesting(true))
   const checkedAtText = checkedAt
-    ? t('checked_at', { time: checkedAt.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' }) })
+    ? t('checked_at', { time: formatTime(checkedAt) })
     : null
 
   return (
     <div>
-      <SettingsBackLink href="/settings/connections" label={tNav('connections')} />
+      <KallorBackLink />
       <SettingsSectionHeader title={tNav('bank_payments')} intro={tIntro('bank_payments')} />
 
       {availabilityError ? (
@@ -215,7 +235,7 @@ export function BankPaymentsSettingsContent() {
           <SettingsGroup label={t('group_verification')} help={t('verification_help')}>
             <SettingsRow label={t('verification_label')}>
               {verificationText ? (
-                <SettingsRowNote className={verified ? 'text-foreground' : 'text-attn'}>
+                <SettingsRowNote className={verified || notNeeded ? 'text-foreground' : 'text-attn'}>
                   {verificationText}
                   {checkedAtText ? <span className="text-muted-foreground">, {checkedAtText}</span> : null}
                 </SettingsRowNote>
@@ -237,6 +257,7 @@ export function BankPaymentsSettingsContent() {
                   <span role="alert">{t('refresh_failed', { reason: refreshError })}</span>
                 </SettingsRowNote>
               )}
+              <RowFailure className="basis-full">{verificationFailure}</RowFailure>
             </SettingsRow>
           </SettingsGroup>
 
@@ -335,9 +356,46 @@ export function BankPaymentsSettingsContent() {
                 </SettingsRow>
               ))
             )}
+            {/* The accounts are shown here and changed in their one home. */}
+            <div className="flex justify-end px-1 py-3">
+              <Link href={BANK_ACCOUNTS_HOME_HREF} className={QUIET_LINK_CLASS}>
+                {tAccounts('manage_link')}
+              </Link>
+            </div>
           </SettingsGroup>
         </>
       )}
+
+      {/* Outside the availability above: a payment file is uploaded in the
+          internet bank, so its ids are asked for whether or not payments via
+          the bank are switched on. Each group gates itself (owner or admin of
+          a company at that bank, or ids already saved). */}
+      {settings && <PaymentFileIdsForm settings={settings} onSaved={updateSettings} />}
     </div>
+  )
+}
+
+/**
+ * Swedbank's and Nordea's ids for payment files, with the save bar of their
+ * own: the only fields on the page that save to PUT /api/settings.
+ */
+function PaymentFileIdsForm({
+  settings,
+  onSaved,
+}: {
+  settings: CompanySettings
+  onSaved: (updates: Partial<CompanySettings>) => void
+}) {
+  function handleSave(formData: FormData) {
+    return {
+      updates: { ...swedbankFileIdUpdates(formData, settings), ...nordeaSignerIdUpdates(formData, settings) },
+      onSuccess: (data: Record<string, unknown>) => onSaved(data as Partial<CompanySettings>),
+    }
+  }
+  return (
+    <SettingsFormWrapper onSave={handleSave}>
+      <SwedbankFileIdsSettings settings={settings} />
+      <NordeaSignerIdSettings settings={settings} />
+    </SettingsFormWrapper>
   )
 }

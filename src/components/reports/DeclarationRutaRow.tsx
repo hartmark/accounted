@@ -1,9 +1,10 @@
 'use client'
 
-import { useId, useState } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import { useTranslations } from 'next-intl'
 import { ChevronDownIcon, ChevronRightIcon } from '@/components/icons'
 import { AccountNumber } from '@/components/ui/account-number'
+import { cn, formatCurrency } from '@/lib/utils'
 
 export interface DeclarationAccountLine {
   accountNumber: string
@@ -19,7 +20,7 @@ export interface DeclarationAccountLine {
  */
 export function formatWholeKronor(n: number): string {
   // + 0 normalizes -0 (Math.trunc(-0.3) is -0, which sv-SE renders "−0").
-  return `${(Math.trunc(n) + 0).toLocaleString('sv-SE')} kr`
+  return formatCurrency(Math.trunc(n) + 0, 'SEK', { maximumFractionDigits: 0 })
 }
 
 /**
@@ -58,7 +59,7 @@ export function DeclarationRutaRow({
   return (
     <>
       <tr
-        className={`border-b ${hasAccounts ? 'cursor-pointer hover:bg-secondary/35 transition-colors' : ''}`}
+        className={`border-b-hairline ${hasAccounts ? 'cursor-pointer hover:bg-secondary/35 transition-colors' : ''}`}
         onClick={() => hasAccounts && setExpanded((v) => !v)}
       >
         <td className="py-2">
@@ -81,7 +82,7 @@ export function DeclarationRutaRow({
               )}
             </button>
           )}
-          <span className="font-mono text-xs bg-muted px-1 rounded-sm mr-2">{code}</span>
+          <RutaCode code={code} className="mr-2" />
           {label}
           {hasAccounts && (
             <span className="text-xs text-muted-foreground ml-2">
@@ -89,8 +90,7 @@ export function DeclarationRutaRow({
             </span>
           )}
         </td>
-        {/* translate="no": a translated page would keep a figure's old value once React updates it. */}
-        <td translate="no" className="py-2 text-right tabular-nums">{formatAmount(amount)}</td>
+        <DeclarationAmountCell>{formatAmount(amount)}</DeclarationAmountCell>
       </tr>
       {expanded && hasAccounts && (
         <tr id={panelId}>
@@ -107,7 +107,7 @@ export function DeclarationRutaRow({
                       />
                     </td>
                     <td className="py-1">{acc.accountName}</td>
-                    <td translate="no" className="py-1 text-right tabular-nums">
+                    <td translate="no" className="whitespace-nowrap py-1 pl-3 text-right tabular-nums">
                       {formatAmount(acc.amount)}
                     </td>
                   </tr>
@@ -118,5 +118,20 @@ export function DeclarationRutaRow({
         </tr>
       )}
     </>
+  )
+}
+
+/** A ruta's code as the form prints it. */
+export function RutaCode({ code, className }: { code: string; className?: string }) {
+  return <span className={cn('rounded-sm bg-muted px-1 font-mono text-xs', className)}>{code}</span>
+}
+
+/** A declaration's figure, on one line at the right. */
+export function DeclarationAmountCell({ children }: { children: ReactNode }) {
+  // translate="no": a translated page would keep a figure's old value once React updates it.
+  return (
+    <td translate="no" className="whitespace-nowrap py-2 pl-3 text-right tabular-nums">
+      {children}
+    </td>
   )
 }

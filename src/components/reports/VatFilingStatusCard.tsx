@@ -11,6 +11,7 @@ import {
   DialogContent,
   DialogDescription,
   DialogFooter,
+  DialogFailure,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
@@ -240,10 +241,10 @@ export function VatFilingStatusCard({
                 onChange={(e) => setReference(e.target.value)}
               />
             </div>
-            {error && <p className="text-[13px] text-destructive">{error}</p>}
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setOpen(false)} disabled={busy}>
+            {error && <DialogFailure>{error}</DialogFailure>}
+            <Button variant="ghost" onClick={() => setOpen(false)} disabled={busy}>
               {tCommon('cancel')}
             </Button>
             <Button

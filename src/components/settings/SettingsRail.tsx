@@ -9,6 +9,7 @@ import {
   BanknotesIcon,
   BellIcon,
   BookOpenIcon,
+  BriefcaseIcon,
   BuildingOfficeIcon,
   CalendarIcon,
   CheckCircleIcon,
@@ -44,6 +45,7 @@ import {
 } from '@/components/ui/select'
 import { settingsMessageKey } from '@/lib/navigation/settings-sections'
 import { SETTINGS_SECTION_PARENT, useSettingsNavItems, type SettingsNavItem } from './useSettingsNavItems'
+import { CAME_FROM_PARAM, cameFromOf } from '@/lib/navigation/came-from'
 
 interface SettingsRailProps {
   /**
@@ -78,6 +80,10 @@ const SECTION_ICON: Readonly<Record<string, Icon>> = {
   security: ShieldCheckIcon,
   team: UsersIcon,
   brand: TagIcon,
+  'byra-templates': Square2StackIcon,
+  'byra-billing': CreditCardIcon,
+  // From inside a client: the way to the byrå's own settings.
+  'byra-settings': BriefcaseIcon,
   help: QuestionMarkCircleIcon,
 }
 
@@ -93,9 +99,12 @@ function fold(value: string): string {
  */
 function useActiveSettingsSection(items: SettingsNavItem[]): string | undefined {
   const pathname = usePathname()
+  const searchParams = useSearchParams()
+  // A source's page opened from Inställningar › Källor keeps Källor lit, not the hub it is filed under.
+  if (cameFromOf(searchParams.get(CAME_FROM_PARAM)) === 'installningar-kallor') return items.find((i) => i.id === 'ways-in')?.id
   const [, root, segment] = pathname.split('/')
-  // Tillägg and an extension's own page are reached from Kopplingar.
-  if (root === 'extensions' || root === 'e') return items.find((i) => i.id === 'connections')?.id
+  // Tillägg and an extension's own page are reached from Källor.
+  if (root === 'extensions' || root === 'e') return items.find((i) => i.id === 'ways-in')?.id
   if (root === 'help') return 'help'
   if (root !== 'settings') return undefined
   const id = segment ? (SETTINGS_SECTION_PARENT[segment] ?? segment) : undefined
@@ -116,7 +125,7 @@ export function SettingsRail({ display }: SettingsRailProps) {
   // along or the rail would snap back to the full company section list.
   // Search links that leave settings (/import) never take it.
   const withCtx = (href: string) =>
-    searchParams.get('ctx') === 'byra' && href.startsWith('/settings/') ? `${href}?ctx=byra` : href
+    searchParams.get('ctx') === 'byra' && href.startsWith('/settings/') && !href.includes('?') ? `${href}?ctx=byra` : href
 
   if (display === 'select') {
     // The picker names the page as the top bar does. Koppla en agent belongs
@@ -188,9 +197,10 @@ export function SettingsRail({ display }: SettingsRailProps) {
 /**
  * Search across the sections: matches the section name and the names of the
  * rows inside it (the `keywords_*` strings), so "Momsperiod" finds Moms och
- * skatt and "Påminnelser" finds Utskick without the user knowing where a
- * setting lives. The search-only links (Importera, Exportera) are matched
- * the same way and lead out of settings to their page.
+ * skatt and "Inkassobolag" finds Påminnelser och inkasso without the user
+ * knowing where a setting lives. The search-only links (Importera,
+ * Exportera, Betalningar via banken) are matched the same way and lead to
+ * their page.
  */
 function SettingsSearch({
   items,

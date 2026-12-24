@@ -96,12 +96,13 @@ export default function SettlementsPage() {
   const bookPayment = async (payment: CollectedPaymentListItem) => {
     const result = await settlementsCall<PaymentAnswer>(`/api/collections/payments/${payment.id}/book`, 'POST')
     await load()
-    if (!result.ok) {
-      toast({ title: t('toast_failed'), description: getErrorMessage(result.body, { locale }), variant: 'destructive' })
-    } else if (result.data.outcome === 'booked') {
+    // A refusal stays in the confirm, said in its footer.
+    if (!result.ok) return `${t('toast_failed')}: ${getErrorMessage(result.body, { locale })}`
+    if (result.data.outcome === 'booked') {
       toast({ title: t('toast_payment_booked'), action: showVoucherAction(result.data.journal_entry_id) })
     } else {
-      toast({ title: t('toast_payment_needs_review'), description: reviewText(result.data.reason), variant: 'destructive' })
+      // Booked to review, not refused: said calmly, the row shows it waits.
+      toast({ title: t('toast_payment_needs_review'), description: reviewText(result.data.reason) })
     }
   }
 
@@ -114,22 +115,23 @@ export default function SettlementsPage() {
       else failed += 1
     }
     await load()
+    // What was booked first; the rest wait for review on their rows, said calmly.
     toast({
       title: booked > 0 ? t('toast_payments_booked', { count: booked }) : t('toast_payment_needs_review'),
       description: failed > 0 ? t('toast_payments_not_booked', { count: failed }) : undefined,
-      variant: failed > 0 ? 'destructive' : undefined,
     })
   }
 
   const rebookPayment = async (payment: CollectedPaymentListItem) => {
     const result = await settlementsCall<PaymentAnswer>(`/api/collections/payments/${payment.id}/rebook`, 'POST')
     await load()
-    if (!result.ok) {
-      toast({ title: t('toast_failed'), description: getErrorMessage(result.body, { locale }), variant: 'destructive' })
-    } else if (result.data.outcome === 'booked') {
+    // A refusal stays in the confirm, said in its footer.
+    if (!result.ok) return `${t('toast_failed')}: ${getErrorMessage(result.body, { locale })}`
+    if (result.data.outcome === 'booked') {
       toast({ title: t('toast_rebooked'), action: showVoucherAction(result.data.journal_entry_id) })
     } else {
-      toast({ title: t('toast_payment_needs_review'), description: reviewText(result.data.reason), variant: 'destructive' })
+      // Booked to review, not refused: said calmly, the row shows it waits.
+      toast({ title: t('toast_payment_needs_review'), description: reviewText(result.data.reason) })
     }
   }
 
@@ -218,7 +220,7 @@ export default function SettlementsPage() {
                         <tr key={payment.id} className={cn('hover:bg-secondary/35', markedPaymentId === payment.id && 'bg-secondary/35')}>
                           <td className={cn(TD_CLASS, 'date-figures')}>{formatDate(payment.paidAt)}</td>
                           <td className={TD_CLASS}>
-                            <Link href={`/invoices/${payment.invoiceId}`} className="underline-offset-4 hover:underline">
+                            <Link href={`/invoices/${payment.invoiceId}`} className="underline-offset-[3px] hover:underline">
                               {payment.invoiceNumber ?? '-'}
                             </Link>
                           </td>
@@ -234,7 +236,7 @@ export default function SettlementsPage() {
                           </td>
                           <td className={cn(TD_CLASS, 'tabular-nums')}>
                             {payment.journalEntryId && payment.voucher ? (
-                              <Link href={`/bookkeeping/${payment.journalEntryId}`} className="underline-offset-4 hover:underline">
+                              <Link href={`/bookkeeping/${payment.journalEntryId}`} className="underline-offset-[3px] hover:underline">
                                 {payment.voucher}
                               </Link>
                             ) : null}
@@ -295,7 +297,7 @@ export default function SettlementsPage() {
                           <td className={TD_CLASS}>
                             <button
                               type="button"
-                              className="underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                              className="underline-offset-[3px] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                               onClick={(event) => {
                                 event.stopPropagation()
                                 openSettlement(settlement.id)
@@ -313,7 +315,7 @@ export default function SettlementsPage() {
                               {settlement.journalEntryId && settlement.voucher ? (
                                 <Link
                                   href={`/bookkeeping/${settlement.journalEntryId}`}
-                                  className="underline-offset-4 hover:underline"
+                                  className="underline-offset-[3px] hover:underline"
                                   onClick={(event) => event.stopPropagation()}
                                 >
                                   {settlement.voucher}

@@ -17,11 +17,13 @@ import {
   DialogContent,
   DialogDescription,
   DialogFooter,
+  DialogFailure,
   DialogHeader,
   DialogTitle,
+  useDialogFailure,
 } from '@/components/ui/dialog'
+import { RowFailure, useRowFailure } from '@/components/ui/row-failure'
 import { Button } from '@/components/ui/button'
-import { useToast } from '@/components/ui/use-toast'
 import { getErrorMessage, type ErrorLocale } from '@/lib/errors/get-error-message'
 import { Skeleton, LateReveal } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/empty-state'
@@ -30,6 +32,7 @@ import { documentPreviewKind } from '@/lib/documents/preview-kind'
 import { postDocumentForm } from '@/lib/documents/direct-upload'
 import { prepareDocumentUpload } from '@/lib/documents/shrink-image'
 import { DOCUMENT_UPLOAD_ACCEPT } from '@/lib/documents/upload-types'
+import { useFormat } from '@/lib/hooks/use-format'
 
 interface DocumentRecord {
   id: string
@@ -56,26 +59,24 @@ interface AttachmentPreviewSheetProps {
 type IntegrityState = 'valid' | 'invalid' | 'error'
 const integrityCache = new Map<string, IntegrityState>()
 
-function formatFileSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
-}
-
 export default function AttachmentPreviewSheet({
   entryId,
   open,
   onOpenChange,
 }: AttachmentPreviewSheetProps) {
+  const { formatFileSize } = useFormat()
   const t = useTranslations('attachment_preview_sheet')
   const tj = useTranslations('journal_attachments')
   const errorLocale = useLocale() as ErrorLocale
-  const { toast } = useToast()
   const [documents, setDocuments] = useState<DocumentRecord[]>([])
   const [loading, setLoading] = useState(false)
   const [integrity, setIntegrity] = useState<Record<string, IntegrityState>>({})
 
   const [blockedDoc, setBlockedDoc] = useState<DocumentRecord | null>(null)
+  // A replace from a row says a failure under that row; from the "cannot
+  // remove" dialog, in its footer (never a toast).
+  const [dialogFailure, setDialogFailure] = useDialogFailure(blockedDoc !== null)
+  const { failureFor, fail: failRow, clear: clearRowFailure } = useRowFailure()
   const [replacingDocId, setReplacingDocId] = useState<string | null>(null)
   const replaceFileInputRef = useRef<HTMLInputElement | null>(null)
   const replaceTargetIdRef = useRef<string | null>(null)
@@ -183,6 +184,12 @@ export default function AttachmentPreviewSheet({
     replaceFileInputRef.current?.click()
   }
 
+  /** The dialog says it while it is open for this document; otherwise the document's row does. */
+  const failDoc = (docId: string, reason: string) => {
+    if (blockedDoc?.id === docId) setDialogFailure(reason)
+    else failRow(docId, reason)
+  }
+
   const handleReplaceFileSelected = async (file: File | null) => {
     const docId = replaceTargetIdRef.current
     replaceTargetIdRef.current = null
@@ -191,27 +198,25 @@ export default function AttachmentPreviewSheet({
     }
     if (!file || !docId || !entryId) return
 
+    clearRowFailure()
+    setDialogFailure(null)
     setReplacingDocId(docId)
     try {
       const prepared = await prepareDocumentUpload(file)
       if (!prepared.ok) {
-        toast({ title: tj('replace_failed'), description: prepared.message, variant: 'destructive' })
+        failDoc(docId, `${tj('replace_failed')}: ${prepared.message}`)
         return
       }
       const res = await postDocumentForm(`/api/documents/${docId}/versions`, new FormData(), prepared.file)
       if (!res.ok) {
         const failure = await res.json().catch(() => null)
-        toast({
-          title: tj('replace_failed'),
-          description: getErrorMessage(failure, { statusCode: res.status, locale: errorLocale }),
-          variant: 'destructive',
-        })
+        failDoc(docId, `${tj('replace_failed')}: ${getErrorMessage(failure, { statusCode: res.status, locale: errorLocale })}`)
       } else {
         await fetchAttachments(entryId)
         setBlockedDoc(null)
       }
     } catch {
-      toast({ title: tj('replace_failed'), variant: 'destructive' })
+      failDoc(docId, tj('replace_failed'))
     } finally {
       setReplacingDocId(null)
     }
@@ -282,7 +287,7 @@ export default function AttachmentPreviewSheet({
                         title={t('remove')}
                         aria-label={t('remove')}
                       >
-                        <TrashIcon className="h-3.5 w-3.5" />
+                        <TrashIcon className="h-4 w-4" />
                       </Button>
                       {doc.download_url && (
                         <a
@@ -297,6 +302,7 @@ export default function AttachmentPreviewSheet({
                       )}
                     </div>
                   </div>
+                  <RowFailure>{failureFor(doc.id)}</RowFailure>
 
                   {kind === 'pdf' && integrity[doc.id] === 'invalid' && (
                     <div className="flex h-[70vh] w-full flex-col items-center justify-center gap-4 rounded-lg p-6 text-center bg-control shadow-raised">
@@ -411,6 +417,7 @@ export default function AttachmentPreviewSheet({
             </div>
 
             <DialogFooter>
+              {dialogFailure && <DialogFailure>{dialogFailure}</DialogFailure>}
               <Button variant="outline" onClick={() => setBlockedDoc(null)}>
                 {tj('remove_blocked_cancel_cta')}
               </Button>

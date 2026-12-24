@@ -15,7 +15,8 @@ import {
   ReportLoadingCard,
 } from '@/components/reports/report-view-shared'
 import { useReportPages } from '@/lib/hooks/use-report-pages'
-import { formatAmount, formatDate } from '@/lib/utils'
+import { cn, formatAmount, formatDate } from '@/lib/utils'
+import { TOTAL_TD_CLASS, VTD_CLASS, VTH_CLASS } from '@/components/ui/dry-table'
 import { formatVoucher } from '@/lib/bookkeeping/voucher-series-resolver'
 
 // --- Journal Register (Grundbok) ---
@@ -56,7 +57,7 @@ export default function JournalRegisterView({ periodId }: { periodId: string }) 
   const first = periodId ? `/api/reports/journal-register/page?${new URLSearchParams({ period_id: periodId })}` : null
   const { pages, loading, error, hasMore, loadMore, retry } = useReportPages<JournalRegisterPageData>(
     first,
-    'Kunde inte hämta grundbok',
+    t('load_failed'),
     (page) => page.next && first
       ? `${first}&${new URLSearchParams({
           after_series: page.next.voucher_series,
@@ -97,8 +98,8 @@ export default function JournalRegisterView({ periodId }: { periodId: string }) 
   if (!totals || entries.length === 0) {
     return (
       <ReportEmptyState
-        title="Inga verifikationer i perioden"
-        description="Det finns inga bokförda verifikationer i den valda perioden."
+        title={t('empty_title')}
+        description={t('empty_description')}
       />
     )
   }
@@ -108,7 +109,7 @@ export default function JournalRegisterView({ periodId }: { periodId: string }) 
       <ReportExportMenu items={[{ format: 'xlsx', href: `/api/reports/journal-register/xlsx?period_id=${periodId}` }]} />
       {totals.period.start && (
         <p className="text-sm text-muted-foreground tabular-nums">
-          Period {totals.period.start} till {totals.period.end} · {totals.total_entries} verifikationer
+          Period {totals.period.start} till {totals.period.end} · {totals.total_entries} verifikat
         </p>
       )}
 
@@ -118,15 +119,15 @@ export default function JournalRegisterView({ periodId }: { periodId: string }) 
         </CardHeader>
         <CardContent>
           <div className="overflow-x-auto -mx-2 px-2"><table className="w-full text-sm tabular-nums min-w-[500px]">
-            <thead className="[&_th]:font-medium [&_th]:text-xs [&_th]:tracking-wider [&_th]:text-muted-foreground">
-              <tr className="border-b text-left">
-                <th className="py-2 w-8"></th>
-                <th className="py-2 w-16">Ver.nr</th>
-                <th className="py-2 w-24">Datum</th>
-                <th className="py-2">Beskrivning</th>
-                <th className="py-2 w-24">Typ</th>
-                <th className="py-2 w-24 text-right">Debet</th>
-                <th className="py-2 w-24 text-right">Kredit</th>
+            <thead>
+              <tr>
+                <th className={cn(VTH_CLASS, 'w-8')}></th>
+                <th className={cn(VTH_CLASS, 'w-16')}>Ver.nr</th>
+                <th className={cn(VTH_CLASS, 'w-24')}>Datum</th>
+                <th className={VTH_CLASS}>Beskrivning</th>
+                <th className={cn(VTH_CLASS, 'w-24')}>Typ</th>
+                <th className={cn(VTH_CLASS, 'w-24 text-right')}>Debet</th>
+                <th className={cn(VTH_CLASS, 'w-24 pr-0 text-right')}>Kredit</th>
               </tr>
             </thead>
             <tbody>
@@ -137,41 +138,41 @@ export default function JournalRegisterView({ periodId }: { periodId: string }) 
                 return (
                   <React.Fragment key={index}>
                     <tr
-                      className={`border-b cursor-pointer hover:bg-secondary/35 ${isReversed ? 'line-through opacity-60' : ''}`}
+                      className={cn('cursor-pointer hover:bg-secondary/35', isReversed ? 'line-through opacity-60' : '')}
                       onClick={() => toggleEntry(index)}
                     >
-                      <td className="py-2">
+                      <td className={VTD_CLASS}>
                         {isExpanded ? (
                           <ChevronDownIcon className="h-4 w-4" />
                         ) : (
                           <ChevronRightIcon className="h-4 w-4" />
                         )}
                       </td>
-                      <td className="py-2 font-mono text-xs">
+                      <td className={cn(VTD_CLASS, 'font-mono text-xs')}>
                         {formatVoucher(entry)}
                       </td>
-                      <td className="py-2 date-figures">{formatDate(entry.date)}</td>
-                      <td className="py-2">
+                      <td className={cn(VTD_CLASS, 'date-figures')}>{formatDate(entry.date)}</td>
+                      <td className={VTD_CLASS}>
                         {entry.description}
                         {isReversed && (
                           <Badge variant="outline" className="ml-2 text-xs">Makulerad</Badge>
                         )}
                       </td>
-                      <td className="py-2 text-xs text-muted-foreground">{sourceTypeLabels[entry.source_type] || entry.source_type}</td>
-                      <td className="py-2 text-right tabular-nums">{formatAmount(entry.total_debit)}</td>
-                      <td className="py-2 text-right tabular-nums">{formatAmount(entry.total_credit)}</td>
+                      <td className={cn(VTD_CLASS, 'text-xs text-muted-foreground')}>{sourceTypeLabels[entry.source_type] || entry.source_type}</td>
+                      <td className={cn(VTD_CLASS, 'text-right tabular-nums')}>{formatAmount(entry.total_debit)}</td>
+                      <td className={cn(VTD_CLASS, 'pr-0 text-right tabular-nums')}>{formatAmount(entry.total_credit)}</td>
                     </tr>
                     {isExpanded && entry.lines.map((line, lineIndex) => (
-                      <tr key={`${index}-${lineIndex}`} className="bg-muted/30 border-b last:border-0">
-                        <td></td>
-                        <td></td>
-                        <td className="py-1"><AccountNumber number={line.account_number} name={line.account_name} size="sm" /></td>
-                        <td className="py-1 text-muted-foreground">{line.account_name}</td>
-                        <td></td>
-                        <td className="py-1 text-right">
+                      <tr key={`${index}-${lineIndex}`} className="bg-muted/30">
+                        <td className={VTD_CLASS} />
+                        <td className={VTD_CLASS} />
+                        <td className={VTD_CLASS}><AccountNumber number={line.account_number} name={line.account_name} size="sm" /></td>
+                        <td className={cn(VTD_CLASS, 'text-muted-foreground')}>{line.account_name}</td>
+                        <td className={VTD_CLASS} />
+                        <td className={cn(VTD_CLASS, 'text-right')}>
                           {line.debit > 0 ? formatAmount(line.debit) : ''}
                         </td>
-                        <td className="py-1 text-right">
+                        <td className={cn(VTD_CLASS, 'pr-0 text-right')}>
                           {line.credit > 0 ? formatAmount(line.credit) : ''}
                         </td>
                       </tr>
@@ -181,10 +182,10 @@ export default function JournalRegisterView({ periodId }: { periodId: string }) 
               })}
             </tbody>
             <tfoot>
-              <tr className="font-semibold border-t-2">
-                <td colSpan={5} className="py-2">Summa</td>
-                <td className="py-2 text-right">{formatAmount(totals.total_debit)}</td>
-                <td className="py-2 text-right">{formatAmount(totals.total_credit)}</td>
+              <tr>
+                <td colSpan={5} className={TOTAL_TD_CLASS}>Summa</td>
+                <td className={cn(TOTAL_TD_CLASS, 'text-right')}>{formatAmount(totals.total_debit)}</td>
+                <td className={cn(TOTAL_TD_CLASS, 'pr-0 text-right')}>{formatAmount(totals.total_credit)}</td>
               </tr>
             </tfoot>
           </table></div>

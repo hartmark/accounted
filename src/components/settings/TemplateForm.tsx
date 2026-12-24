@@ -4,6 +4,7 @@ import { useTranslations, useLocale } from 'next-intl'
 import { useState, useMemo } from 'react'
 import type { BookingTemplateAmountMode, EntityType } from '@/types'
 import { Button } from '@/components/ui/button'
+import { RowFailure } from '@/components/ui/row-failure'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
@@ -39,19 +40,23 @@ export type TemplateFormMode = 'create' | 'edit' | 'duplicate'
  * and by "Spara som mall" in the booking dialog to pre-fill a derived draft).
  *
  * Submit behaviour is driven by `mode`: 'edit' PUTs the existing template,
- * 'create' and 'duplicate' both POST a new company-scoped template.
+ * 'create' and 'duplicate' both POST a new company-scoped template, or with
+ * `teamId` a new template of that team (the byrå's Mallar för klienterna).
  */
 export function TemplateForm({
   mode,
   initialTemplate,
   entityLabels,
   duplicateNamePool = [],
+  teamId,
   onSaved,
 }: {
   mode: TemplateFormMode
   initialTemplate?: BookingTemplateLibrary
   entityLabels: Record<string, string>
   duplicateNamePool?: string[]
+  /** Create a template of this team instead of the company's (mode 'create' only). */
+  teamId?: string
   onSaved: () => void
 }) {
   const t = useTranslations('settings_booking_templates')
@@ -65,9 +70,13 @@ export function TemplateForm({
   // a tag is one company's own code, and every company of the team books the
   // template. The server stores a team template without them as well.
   const { settings: companySettings } = useCompanySettings()
-  const isTeamTemplate = mode === 'edit' && !!initialTemplate && getTemplateScope(initialTemplate) === 'team'
+  const newTeamTemplate = mode === 'create' && !!teamId
+  const isTeamTemplate =
+    newTeamTemplate || (mode === 'edit' && !!initialTemplate && getTemplateScope(initialTemplate) === 'team')
   const showDimensions = companySettings?.dimensions_enabled === true && !isTeamTemplate
   const [isSubmitting, setIsSubmitting] = useState(false)
+  // A save that cannot go through says so under the button (RowFailure), never in a toast.
+  const [failure, setFailure] = useState<string | null>(null)
   // When customizing a system template (mode 'duplicate') we suggest a distinct
   // "(anpassad)" name so the company copy doesn't read as the standard one.
   const [name, setName] = useState(() =>
@@ -233,8 +242,9 @@ export function TemplateForm({
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     // A line's text is optional: without one it books its account's name.
+    setFailure(null)
     if (!name || lines.some((l) => !l.account)) {
-      toast({ title: t('toast_fill_all_fields'), variant: 'destructive' })
+      setFailure(t('toast_fill_all_fields'))
       return
     }
 
@@ -256,11 +266,12 @@ export function TemplateForm({
           entity_type: entityType,
           lines: savedLines,
           amount_mode: amountMode,
+          ...(newTeamTemplate ? { team_id: teamId } : {}),
         }),
       })
       if (!res.ok) {
         const json = await res.json().catch(() => ({}))
-        toast({ title: getErrorMessage(json, { locale: errorLocale, fallback: t('toast_create_failed') }), variant: 'destructive' })
+        setFailure(getErrorMessage(json, { locale: errorLocale, fallback: t('toast_create_failed') }))
         return
       }
       toast({ title: isEdit ? t('toast_updated') : t('toast_created') })
@@ -339,14 +350,14 @@ export function TemplateForm({
                 />
                 <Button
                   type="button"
-                  variant="outline"
+                  variant="ghost"
                   size="icon"
                   onClick={() => removeLine(i)}
                   disabled={lines.length <= 2}
                   aria-label={tCommon('delete')}
                   className="shrink-0"
                 >
-                  <TrashIcon className="h-3.5 w-3.5" />
+                  <TrashIcon className="h-4 w-4" />
                 </Button>
               </div>
               <div className="flex items-center gap-2">
@@ -424,7 +435,7 @@ export function TemplateForm({
             </div>
           )})}
           <Button type="button" variant="outline" onClick={addLine}>
-            <PlusIcon className="h-3 w-3" />
+            <PlusIcon className="h-4 w-4" />
             {t('add_line')}
           </Button>
         </div>
@@ -464,6 +475,7 @@ export function TemplateForm({
       <Button type="submit" loading={isSubmitting} className="w-full">
         {mode === 'create' ? t('create_button') : t('save_button')}
       </Button>
+      <RowFailure className="text-center">{failure}</RowFailure>
     </form>
   )
 }

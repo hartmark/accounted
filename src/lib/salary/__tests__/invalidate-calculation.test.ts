@@ -484,8 +484,21 @@ describe('a write that lands while the run is being approved', () => {
     const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', 'src'], { encoding: 'utf8' })
       .split('\n')
       .filter((file) => /\.tsx?$/.test(file) && !file.includes('__tests__'))
-    const directApproval = /from\('salary_runs'\)\s*\.update\(\s*\{[^}]*\bstatus:\s*'approved'/
-    expect(files.filter((file) => directApproval.test(readFileSync(file, 'utf8')))).toEqual([])
+    // A step back from paid (Ångra betald, unmarkSalaryRunPaid) is not an
+    // approval: the run keeps the figures it was approved with, since the
+    // doors that edit a run refuse one past review. Only that exact write is
+    // let through, and only in the file that holds it: it also clears paid_at
+    // and hands back the booking claim.
+    const STEP_BACK_FROM_PAID = "status: 'approved', paid_at: null, booking_claim_id: null, booking_claimed_at: null"
+    const STEP_BACK_HOME = 'src/lib/salary/run-status-recall.ts'
+    const updates = /from\('salary_runs'\)\s*\.update\(\s*\{([^}]*)\}/g
+    const directApprovals = (file: string, source: string) =>
+      [...source.matchAll(updates)].filter(
+        ([, body]) =>
+          /\bstatus:\s*'approved'/.test(body) &&
+          !(file === STEP_BACK_HOME && body.replace(/\s+/g, ' ').trim().replace(/,$/, '') === STEP_BACK_FROM_PAID),
+      )
+    expect(files.filter((file) => directApprovals(file, readFileSync(file, 'utf8')).length > 0)).toEqual([])
   }, 30_000)
 })
 
@@ -1044,7 +1057,7 @@ describe('the inputs, read from the code', () => {
     'src/lib/salary/create-run.ts', // a new run: nothing calculated yet
     'src/lib/salary/correct-run.ts', // a new correction run: its breakdowns stay behind
     'src/lib/salary/base-salary-line.ts', // through setRunEmployeeSalary and the calculation
-    'src/app/api/sandbox/seed/route.ts', // a seed writes whole runs
+    'src/lib/sandbox/seed/seed-company.ts', // a seed writes whole runs
   ])
 
   it('every file that writes an input table takes the step', () => {
@@ -1068,7 +1081,7 @@ describe('the inputs, read from the code', () => {
       'src/lib/salary/book-run.ts', // the booking of a paid run
       'src/lib/salary/ytd.ts', // the approval's and the booking's YTD refresh
       'src/lib/salary/payslips/vacation-balance-snapshot.ts', // the approval's and the booking's snapshot
-      'src/app/api/sandbox/seed/route.ts', // a seed writes whole runs
+      'src/lib/sandbox/seed/seed-company.ts', // a seed writes whole runs
     ])
     const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', 'src'], { encoding: 'utf8' })
       .split('\n')
@@ -1098,7 +1111,7 @@ describe('the inputs, read from the code', () => {
     // Writes of something no calculation reads, or of a run nobody has calculated.
     const NOT_AN_INPUT: Record<string, number> = {
       'src/lib/salary/pay-types.ts': 1, // a new pay type: no input names it yet
-      'src/app/api/sandbox/seed/route.ts': 99, // a seed writes whole runs
+      'src/lib/sandbox/seed/seed-company.ts': 99, // a seed writes whole runs
     }
     const files = execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', 'src'], { encoding: 'utf8' })
       .split('\n')

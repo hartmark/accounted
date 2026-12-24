@@ -14,6 +14,12 @@ What the books hold, all in `generate.ts`:
   the transition, then one the bokslut books each year;
 - the company's own development, capitalised from 2024, with its fond för
   utvecklingsutgifter;
+- an instrument bought in 2024 and sold in 2025 with a gain, and shares in
+  another company, a third of them sold in 2025;
+- the land written up in 2025, with its uppskjuten skatt and uppskrivningsfond:
+  the company states the amount in the anläggningsnot;
+- the bank loan as an agreement and its fastighetsinteckning as a ställd
+  säkerhet, both in the register the note reads;
 - a board of two, and a revisor.
 
 ## Build it and write the files
@@ -27,7 +33,8 @@ npm run sim:build -- --k3 --files   # the files again, from the company already 
 `TOOL_PG_REST_URL` and `TOOL_PG_DATABASE_URL` point it at another database on
 this machine. The files land in `.local/sim-k3/files/`, which is never
 committed: the signed årsredovisning of each K3 year as `.xhtml` (iXBRL) and
-`.pdf`. K3 is switched on for this company alone, in that process.
+`.pdf`. K3 is switched on for this company alone, and the register of avtal och
+säkerheter for every company, in that process.
 
 Bolagsverket's test bench takes only a company registered in its accept
 environment. Give that company here, never in the repository:
@@ -43,7 +50,10 @@ npm run test:sim:k3                                              # the files aga
 npm run validate:ixbrl -- .local/sim-k3/files/arsredovisning-k3-2024.xhtml   # Arelle, about five minutes a file
 ```
 
-Neither is part of `npm test` or the nightly run. `answer-key.ts` works the
+`npm test` runs neither. The nightly run builds the case and judges its files
+(`.github/workflows/nightly.yml`, job `sim-company-k3`), and so does a pull
+request that changes `tests/sim/` or `scripts/sim/`; the files are kept with
+the run. Arelle stays by hand. `answer-key.ts` works the
 figures out from the events and the rules, and imports no product code but the
 öre rounding (`roundOre`).
 

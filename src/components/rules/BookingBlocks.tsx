@@ -11,7 +11,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { LoadError } from '@/components/ui/empty-state'
 import { AttnLine } from '@/components/ui/attn-line'
 import { TH_CLASS, TD_CLASS, HOVER_REVEAL_CLASS, LIST_BLEED_CLASS, QUIET_LINK_CLASS } from '@/components/ui/dry-table'
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogFailure, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { DestructiveConfirmDialog, useDestructiveConfirm } from '@/components/ui/destructive-confirm-dialog'
@@ -157,8 +157,7 @@ export default function BookingBlocks() {
         const res = await fetch(`/api/rules/blocks/${rule.rule_id}`, { method: 'DELETE' })
         const body = await res.json().catch(() => ({}))
         if (!res.ok) {
-          toast({ title: t('toast_failed'), description: getErrorMessage(body, { statusCode: res.status }), variant: 'destructive' })
-          throw new Error('archive failed')
+          return `${t('toast_failed')}: ${getErrorMessage(body, { statusCode: res.status })}`
         }
         toast({ title: t('toast_archived') })
         await mutate()
@@ -280,7 +279,7 @@ export default function BookingBlocks() {
       <Dialog open={adding} onOpenChange={(open) => !saving && setAdding(open)}>
         <DialogContent size="confirm">
           <DialogHeader>
-            <DialogTitle className="text-lg">{t('form_title')}</DialogTitle>
+            <DialogTitle>{t('form_title')}</DialogTitle>
             <DialogDescription className="text-[13px] leading-relaxed">
               {t('lead')} {t('form_description')}
             </DialogDescription>
@@ -352,13 +351,9 @@ export default function BookingBlocks() {
                 onChange={(e) => setDraft({ ...draft, note: e.target.value })}
               />
             </div>
-            {formError && (
-              <p role="alert" className="text-xs text-destructive">
-                {formError}
-              </p>
-            )}
             <DialogFooter className="gap-2 sm:gap-2">
-              <Button type="button" variant="outline" onClick={() => setAdding(false)} disabled={saving}>
+              {formError && <DialogFailure>{formError}</DialogFailure>}
+              <Button type="button" variant="ghost" onClick={() => setAdding(false)} disabled={saving}>
                 {t('cancel')}
               </Button>
               <Button type="submit" loading={saving}>

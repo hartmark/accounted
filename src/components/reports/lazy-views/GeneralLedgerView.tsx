@@ -2,6 +2,8 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { usePageState } from '@/lib/hooks/use-page-state'
+import { isAccountRange } from '@/lib/navigation/page-state'
 import Link from 'next/link'
 import { useTranslations } from 'next-intl'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -23,7 +25,7 @@ import {
 } from '@/components/reports/report-view-shared'
 import { useReportData } from '@/lib/hooks/use-report-data'
 import { useReportPages } from '@/lib/hooks/use-report-pages'
-import { formatAmount, formatDate } from '@/lib/utils'
+import { formatAmount, formatCurrency, formatDate } from '@/lib/utils'
 import { formatVoucher } from '@/lib/bookkeeping/voucher-series-resolver'
 import {
   LEDGER_ROW_ORDER,
@@ -110,23 +112,55 @@ function nextLedgerRowSort(current: LedgerRowSort, column: LedgerRowSortColumn):
 // Stable default for callers that omit the prop.
 const EMPTY_DATE_RANGE: DateRangeValue = {}
 
+export interface AccountRange {
+  from: string
+  to: string
+}
+
+/**
+ * The account range a transition applies, into the fields and the applied
+ * filter alike, or null to keep both. A new drill-down applies its account; a
+ * newly read saved range (a new year has its own, and a cleared range is saved
+ * as empty) applies that. A new window or dimension alone keeps the applied
+ * range: what is typed in the fields applies on Filtrera, so the saved range
+ * and the applied one stay the same.
+ */
+export function ledgerRangeTransition({ drillDown, newDrillDown, savedRange, rangeArrived }: {
+  drillDown: string
+  newDrillDown: boolean
+  savedRange: AccountRange
+  rangeArrived: boolean
+}): AccountRange | null {
+  if (newDrillDown && drillDown) return { from: drillDown, to: drillDown }
+  if (rangeArrived) return { from: savedRange.from, to: savedRange.to }
+  return null
+}
+
 export default function GeneralLedgerView({ periodId, initialAccountFilter, dimensionFilter = null, dateRange = EMPTY_DATE_RANGE }: { periodId: string; initialAccountFilter: string | null; dimensionFilter?: DimensionFilterValue | null; dateRange?: DateRangeValue }) {
+  const [hideInactive, setHideInactive] = usePageState('ledger-hide-inactive', true)
   const [accountFrom, setAccountFrom] = useState(initialAccountFilter ?? '')
   const [accountTo, setAccountTo] = useState(initialAccountFilter ?? '')
-  // The account range the ledger is fetched for: what Filtrera applied. A new
-  // period, window, dimension or drill-down applies the drill-down's account
-  // when there is one (into the fields too), else what the fields hold.
+  // The account range the ledger is fetched for: what Filtrera applied, a new
+  // drill-down's account or the saved range (ledgerRangeTransition).
   const [applied, setApplied] = useState({ from: accountFrom, to: accountTo })
+  const [savedRange, setSavedRange, rangeReady] = usePageState(`ledger-range:${periodId}:${initialAccountFilter ?? ''}`, { from: initialAccountFilter ?? '', to: initialAccountFilter ?? '' }, isAccountRange)
+  // The saved range arrives once session storage is readable (after hydration): take it into
+  // the fields and the applied filter, as for a new drill-down below.
+  const [syncedRange, setSyncedRange] = useState<typeof savedRange | null>(null)
+  // Keys each account's lines to what they were read for.
   const scope = `${reportQuery(periodId, dateRange, dimensionFilter)}|${initialAccountFilter ?? ''}`
-  const [appliedScope, setAppliedScope] = useState(scope)
-  if (appliedScope !== scope) {
-    setAppliedScope(scope)
-    if (initialAccountFilter) {
-      setAccountFrom(initialAccountFilter)
-      setAccountTo(initialAccountFilter)
-      setApplied({ from: initialAccountFilter, to: initialAccountFilter })
-    } else {
-      setApplied({ from: accountFrom, to: accountTo })
+  const drillDown = initialAccountFilter ?? ''
+  const [appliedDrillDown, setAppliedDrillDown] = useState(drillDown)
+  const newDrillDown = appliedDrillDown !== drillDown
+  const rangeArrived = rangeReady && syncedRange !== savedRange
+  if (newDrillDown || rangeArrived) {
+    const next = ledgerRangeTransition({ drillDown, newDrillDown, savedRange, rangeArrived })
+    if (newDrillDown) setAppliedDrillDown(drillDown)
+    if (rangeArrived) setSyncedRange(savedRange)
+    if (next) {
+      setAccountFrom(next.from)
+      setAccountTo(next.to)
+      setApplied(next)
     }
   }
 
@@ -136,6 +170,7 @@ export default function GeneralLedgerView({ periodId, initialAccountFilter, dime
   // file is asked for with the same parameters, so it holds the accounts the
   // screen shows: a kontoanalys downloads its one account, not the whole ledger.
   const params = new URLSearchParams({ period_id: periodId })
+  if (!hideInactive) params.set('include_inactive', 'true')
   if (applied.from) params.set('account_from', applied.from)
   if (applied.to) params.set('account_to', applied.to)
   if (dateRange.fromDate) params.set('from_date', dateRange.fromDate)
@@ -145,17 +180,18 @@ export default function GeneralLedgerView({ periodId, initialAccountFilter, dime
     // The huvudbok takes one value (FocusedReport picks one).
     params.set('dim_code', dimensionFilter.codes[0])
   }
+  const t = useTranslations('general_ledger')
   const { data, loading, error, refetch } = useReportData<GeneralLedgerData>(
     `/api/reports/general-ledger/accounts?${params}`,
-    'Kunde inte hämta huvudbok',
+    t('load_failed'),
   )
-  const t = useTranslations('general_ledger')
   const filterSlot = useReportFilterSlot()
   // One account in range (a drill-down) opens with its lines.
   const singleAccount = applied.from !== '' && applied.from === applied.to
 
   // Filtrera with an unchanged range fetches again, as it always has.
   const applyAccountRange = () => {
+    setSavedRange({ from: accountFrom, to: accountTo })
     if (applied.from === accountFrom && applied.to === accountTo) refetch()
     else setApplied({ from: accountFrom, to: accountTo })
   }
@@ -174,10 +210,15 @@ export default function GeneralLedgerView({ periodId, initialAccountFilter, dime
   const rangeApplied = applied.from !== '' || applied.to !== ''
   if (!data || (data.accounts.length === 0 && !rangeApplied)) {
     return (
-      <ReportEmptyState
-        title="Inga verifikationer i perioden"
-        description="Det finns inga bokförda verifikationer i den valda perioden."
-      />
+      <div>
+        <Button variant="outline" size="toolbar" aria-pressed={!hideInactive} onClick={() => setHideInactive(!hideInactive)}>
+          {hideInactive ? t('show_inactive_accounts') : t('hide_inactive_accounts')}
+        </Button>
+        <ReportEmptyState
+          title={t('empty_title')}
+          description={t('empty_description')}
+        />
+      </div>
     )
   }
 
@@ -185,6 +226,8 @@ export default function GeneralLedgerView({ periodId, initialAccountFilter, dime
     setAccountFrom('')
     setAccountTo('')
     setApplied({ from: '', to: '' })
+    // Saved as empty, not forgotten: a return to the ledger opens without a range too.
+    setSavedRange({ from: '', to: '' })
   }
 
   // One fact line, "46 konton · 3 050 rader": the period is in the picker and
@@ -219,6 +262,9 @@ export default function GeneralLedgerView({ periodId, initialAccountFilter, dime
       />
       <Button onClick={applyAccountRange} variant="outline" size="toolbar">
         {t('apply_account_range')}
+      </Button>
+      <Button variant="outline" size="toolbar" aria-pressed={!hideInactive} onClick={() => setHideInactive(!hideInactive)}>
+        {hideInactive ? t('show_inactive_accounts') : t('hide_inactive_accounts')}
       </Button>
       {summary && <p className={REPORT_FILTER_FACT_CLASS}>{summary}</p>}
     </>
@@ -260,7 +306,7 @@ export default function GeneralLedgerView({ periodId, initialAccountFilter, dime
 
 function LedgerAccountCard({ account, linesQuery, defaultOpen }: { account: GeneralLedgerAccount; linesQuery: string; defaultOpen: boolean }) {
   const t = useTranslations('general_ledger')
-  const [open, setOpen] = useState(defaultOpen)
+  const [open, setOpen] = usePageState(`ledger-open:${linesQuery}:${account.account_number}`, defaultOpen)
   const [sort, setSort] = useState<LedgerRowSort>(LEDGER_ROW_ORDER)
   // The search box sits behind a magnifier, so a ledger of many accounts is
   // not a column of search boxes. The account the view is about (a
@@ -317,7 +363,7 @@ function LedgerAccountCard({ account, linesQuery, defaultOpen }: { account: Gene
               </Button>
             ))}
             <span className="text-sm text-muted-foreground">
-              IB: {formatAmount(account.opening_balance)} kr
+              IB: {formatCurrency(account.opening_balance)}
             </span>
           </div>
         </div>
@@ -451,8 +497,8 @@ function LedgerLinesTable({ account, lines, controls, found, loading = false }: 
   })
   return (
     <div className="overflow-x-auto -mx-2 px-2"><table className="w-full text-sm min-w-[500px]">
-      <thead className="[&_th]:font-medium [&_th]:text-xs [&_th]:tracking-wider [&_th]:text-muted-foreground">
-        <tr className="border-b text-left">
+      <thead className="[&_th]:font-medium [&_th]:text-xs [&_th]:text-muted-foreground">
+        <tr className="border-b-hairline text-left">
           <SortableTh label={t('th_voucher')} {...sortHead('voucher')} className={`${LEDGER_SORT_TH_START_CLASS} w-16`} />
           <SortableTh label={t('th_date')} {...sortHead('date')} className={`${LEDGER_SORT_TH_START_CLASS} w-24`} />
           <th className="py-2">{t('th_description')}</th>
@@ -469,11 +515,11 @@ function LedgerLinesTable({ account, lines, controls, found, loading = false }: 
       </thead>
       <tbody>
         {lines.map((line, i) => (
-          <tr key={i} className="border-b last:border-0">
+          <tr key={i} className="border-b-hairline last:border-0">
             <td className="py-1.5 font-mono text-xs">
               <Link
                 href={`/bookkeeping/${line.journal_entry_id}`}
-                className="text-foreground underline underline-offset-4 decoration-foreground/25 hover:decoration-foreground transition-colors"
+                className="text-foreground underline underline-offset-[3px] decoration-foreground/25 hover:decoration-foreground transition-colors"
               >
                 {formatVoucher(line)}
               </Link>
@@ -511,14 +557,14 @@ function LedgerLinesTable({ account, lines, controls, found, loading = false }: 
       <tfoot>
         {/* What the search found, named as that: the row under it stays the whole account. */}
         {found && found.count > 0 && (
-          <tr className="border-t-2 text-muted-foreground">
+          <tr className="border-t-total text-muted-foreground">
             <td colSpan={3} className="py-2">{t('found_total', { count: found.count })}</td>
             <td className="py-2 text-right tabular-nums">{formatAmount(found.debit)}</td>
             <td className="py-2 text-right tabular-nums">{formatAmount(found.credit)}</td>
             <td className="py-2" />
           </tr>
         )}
-        <tr className={found && found.count > 0 ? 'font-semibold border-t' : 'font-semibold border-t-2'}>
+        <tr className={found && found.count > 0 ? 'font-medium border-t-hairline text-strong' : 'font-medium border-t-total text-strong'}>
           <td colSpan={3} className="py-2">{search ? t('account_total_searched') : t('account_total')}</td>
           <td className="py-2 text-right tabular-nums">{formatAmount(account.total_debit)}</td>
           <td className="py-2 text-right tabular-nums">{formatAmount(account.total_credit)}</td>

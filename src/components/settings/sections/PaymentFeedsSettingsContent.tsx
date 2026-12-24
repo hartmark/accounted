@@ -3,12 +3,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocale, useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
+import { RowFailure } from '@/components/ui/row-failure'
 import { LoadError } from '@/components/ui/empty-state'
 import { useToast } from '@/components/ui/use-toast'
 import { DestructiveConfirmDialog, useDestructiveConfirm } from '@/components/ui/destructive-confirm-dialog'
 import { SettingsLoadingSkeleton } from '@/components/settings/SettingsLoadingSkeleton'
 import {
-  SettingsBackLink,
+  KallorBackLink,
   SettingsGroup,
   SettingsInput,
   SettingsRow,
@@ -38,6 +39,8 @@ import { useCanWrite } from '@/lib/hooks/use-can-write'
 import { useBasCatalog } from '@/lib/hooks/use-bas-catalog'
 import { useAccounts, useCashAccounts } from '@/lib/reference-data/hooks'
 import { formatDate } from '@/lib/utils'
+import { DraftSaveBar } from '@/components/settings/SettingsFormWrapper'
+import { paymentFeedLabel } from '@/lib/webshop-orders/payment-feeds/provider-label'
 
 const API = '/api/webshop-orders/payment-feeds'
 
@@ -108,7 +111,8 @@ export function PaymentFeedsSettingsContent() {
   const offered = providers ?? []
 
   /** Ends the connection; says so where it fails, and throws so the confirm dialog stays open. */
-  async function requestDisconnect(connection: PaymentFeedConnectionJson): Promise<void> {
+  /** Ends the connection; answers why it failed (the confirm says it in its footer), null when it went through. */
+  async function requestDisconnect(connection: PaymentFeedConnectionJson): Promise<string | null> {
     let description: string | undefined
     try {
       const res = await fetch(`${API}/connections/${connection.id}/disconnect`, { method: 'POST' })
@@ -119,20 +123,20 @@ export function PaymentFeedsSettingsContent() {
           const message = errorLocale === 'en' ? warning.message_en : warning.message_sv
           if (message) toast({ title: message })
         }
-        return void load()
+        void load()
+        return null
       }
       description = getErrorMessage(json, { statusCode: res.status, locale: errorLocale })
     } catch {
       // A request that never answers, or answers unreadably: reported below like a refusal, without a reason.
     }
-    toast({ title: t('disconnect_failed'), ...(description ? { description } : {}), variant: 'destructive' })
-    throw new Error('disconnect failed')
+    return description ? `${t('disconnect_failed')}: ${description}` : t('disconnect_failed')
   }
 
   const disconnect = (connection: PaymentFeedConnectionJson) =>
     confirm(
       {
-        title: t('disconnect_title', { provider: connection.provider_name }),
+        title: t('disconnect_title', { provider: paymentFeedLabel(connection.provider_name) }),
         description: t('disconnect_description'),
         confirmLabel: t('disconnect_confirm'),
       },
@@ -141,7 +145,7 @@ export function PaymentFeedsSettingsContent() {
 
   return (
     <div>
-      <SettingsBackLink href="/settings/connections" label={tNav('connections')} />
+      <KallorBackLink />
       <SettingsSectionHeader title={tNav('payment_feeds')} intro={tIntro('payment_feeds')} />
 
       {connections === null ? (
@@ -196,7 +200,7 @@ export function PaymentFeedsSettingsContent() {
                 </SettingsRow>
               ) : (
                 offered.map((provider) => (
-                  <SettingsRow key={provider.ref} label={<MarkedLabel provider={provider.displayName}>{provider.displayName}</MarkedLabel>} help={provider.setupNoteSv ?? undefined}>
+                  <SettingsRow key={provider.ref} label={<MarkedLabel provider={provider.displayName}>{paymentFeedLabel(provider.displayName)}</MarkedLabel>} help={provider.setupNoteSv ?? undefined}>
                     <SettingsRowEnd>
                       <Button
                         variant="outline"
@@ -244,7 +248,7 @@ export function PaymentFeedsSettingsContent() {
 }
 
 function connectionLabel(connection: PaymentFeedConnectionJson): string {
-  return `${connection.provider_name} (${connection.merchant_name ?? connection.merchant_ref})`
+  return `${paymentFeedLabel(connection.provider_name)} (${connection.merchant_name ?? connection.merchant_ref})`
 }
 
 /** A row's label behind the provider's mark, as the rows on Kopplingar start. */
@@ -310,7 +314,11 @@ function ConnectionSettings({
   const [draft, setDraft] = useState<PaymentFeedSettingsJson>(connection.resolved_settings)
   const payoutsAccount = draft.payouts_account ?? DEFAULT_PAYMENT_ACCOUNT
   const [saving, setSaving] = useState(false)
+  // A failed save says so in the save bar, where Spara was pressed (never a toast).
+  const [saveFailure, setSaveFailure] = useState<string | null>(null)
   const [fetching, setFetching] = useState(false)
+  // A fetch that failed says so under the connection's row (RowFailure), never in a toast.
+  const [fetchFailure, setFetchFailure] = useState<string | null>(null)
   const today = todayIsoStockholm()
 
   // The saved settings the form started from. A refresh (Hämta nu, another
@@ -339,6 +347,7 @@ function ConnectionSettings({
     setDraft((current) => ({ ...current, accounts: current.accounts.map((entry) => (entry.ref === ref ? { ...entry, ...change } : entry)) }))
 
   async function fetchNow() {
+    setFetchFailure(null)
     setFetching(true)
     try {
       const res = await fetch(`${API}/fetch`, {
@@ -348,13 +357,13 @@ function ConnectionSettings({
       })
       const json = await res.json()
       if (!res.ok || json.error) {
-        toast({ title: t('fetch_failed'), description: getErrorMessage(json, { statusCode: res.status, locale: errorLocale }), variant: 'destructive' })
+        setFetchFailure(`${t('fetch_failed')}: ${getErrorMessage(json, { statusCode: res.status, locale: errorLocale })}`)
         return
       }
       fetchToast((json.data?.results ?? []) as PaymentFeedFetchResultJson[])
       onChanged()
     } catch {
-      toast({ title: t('fetch_failed'), variant: 'destructive' })
+      setFetchFailure(t('fetch_failed'))
     } finally {
       setFetching(false)
     }
@@ -372,6 +381,7 @@ function ConnectionSettings({
       ...(draft.payouts_from !== saved.payouts_from ? { payouts_from: draft.payouts_from } : {}),
       ...(draft.payouts_account !== saved.payouts_account ? { payouts_account: draft.payouts_account } : {}),
     }
+    setSaveFailure(null)
     setSaving(true)
     try {
       const res = await fetch(`${API}/connections/${connection.id}/settings`, {
@@ -381,14 +391,14 @@ function ConnectionSettings({
       })
       const json = await res.json()
       if (!res.ok || json.error) {
-        toast({ title: t('save_failed'), description: getErrorMessage(json, { statusCode: res.status, locale: errorLocale }), variant: 'destructive' })
+        setSaveFailure(`${t('save_failed')}: ${getErrorMessage(json, { statusCode: res.status, locale: errorLocale })}`)
         return
       }
       toast({ title: t('saved_toast') })
       if (json.data?.settings) setDraft(json.data.settings as PaymentFeedSettingsJson)
       onChanged()
     } catch {
-      toast({ title: t('save_failed'), variant: 'destructive' })
+      setSaveFailure(t('save_failed'))
     } finally {
       setSaving(false)
     }
@@ -418,6 +428,7 @@ function ConnectionSettings({
               {t('disconnect_button')}
             </Button>
           </SettingsRowEnd>
+          <RowFailure className="basis-full">{fetchFailure}</RowFailure>
         </SettingsRow>
       </SettingsGroup>
 
@@ -511,7 +522,7 @@ function ConnectionSettings({
             <SettingsRow
               label={t('payouts_account_label')}
               htmlFor={`payment-feed-payouts-account-${connection.id}`}
-              help={t('payouts_account_help', { provider: connection.provider_name })}
+              help={t('payouts_account_help', { provider: paymentFeedLabel(connection.provider_name) })}
               align="baseline"
             >
               <AccountCombobox
@@ -529,16 +540,15 @@ function ConnectionSettings({
         </SettingsGroup>
       ) : null}
 
-      {dirty ? (
-        <div className="sticky bottom-0 flex items-center gap-4 border-t border-border bg-background px-1 pb-3 pt-4">
-          <Button loading={saving} disabled={!canWrite} onClick={() => void save()}>
-            {t('save')}
-          </Button>
-          <Button variant="ghost" disabled={saving} onClick={() => setDraft(connection.resolved_settings)}>
-            {t('discard')}
-          </Button>
-        </div>
-      ) : null}
+      <DraftSaveBar
+        dirty={dirty}
+        saving={saving}
+        canWrite={canWrite}
+        failure={saveFailure}
+        onSave={() => void save()}
+        onDiscard={() => setDraft(connection.resolved_settings)}
+        discardLabel={t('discard')}
+      />
     </>
   )
 }

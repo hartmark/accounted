@@ -1133,6 +1133,7 @@ export const MASTER_DATA_DUMP_TABLES: MasterDataTableSpec[] = [
     denormalize: { prefix: 'invoice_', columns: ['currency', 'exchange_rate'] },
   },
   { name: 'migration_source_records', file: 'migration_source_records.json' },
+  { name: 'historical_receivable_references', file: 'historical_receivable_references.json', orderBy: 'created_at' },
   { name: 'invoice_payments', file: 'invoice_payments.json', orderBy: 'payment_date' },
   { name: 'invoice_reminders', file: 'invoice_reminders.json' },
   // Delivery metadata proves which recipient received the archived PDF and
@@ -1636,10 +1637,12 @@ export const ARCHIVE_COVERED_ELSEWHERE_TABLES: Record<string, string> = {
  * a portable räkenskapsinformation backup.
  */
 export const ARCHIVE_EXCLUDED_TABLES: Record<string, string> = {
+  transfer_recipients: 'saved recipients that prefill a bank transfer; each payment order is exported with its own copy of the account',
   company_features: 'which product features operators switched on for the company; configuration of the installation, no accounting content',
   company_ownership_trees: 'the public ownership tree last fetched from the registers for the Koncern page, re-fetchable at source; the aktiebok and the group links are exported',
   company_free_email_months: 'how many emails a company without email_send sent each month (a counter for the free plan); the emails themselves are in the delivery logs',
   company_formations: 'the founder\'s draft before the company existed (answers, payment state); the company it set up exports its aktiebok, roles, verifikat and the founding documents themselves',
+  payment_order_native_bindings: 'which bank browser session a Northmill payment is signed in; short-lived and empty of accounting content, the payment order itself is exported',
   ledger_account_days: 'sums of the journal per account and day, derived by triggers and rebuilt from it; the journal itself is exported',
   vat_eu_trade_fiscal_years: 'which räkenskapsår the nightly pass saw EU trade in, derived from the journal exported here; it only dates the helårsmoms deadline',
   vat_skatteverket_decisions:
@@ -1716,6 +1719,11 @@ export const ARCHIVE_EXCLUDED_TABLES: Record<string, string> = {
   byra_task_rules:
     "a byrå team's recurring tasks for the client (title, schedule, owner, note): the firm's own planning of its work, not the company's räkenskapsinformation and not the client's to export",
   byra_task_completions: 'who in the byrå team ticked which recurring task done, and when: the firm\'s own work log, as byra_task_rules',
+  byra_time_entries:
+    "the hours a byrå's team worked, some of them for the client, with its notes: the firm's own work log and basis for its invoices, not the client company's räkenskapsinformation and not the client's to export",
+  byra_client_agreements:
+    "what the client pays its byrå per hour or per month: the firm's own price list, not the client company's räkenskapsinformation. The invoices made by it are in the firm's archive",
+  byra_invoicing: 'which company a byrå invoices its hours from, and its hourly price: a setting of the firm. The invoices themselves are in the archive',
   byra_client_kyc:
     "a byrå team's kundkännedom of the client (risk profile, PEP answer): the firm's own record under the anti-money-laundering act, which it must not show the client (Lag 2017:630 4 kap. 9 §), not the company's räkenskapsinformation",
   byra_client_register_checks:

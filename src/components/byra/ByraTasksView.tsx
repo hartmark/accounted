@@ -22,13 +22,13 @@ import { dayHeading, monthName, shortMonthName, weekNumber, weekRange, weekdayNa
 import { quarterlyMonths } from '@/lib/byra/tasks/schedule'
 import { filterWeekByOwner, matchesOwner, weekCounts, withTicks, type OwnerFilter, type TaskOccurrence } from '@/lib/byra/tasks/week'
 import type { ByraTaskRuleView, ByraTasksPageData } from '@/lib/byra/tasks/load'
+import { DAY_BAND_CLASS } from './day-band'
 import { TaskRow } from './TaskRow'
 import { TaskRuleDialog } from './TaskRuleDialog'
+import { TaskTimeAsk } from './TaskTimeAsk'
+import { lineKey } from '@/lib/byra/time/week'
 
 type View = 'week' | 'rules'
-
-/** A day's heading over its tasks, as the day bands of Aktivitet (GroupBand): the week reads as one list. */
-const DAY_BAND_CLASS = 'flex h-9 items-end border-b-hairline px-2 pb-1.5 text-xs font-medium text-muted-foreground'
 
 /** A tick made on this page: what it set, and whether it is still being saved. */
 type PageTick = { done: TaskOccurrence['done']; saving: boolean }
@@ -39,7 +39,14 @@ type PageTick = { done: TaskOccurrence['done']; saving: boolean }
  * owner, and the recurring tasks themselves. Ticking is shown at once and
  * kept on the server; a change to a rule reloads the page's data.
  */
-export default function ByraTasksView({ data }: { data: ByraTasksPageData }) {
+export default function ByraTasksView({
+  data,
+  lastHours,
+}: {
+  data: ByraTasksPageData
+  /** How long the person's client work took last time; null for one who does not register time, who is not asked. */
+  lastHours: Record<string, number> | null
+}) {
   const t = useTranslations('byra_tasks')
   const locale = useLocale()
   const router = useRouter()
@@ -69,6 +76,9 @@ export default function ByraTasksView({ data }: { data: ByraTasksPageData }) {
     setPageTicks((prev) => new Map([...prev].filter(([, tick]) => tick.saving)))
   }
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set())
+  // The task just ticked, which asks how long it took, and the hours registered from here: a task ticked again is not asked twice.
+  const [asking, setAsking] = useState<string | null>(null)
+  const [logged, setLogged] = useState<ReadonlyMap<string, number>>(new Map())
 
   const rulesById = useMemo(() => new Map(data.rules.map((r) => [r.id, r])), [data.rules])
   // The clients whose tasks this person can tick and change; a viewer membership only reads.
@@ -132,11 +142,13 @@ export default function ByraTasksView({ data }: { data: ByraTasksPageData }) {
     const before = pageTicks.get(task.key)
     setPageTick(task.key, { done: done ? { byId: data.userId, at: new Date().toISOString() } : null, saving: true })
     setBusy((prev) => new Set(prev).add(task.key))
+    setAsking(done && lastHours ? task.key : null)
     try {
       const response = await fetch(`/api/byra/tasks/rules/${task.ruleId}/done/${task.dueDate}`, { method: done ? 'PUT' : 'DELETE' })
       const json = (await response.json().catch(() => null)) as { data?: { done: { done_by: string | null; done_at: string } | null } } | null
       if (!response.ok) {
         setPageTick(task.key, before)
+        setAsking(null)
         showError(json)
         return
       }
@@ -145,6 +157,7 @@ export default function ByraTasksView({ data }: { data: ByraTasksPageData }) {
       router.refresh()
     } catch {
       setPageTick(task.key, before)
+      setAsking(null)
       showError(null)
     } finally {
       setBusy((prev) => {
@@ -181,16 +194,20 @@ export default function ByraTasksView({ data }: { data: ByraTasksPageData }) {
   ]
   const ownerLabel = ownerItems.find((item) => item.id === owner)?.label ?? t('owner_all')
   const canCreate = data.available && writable.size > 0
+  const noRulesAtAll = data.available && data.rules.length === 0 && data.week.late.length === 0 && data.week.days.every((d) => d.tasks.length === 0)
 
+  // With no task yet the empty page holds the one Ny uppgift; the header's comes with the first.
   const header = (
     <PageHeader
       title={t('title')}
       help={<HelpPopover>{t('help')}</HelpPopover>}
       action={
-        <Button size="toolbar" onClick={() => openDialog()} disabled={!canCreate}>
-          <PlusIcon className="h-4 w-4" aria-hidden="true" />
-          {t('new_task')}
-        </Button>
+        noRulesAtAll ? undefined : (
+          <Button size="toolbar" onClick={() => openDialog()} disabled={!canCreate}>
+            <PlusIcon className="h-4 w-4" aria-hidden="true" />
+            {t('new_task')}
+          </Button>
+        )
       }
     />
   )
@@ -217,10 +234,17 @@ export default function ByraTasksView({ data }: { data: ByraTasksPageData }) {
       onToggle: toggle,
       onEdit: rule ? () => openDialog(rule) : null,
       onRemove: rule ? () => remove(rule) : null,
+      children: asking === task.key && (
+        <TaskTimeAsk
+          task={task}
+          last={lastHours?.[lineKey({ kind: 'client', company_id: task.companyId, client_name: null, activity: task.title })] ?? null}
+          logged={logged.get(task.key) ?? null}
+          onLogged={(hours) => setLogged((prev) => new Map(prev).set(task.key, hours))}
+          onSkip={() => setAsking(null)}
+        />
+      ),
     }
   }
-
-  const noRulesAtAll = data.available && data.rules.length === 0 && data.week.late.length === 0 && data.week.days.every((d) => d.tasks.length === 0)
 
   return (
     <div className="space-y-8">
@@ -345,7 +369,7 @@ export default function ByraTasksView({ data }: { data: ByraTasksPageData }) {
                       aria-label={t('edit_named', { title: rule.title, client: rule.companyName })}
                       onClick={() => openDialog(rule)}
                     >
-                      <PencilIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                      <PencilIcon className="h-4 w-4" aria-hidden="true" />
                     </Button>
                     <Button
                       size="icon"
@@ -353,7 +377,7 @@ export default function ByraTasksView({ data }: { data: ByraTasksPageData }) {
                       aria-label={t('remove_named', { title: rule.title, client: rule.companyName })}
                       onClick={() => remove(rule)}
                     >
-                      <TrashIcon className="h-3.5 w-3.5" aria-hidden="true" />
+                      <TrashIcon className="h-4 w-4" aria-hidden="true" />
                     </Button>
                   </span>
                 </li>

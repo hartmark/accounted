@@ -290,6 +290,28 @@ describe('TIC lookup route', () => {
     expect(data.isCeased).toBe(false)
   })
 
+  // The same sole trader's firm name: struck off with that registration at
+  // Bolagsverket ("Firmanamnet avregistrerat"), it is a former name. Writing
+  // it in named a restarted sole trader's new company after the old firm.
+  it('fills in no former firm name for a sole trader struck off at Bolagsverket who trades again', async () => {
+    mockSearch.mockResolvedValue({
+      ...mockDoc,
+      registrationNumber: '1900010198020001',
+      names: [{ nameOrIdentifier: 'Gamla Firman', companyNamingType: 'legalName' }],
+      legalEntityType: 'Enskild näringsidkare',
+      isCeased: true,
+      activityStatus: 'isActive',
+      isRegisteredForFTax: true,
+      isRegisteredForVAT: true,
+    })
+
+    const { data } = await (await lookupHandler(makeRequest('000101-9802'))).json()
+    expect(data.companyName).toBe('')
+    expect(data.isCeased).toBe(false)
+    expect(data.legalEntityType).toBe('Enskild näringsidkare')
+    expect(data.registration).toEqual({ fTax: true, vat: true })
+  })
+
   // SCB's "Är ej längre verksam": no F-skatt, no moms, not an employer. The
   // company is still registered at Bolagsverket and still keeps books.
   it.each(['isNoLongerActive', 'hasNeverBeenActive'])(
@@ -384,6 +406,24 @@ describe('TIC lookup route', () => {
     const res = await lookupHandler(makeRequest('556036-0793'))
     expect(res.status).toBe(500)
   })
+
+  // A sole trader's org number is the owner's personnummer.
+  it.each([new TICAPIError('Request timeout', undefined, 'TIMEOUT'), new Error('boom')])(
+    'logs a failed lookup with the number of a company, never with a person\'s (%s)',
+    async (failure) => {
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+      mockSearch.mockRejectedValue(failure)
+
+      await lookupHandler(makeRequest('556036-0793'))
+      expect(JSON.stringify(error.mock.calls)).toContain('5560360793')
+
+      error.mockClear()
+      for (const number of ['900101-2385', '19900101-2385', '199001012385']) await lookupHandler(makeRequest(number))
+      expect(error).toHaveBeenCalledTimes(3)
+      expect(JSON.stringify(error.mock.calls)).not.toMatch(/900101|2385/)
+      error.mockRestore()
+    },
+  )
 })
 
 describe('TIC lookup route: SCB fallback after a miss', () => {

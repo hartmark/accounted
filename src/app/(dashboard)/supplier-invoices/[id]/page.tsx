@@ -79,6 +79,8 @@ import {
   type InvoiceLifecycle,
   type SupplierInvoiceLadderStage,
 } from '@/lib/supplier-invoices/stages'
+import { paymentOrderEntryHref } from '@/components/payments/payment-order-entry'
+import { paymentOrderWaitsFor } from '@/lib/payments/orders/status'
 import { formatCurrency } from '@/lib/utils'
 import { supplierInvoiceDisplayFigures } from '@/lib/bookkeeping/supplier-invoice-display-figures'
 import {
@@ -96,7 +98,7 @@ import { supplierInvoiceBankAppQr } from '@/lib/payments/bank-app-qr'
 import { PaymentReferenceDialog } from '@/components/supplier-invoices/PaymentReferenceDialog'
 import { SupplierInvoiceNoteDialog } from '@/components/supplier-invoices/SupplierInvoiceNoteDialog'
 import { ChangeSupplierDialog } from '@/components/supplier-invoices/ChangeSupplierDialog'
-import { isStandaloneSupplierCredit } from '@/lib/invoices/supplier-credit-setoff/plan'
+import { creditWaitsForRefund, isStandaloneSupplierCredit } from '@/lib/invoices/supplier-credit-setoff/plan'
 import { supplierChangeRowRefusal } from '@/lib/supplier-invoices/change-supplier-rules'
 import { DueDateDialog } from '@/components/supplier-invoices/DueDateDialog'
 import { SupplierInvoiceAttestPanel, useSupplierInvoiceAttest } from '@/components/supplier-invoices/SupplierInvoiceAttestPanel'
@@ -847,11 +849,18 @@ export default function SupplierInvoiceDetailPage() {
       setoffOnArrivalHandled.current = false
       return
     }
-    if (setoffOnArrivalHandled.current || !invoice || invoice.id !== params.id) return
+    // The accounting method decides whether the credit waits for its refund
+    // instead: wait for the settings before deciding.
+    if (setoffOnArrivalHandled.current || !invoice || invoice.id !== params.id || !companySettings) return
     setoffOnArrivalHandled.current = true
     router.replace(`/supplier-invoices/${invoice.id}`, { scroll: false })
-    if (canWrite && isStandaloneSupplierCredit(invoice) && isMatchableSupplierInvoiceStatus(invoice.status)) setIsSetoffOpen(true)
-  }, [setoffOnArrival, invoice, params.id, canWrite, router])
+    if (
+      canWrite &&
+      isStandaloneSupplierCredit(invoice) &&
+      !creditWaitsForRefund(invoice, companySettings.accounting_method) &&
+      isMatchableSupplierInvoiceStatus(invoice.status)
+    ) setIsSetoffOpen(true)
+  }, [setoffOnArrival, invoice, params.id, canWrite, router, companySettings])
 
   if (isLoading) {
     return <DetailPageSkeleton layout="document" />
@@ -928,6 +937,10 @@ export default function SupplierInvoiceDetailPage() {
   // A credit from the supplier registered on its own, below zero: set off
   // against the supplier's open invoices, never paid.
   const standaloneCredit = isStandaloneSupplierCredit(invoice)
+  // Under kontantmetoden such a credit books nothing until the supplier pays
+  // it back (ownCreditRegistration 'waits_for_refund'): it waits for the
+  // refund, which is linked as its payment. It is not set off here.
+  const waitsForRefund = creditWaitsForRefund(invoice, companySettings?.accounting_method)
   // A självfaktura (crm#1367) is titled as one: the number is the company's.
   const title = !docNumber
     ? t('arrival_header', { number: invoice.arrival_number })
@@ -1105,7 +1118,10 @@ export default function SupplierInvoiceDetailPage() {
       : []),
   ].map((option) => ({ ...option, disabled: isProcessing || !canWrite, disabledTitle: payDisabledTitle }))
   // "Kvitta mot fakturor": a supplier's credit against its open invoices.
-  const canSetOff = standaloneCredit && isMatchableSupplierInvoiceStatus(invoice.status)
+  const canSetOff = standaloneCredit && !waitsForRefund && isMatchableSupplierInvoiceStatus(invoice.status)
+  const refundText = t('awaiting_refund', {
+    amount: formatCurrency(Math.abs(Number(invoice.remaining_amount ?? 0)), invoice.currency),
+  })
   // A bank row that looks like its payment (the state's "Ser betald ut?"): the
   // next step is to confirm that row, from the state's chip, not to pay again.
   const looksPaid = paymentState?.code === 'looks_paid' || paymentState?.code === 'looks_booked'
@@ -1141,7 +1157,11 @@ export default function SupplierInvoiceDetailPage() {
 
   const statusChips = (
     <>
-      {paymentState !== undefined && <PaymentStateChips invoice={stateFacts} state={paymentState} attests={attests} size="sm" />}
+      {waitsForRefund ? (
+        <span className="text-sm text-muted-foreground">{refundText}</span>
+      ) : (
+        paymentState !== undefined && <PaymentStateChips invoice={stateFacts} state={paymentState} attests={attests} size="sm" />
+      )}
       {items.some(itemHasAccrual) && (
         <Badge variant="outline" className="gap-1">
           <CalendarDaysIcon className="h-3 w-3" />
@@ -1355,7 +1375,7 @@ export default function SupplierInvoiceDetailPage() {
       {/* The invoice head is one line of facts. The number is the title, the
           dates that moved are on the strip, so only the supplier and the
           document facts remain. */}
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-[13px] text-muted-foreground" data-ph-mask>
+      <div className="grid grid-cols-1 gap-x-6 gap-y-2 text-[13px] text-muted-foreground sm:flex sm:flex-wrap sm:items-center" data-ph-mask>
         {invoice.supplier && (
           <Link href={`/suppliers/${invoice.supplier.id}`} className="text-foreground hover:underline">
             {invoice.supplier.name}
@@ -1376,7 +1396,7 @@ export default function SupplierInvoiceDetailPage() {
               type="button"
               onClick={() => setIsDueDateDialogOpen(true)}
               aria-label={t('due_date_dialog_title')}
-              className="ml-1.5 text-muted-foreground underline-offset-2 hover:underline"
+              className="ml-1.5 text-muted-foreground underline-offset-[3px] hover:underline"
             >
               {t('due_date_edit')}
             </button>
@@ -1398,7 +1418,7 @@ export default function SupplierInvoiceDetailPage() {
               <button
                 type="button"
                 onClick={() => setIsOcrDialogOpen(true)}
-                className={cn('text-foreground underline-offset-2 hover:underline', invoice.payment_reference && 'ml-1.5 text-muted-foreground')}
+                className={cn('text-foreground underline-offset-[3px] hover:underline', invoice.payment_reference && 'ml-1.5 text-muted-foreground')}
               >
                 {invoice.payment_reference ? t('ocr_edit') : t('ocr_add')}
               </button>
@@ -1476,7 +1496,7 @@ export default function SupplierInvoiceDetailPage() {
                       <td className={TD_CLASS}>
                         <InlineAccountCell item={item} editable={lineAccountEditable} entityType={(company?.entity_type ?? 'aktiebolag') as EntityType} accounts={accounts} label={t('line_account_edit')} onCommit={changeLineAccount} />
                       </td>
-                      <td className={cn(TD_CLASS, 'text-right tabular-nums')}>{Math.round(item.vat_rate * 100)}%</td>
+                      <td className={cn(TD_CLASS, 'text-right tabular-nums')}>{Math.round(item.vat_rate * 100)} %</td>
                       <td className={cn(TD_CLASS, 'text-right tabular-nums')}>
                         {formatRowAmount(item.line_total, invoice.currency)}
                       </td>
@@ -1490,7 +1510,7 @@ export default function SupplierInvoiceDetailPage() {
             </div>
 
             {/* Narrow screens: one flat row per line, no numeric columns to cram. */}
-            <div className="divide-y divide-border text-sm md:hidden">
+            <div className="divide-y-hairline text-sm md:hidden">
               {items.map((item) => (
                 <div key={item.id} className="flex items-start justify-between gap-4 py-3">
                   <div className="min-w-0">
@@ -1542,7 +1562,7 @@ export default function SupplierInvoiceDetailPage() {
                   <button
                     type="button"
                     onClick={() => setIsNoteDialogOpen(true)}
-                    className="text-xs text-muted-foreground underline-offset-2 hover:underline"
+                    className="text-xs text-muted-foreground underline-offset-[3px] hover:underline"
                   >
                     {t('notes_edit')}
                   </button>
@@ -1555,7 +1575,7 @@ export default function SupplierInvoiceDetailPage() {
                 <button
                   type="button"
                   onClick={() => setIsNoteDialogOpen(true)}
-                  className="py-2 text-sm text-foreground underline-offset-2 hover:underline"
+                  className="py-2 text-sm text-foreground underline-offset-[3px] hover:underline"
                 >
                   {t('notes_add')}
                 </button>
@@ -1568,14 +1588,18 @@ export default function SupplierInvoiceDetailPage() {
               exist, so a partly paid invoice exposes what is still open. */}
           <DetailSection kicker={t('payment_section')}>
             {/* Paid or not, as the header says it: the section's first line. */}
-            {paymentState !== undefined && (
-              <div className="py-2">
-                <PaymentStateChips invoice={stateFacts} state={paymentState} attests={attests} size="sm" />
-              </div>
+            {waitsForRefund ? (
+              <div className="py-2 text-sm text-muted-foreground">{refundText}</div>
+            ) : (
+              paymentState !== undefined && (
+                <div className="py-2">
+                  <PaymentStateChips invoice={stateFacts} state={paymentState} attests={attests} size="sm" />
+                </div>
+              )
             )}
             {lifecycle?.batch && (
               <DefRow label={t('payment_file_label')}>
-                <Link href="/supplier-invoices/payment-files" className="hover:underline underline-offset-4">
+                <Link href="/supplier-invoices/payment-files" className="hover:underline underline-offset-[3px]">
                   {t('payment_file_created', { date: formatDate(lifecycle.batch.created_at) })}
                 </Link>
               </DefRow>
@@ -1586,7 +1610,8 @@ export default function SupplierInvoiceDetailPage() {
                 approved and signed. */}
             {lifecycle?.payment_order && (
               <DefRow label={t('bank_payment_label')}>
-                <Link href="/payments" className="hover:underline underline-offset-4">
+                <div className="space-y-2">
+                <Link href={paymentOrderEntryHref(lifecycle.payment_order.id)} className="hover:underline underline-offset-[3px]">
                   {t('bank_payment_created', {
                     date: formatDate(lifecycle.payment_order.created_at),
                     payDate: formatDate(lifecycle.payment_order.requested_execution_date),
@@ -1596,6 +1621,10 @@ export default function SupplierInvoiceDetailPage() {
                     ? `, ${stateText.headline.toLocaleLowerCase(locale)}`
                     : null}
                 </Link>
+                {canWrite && <div><Button asChild size="toolbar" variant="outline"><Link href={paymentOrderEntryHref(lifecycle.payment_order.id)}>
+                  {t(paymentOrderWaitsFor(lifecycle.payment_order) === 'signature' || lifecycle.payment_order.status === 'awaiting_signature' ? 'open_bank_signing' : 'open_bank_payment')}
+                </Link></Button></div>}
+                </div>
               </DefRow>
             )}
             {(canSetAutoDebit || (invoice.auto_debit && !invoice.is_credit_note)) && (
@@ -1655,26 +1684,26 @@ export default function SupplierInvoiceDetailPage() {
                 </label>
               </DefRow>
             )}
-            <DefRow label={t('paid_label')}>
+            <DefRow label={t('paid_label')} className="grid-cols-[minmax(0,1fr)_auto] items-baseline">
               <span className="tabular-nums">{formatCurrency(invoice.paid_amount, invoice.currency)}</span>
             </DefRow>
-            <DefRow label={t('remaining_label')}>
+            <DefRow label={t('remaining_label')} className="grid-cols-[minmax(0,1fr)_auto] items-baseline">
               <span className={cn('tabular-nums', invoice.status === 'partially_paid' && 'text-attn')}>
                 {formatCurrency(invoice.remaining_amount, invoice.currency)}
               </span>
             </DefRow>
             {payments.length > 0 && (
-              <DefRow label={t('payment_history_title')} className="items-baseline">
-                <ul className="divide-y divide-border">
+              <div className="mt-5 space-y-2"><h3 className="text-sm text-muted-foreground">{t('payment_history_title')}</h3>
+                <ul className="divide-y-hairline">
                   {payments.map((p) => (
-                    <li key={p.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2 first:pt-0 last:pb-0">
+                    <li key={p.id} className="grid min-w-0 grid-cols-2 items-baseline gap-x-4 gap-y-2 py-3 first:pt-0 last:pb-0">
                       <span className="tabular-nums text-muted-foreground">{formatDate(p.payment_date)}</span>
-                      <span className="tabular-nums">{formatCurrency(p.amount, p.currency)}</span>
-                      {p.notes && <span className="min-w-0 truncate text-muted-foreground">{p.notes}</span>}
+                      <span className="text-right tabular-nums">{formatCurrency(p.amount, p.currency)}</span>
+                      {p.notes && <span className="col-span-2 min-w-0 break-words text-muted-foreground">{p.notes === 'Provider migration' ? t('payment_source_import') : p.notes}</span>}
                       {p.journal_entry_id && (
                         <Link
                           href={`/bookkeeping/${p.journal_entry_id}`}
-                          className="ml-auto text-xs text-muted-foreground hover:text-foreground hover:underline"
+                          className="text-xs text-foreground underline underline-offset-[3px]"
                         >
                           {t('view_voucher')}
                         </Link>
@@ -1695,7 +1724,7 @@ export default function SupplierInvoiceDetailPage() {
                     </li>
                   ))}
                 </ul>
-              </DefRow>
+              </div>
             )}
           </DetailSection>
 
@@ -1892,6 +1921,7 @@ export default function SupplierInvoiceDetailPage() {
         defaultPaymentAccount={companySettings?.last_supplier_payment_account}
         bankAppQr={bankAppQr}
         linkTo={linkTo}
+        linkOnly={waitsForRefund}
         onPaid={async () => {
           await fetchInvoice()
         }}

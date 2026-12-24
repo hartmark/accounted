@@ -1,12 +1,14 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { Fragment, useMemo, useState } from 'react'
 import Link from 'next/link'
 import useSWR from 'swr'
 import { useTranslations } from 'next-intl'
 import { EllipsisHorizontalIcon } from '@/components/icons'
 import { Button } from '@/components/ui/button'
+import { RowFailure, useRowFailure } from '@/components/ui/row-failure'
 import { Badge } from '@/components/ui/badge'
+import { DestructiveConfirmDialog, useDestructiveConfirm } from '@/components/ui/destructive-confirm-dialog'
 import { Switch } from '@/components/ui/switch'
 import { ToolbarSearch, TOOLBAR_SEARCH_END_CLASS } from '@/components/ui/toolbar-search'
 import { SegmentedControl } from '@/components/ui/segmented-control'
@@ -158,9 +160,12 @@ export default function RulesList() {
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState<Filter>('all')
   const [busyId, setBusyId] = useState<string | null>(null)
+  // A row action that failed says so under its row (RowFailure), never in a toast.
+  const { failureFor, fail: failRow, clear: clearRowFailure } = useRowFailure()
   // The rule the pause dialog asks about; kept while it closes so its title stays.
   const [pauseTarget, setPauseTarget] = useState<RuleRow | null>(null)
   const [pausing, setPausing] = useState(false)
+  const { dialogProps: deleteDialogProps, confirm: confirmDelete } = useDestructiveConfirm()
 
   const rows = useMemo(() => {
     const all = data ?? []
@@ -175,6 +180,7 @@ export default function RulesList() {
   const hasRules = (data?.length ?? 0) > 0
 
   async function setMode(rule: RuleRow, mode: RuleMode) {
+    clearRowFailure()
     setBusyId(rule.id)
     try {
       const res = await fetch(`/api/rules/${rule.id}`, {
@@ -184,7 +190,7 @@ export default function RulesList() {
       })
       const body = await res.json().catch(() => ({}))
       if (!res.ok || body.error) {
-        toast({ title: t('toast_failed'), description: getErrorMessage(body, { statusCode: res.status }), variant: 'destructive' })
+        failRow(rule.id, `${t('toast_failed')}: ${getErrorMessage(body, { statusCode: res.status })}`)
         return
       }
       toast({ title: mode === 'paused' ? t('toast_paused') : t('toast_resumed') })
@@ -194,12 +200,40 @@ export default function RulesList() {
     }
   }
 
+  async function removeRule(rule: RuleRow) {
+    clearRowFailure()
+    await confirmDelete(
+      {
+        title: t('delete_title', { counterparty: counterpartyTitle(rule.counterparty_name) }),
+        // A paused rule also keeps the counterparty's history quiet: deleting it is not a stronger pause.
+        description: rule.mode === 'paused' ? t('delete_description_paused') : t('delete_description'),
+        confirmLabel: t('delete_confirm'),
+      },
+      async () => {
+        // A refusal stays in the confirm, said in its footer.
+        let res: Response
+        try {
+          res = await fetch(`/api/rules/${rule.id}`, { method: 'DELETE' })
+        } catch {
+          // No answer from the server: said in the footer too, where the same press tries again.
+          return t('delete_failed')
+        }
+        // Already gone (deleted by someone else, or an answer that was lost): the list drops the row.
+        if (res.status === 404) await mutate()
+        if (!res.ok) return getErrorMessage(await res.json().catch(() => ({})), { statusCode: res.status })
+        toast({ title: t('toast_deleted') })
+        await mutate()
+      },
+    )
+  }
+
   async function setAlwaysReview(rule: RuleRow, alwaysReview: boolean) {
+    clearRowFailure()
     setBusyId(rule.id)
     try {
       const saved = await saveAlwaysReview(rule.id, alwaysReview)
       if (!saved.ok) {
-        toast({ title: t('toast_failed'), description: getErrorMessage(saved.body, { statusCode: saved.status }), variant: 'destructive' })
+        failRow(rule.id, `${t('toast_failed')}: ${getErrorMessage(saved.body, { statusCode: saved.status })}`)
         return
       }
       toast({ title: t(alwaysReviewToastKey(rule, alwaysReview)) })
@@ -303,12 +337,13 @@ export default function RulesList() {
               </tr>
             ) : (
               rows.map((r) => (
-                <tr key={r.id} className="group transition-colors duration-150 hover:bg-secondary/35">
+                <Fragment key={r.id}>
+                <tr className="group transition-colors duration-150 hover:bg-secondary/35">
                   {/* py-2.5 keeps the 22px mark inside the 44px row. */}
                   <td className={cn(TD_CLASS, 'max-w-0 min-w-[240px] py-2.5')}>
                     <div className="flex min-w-0 items-center gap-2">
                       <BrandMark name={counterpartyTitle(r.counterparty_name)} className="shrink-0" />
-                      <Link href={`/rules/${r.id}`} title={ruleTitle(r)} className="min-w-0 truncate underline-offset-4 hover:underline">
+                      <Link href={`/rules/${r.id}`} title={ruleTitle(r)} className="min-w-0 truncate underline-offset-[3px] hover:underline">
                         <span className="text-foreground">{counterpartyTitle(r.counterparty_name)}</span>
                         <span className="text-muted-foreground"> → {accountLabel(ruleCategoryAccount(r))}</span>
                       </Link>
@@ -323,7 +358,7 @@ export default function RulesList() {
                   </td>
                   <td className={cn(TD_CLASS, 'text-right tabular-nums')}>{r.occurrence_count}</td>
                   <td className={cn(TD_CLASS, 'text-right tabular-nums', r.corrections === 0 && 'text-muted-foreground')}>
-                    {r.corrections || '–'}
+                    {r.corrections || '-'}
                   </td>
                   <td className={cn(TD_CLASS, 'whitespace-nowrap')}>
                     {/* A flex box, not a line box: the inline switch would add 4px to the row. */}
@@ -337,7 +372,7 @@ export default function RulesList() {
                     </div>
                   </td>
                   <td className={cn(TD_CLASS, 'whitespace-nowrap text-muted-foreground date-figures')}>
-                    {r.last_seen_date ? formatDate(r.last_seen_date) : '–'}
+                    {r.last_seen_date ? formatDate(r.last_seen_date) : '-'}
                   </td>
                   {/* py-2 and a flex box keep the 28px menu button inside the 44px row. */}
                   <td className={cn(TD_CLASS, 'py-2')}>
@@ -371,11 +406,20 @@ export default function RulesList() {
                               {t('pause')}
                             </DropdownMenuItem>
                           )}
+                          <DropdownMenuItem disabled={!canWrite} onClick={() => void removeRule(r)}>{t('delete')}</DropdownMenuItem>
                         </DropdownMenuContent>
                       </DropdownMenu>
                     </div>
                   </td>
                 </tr>
+                {failureFor(r.id) && (
+                  <tr>
+                    <td colSpan={6} className="px-2 pb-2">
+                      <RowFailure>{failureFor(r.id)}</RowFailure>
+                    </td>
+                  </tr>
+                )}
+                </Fragment>
               ))
             )}
           </tbody>
@@ -393,6 +437,7 @@ export default function RulesList() {
           }}
         />
       )}
+      <DestructiveConfirmDialog {...deleteDialogProps} />
     </div>
   )
 }

@@ -12,7 +12,7 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { PAGE_BOTTOM_BAR_PROPS } from '@/components/ui/fab-clearance'
 import { ChevronLeftIcon, ChevronRightIcon, CheckIcon } from '@/components/icons'
 import { CountTile } from '@/components/ui/count-tile'
-import { cn, formatAmount, formatCurrency, formatDate } from '@/lib/utils'
+import { cn, formatAmount, formatCurrency, formatDate, intlDateLocale } from '@/lib/utils'
 import { useClockValue } from '@/lib/hooks/use-clock-value'
 import { HEM_HREF } from '@/lib/navigation/hem-address'
 import type { HemStep } from '@/lib/worklist/hem-step'
@@ -91,7 +91,7 @@ type T = ReturnType<typeof useTranslations>
 
 /** The weekday line, "torsdag 5 november" or "Thursday 5 November", read in the viewer's time zone. */
 function weekdayLine(now: Date, timeZone: string | undefined, locale: string): string {
-  return new Intl.DateTimeFormat(locale === 'en' ? 'en-GB' : 'sv-SE', { weekday: 'long', day: 'numeric', month: 'long', timeZone }).format(now)
+  return new Intl.DateTimeFormat(intlDateLocale(locale), { weekday: 'long', day: 'numeric', month: 'long', timeZone }).format(now)
 }
 
 export function amountText(amount: NeedRow['amount']): string {
@@ -251,7 +251,6 @@ export function HemCalm({
   const t = useTranslations('hem')
   const tCommon = useTranslations('common')
   const tPending = useTranslations('pending')
-  const tDashboard = useTranslations('dashboard')
   const router = useRouter()
   const locale = useLocale()
   const dateLine = useClockValue((now, timeZone) => weekdayLine(now, timeZone, locale))
@@ -268,7 +267,7 @@ export function HemCalm({
     !listedGroups.has(row.group) && first.findIndex((other) => other.group === row.group) === index ? row.group : undefined
   const handedOff = useRefreshOnReturn()
   const weekly = useWeeklyRun(handedOff)
-  const primary = stepLead(step, t, approveHref, tDashboard('first_thing_book_prompt'), handedOff) ?? leadOf(rows, lead, t)
+  const primary = stepLead(step, t, approveHref, t('step_prepare_prompt'), handedOff) ?? leadOf(rows, lead, t)
   // Kom igång leads the page until something is
   // urgent; then the three blocks (Först, Behöver dig, Rutin) come first and
   // it follows.
@@ -326,7 +325,7 @@ export function HemCalm({
       {first.length > 0 && (
         <section aria-label={t('first_title')}>
           <h2 className={SECTION_TITLE_CLASS}>{t('first_title')}</h2>
-          <ul className="-mx-2 mt-2 border-t-hairline">
+          <ul className="@container -mx-2 mt-2 border-t-hairline">
             {first.map((row, index) =>
               row.embed ? (
                 <li key={row.key} id={anchorOf(row, index)} className="px-1">
@@ -424,11 +423,13 @@ function ListRow({ row, todayIso, t, id }: { row: NeedRow; todayIso: string; t: 
           )}
         </span>
       )}
-      <span className="flex shrink-0 justify-start empty:hidden sm:w-24 sm:empty:flex">
+      {/* The När and Belopp columns by the list's own width: beside the menu on a tablet the list is a
+          phone's width, where two empty 6rem columns and a button left the label no room at all. */}
+      <span className="flex shrink-0 justify-start empty:hidden @xl:w-24 @xl:empty:flex">
         <WhenCell row={row} todayIso={todayIso} t={t} />
       </span>
-      <span className="shrink-0 text-right text-[13px] tabular-nums empty:hidden sm:w-24 sm:empty:block">{row.amount ? amountText(row.amount) : null}</span>
-      <ChevronRightIcon className="hidden h-3.5 w-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity duration-150 group-hover:opacity-100 sm:block" />
+      <span className="shrink-0 text-right text-[13px] tabular-nums empty:hidden @xl:w-24 @xl:empty:block">{row.amount ? amountText(row.amount) : null}</span>
+      <ChevronRightIcon className="hidden h-3.5 w-3.5 shrink-0 text-muted-foreground opacity-0 transition-opacity duration-150 group-hover:opacity-100 @xl:block" />
     </li>
   )
 }
@@ -443,12 +444,12 @@ function NeedGroups({ rows, todayIso, t }: { rows: NeedRow[]; todayIso: string; 
   const groups = groupRows(rows)
   const [openGroups, setOpenGroups] = useState<ReadonlySet<NeedGroup>>(new Set())
   return (
-    <div className="-mx-2 mt-2">
-      <div className="hidden h-8 items-center gap-3 border-b-hairline px-2 text-xs font-medium text-muted-foreground sm:flex" aria-hidden>
+    <div className="@container -mx-2 mt-2">
+      <div className="hidden h-8 items-center gap-3 border-b-hairline px-2 text-xs font-medium text-muted-foreground @xl:flex" aria-hidden>
         <span className="min-w-0 flex-1">{t('col_what')}</span>
         <span className="w-24 shrink-0">{t('col_when')}</span>
         <span className="w-24 shrink-0 text-right">{t('col_amount')}</span>
-        <span className="hidden w-3.5 shrink-0 sm:block" />
+        <span className="hidden w-3.5 shrink-0 @xl:block" />
       </div>
       {groups.map(({ group, rows: groupRowsOf }) => {
         const { shown, hidden } = shownRows(groupRowsOf, openGroups.has(group))
@@ -671,8 +672,9 @@ export function GuidedSteps({
           <span className="whitespace-nowrap text-xs tabular-nums text-muted-foreground" aria-live="polite">
             {t('borja_progress', { index: index + 1, count: rows.length })}
           </span>
-          <Button variant="ghost" onClick={() => onStep(next)}>
-            {t('borja_skip')}
+          {/* The step stays in the queue: this only moves on, so it is an arrow, not "Hoppa över". */}
+          <Button variant="ghost" size="icon" aria-label={t('borja_next')} title={t('borja_next')} onClick={() => onStep(next)}>
+            <ChevronRightIcon className="h-4 w-4" />
           </Button>
           <span className="ml-auto flex flex-wrap items-center justify-end gap-2">
             {row.extra}

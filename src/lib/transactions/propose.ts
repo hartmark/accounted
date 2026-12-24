@@ -19,7 +19,7 @@ import type { AssistantRead } from '@/lib/agent/categorize/read'
 import { ASSISTANT_READS } from '@/lib/composition/assistant-reads'
 import { CLEARING_PROPOSERS } from '@/lib/composition/clearing-proposals'
 import { createLogger } from '@/lib/logger'
-import { booksRevenue, booksSwedishInputVat, proposalFromTemplate, readFitsBox, reverseChargeBoxesOf, slateAccount, type BookingProposal } from '@/lib/bookkeeping/proposal'
+import { booksRevenue, booksSwedishInputVat, proposalFromTemplate, readFitsBox, reverseChargeBoxesOf, slateAccount, type BookingProposal, type OwnTransferPair } from '@/lib/bookkeeping/proposal'
 import { getTemplateById } from '@/lib/bookkeeping/booking-templates'
 import { isKronorCurrency, resolveSekAmountOrNull } from '@/lib/bookkeeping/currency-utils'
 import { resolveSettlementAccount } from '@/lib/bookkeeping/settlement-account'
@@ -35,10 +35,12 @@ import { isBookingPrecedentEnabled } from '@/lib/env/booking-precedent-switch'
 import { loadBookingPrecedents, loadPrecedentLines, loadPrecedentTransfers, precedentProposal, type PrecedentBooking, type PrecedentLines } from './booking-precedent'
 import { markUnconfirmedReverseChargeBoxes } from './reverse-charge-box-evidence'
 import { isManagedPaymentsRow } from './managed-payments'
+import { leadWithOwnAccount, loadOwnAccountTransfers } from './own-account-proposal'
 import { memoryAccountsFor, memoryProposal, type MemoryAccount, type MemoryFact } from './memory-account'
 import { leadWithOwnTransfer, loadOwnTransferProposals } from './own-transfer'
 import { SAVED_FACTS } from '@/lib/composition/saved-facts'
 import { readSkattekontoInBooksOrDefault } from '@/lib/company/skattekonto-in-books'
+import { readInSlices } from '@/lib/supabase/read-in-slices'
 import type { Transaction, EntityType, CategorizationTemplate, MappingRule } from '@/types'
 
 /**
@@ -493,14 +495,27 @@ export async function proposeForTransactions(
     if (memory) proposals[tx.id] = leadWithMemory(proposals[tx.id] ?? [], memory, () => memoryProposal(tx, memory, entityType, vatRegistered))
   }
 
-  // Money a clearing proposal knows, on either row, is no transfer.
   for (const [txId, transfer] of ownTransfers) {
-    if (clearings.has(txId) || clearings.has(transfer.transfer_pair?.transaction_id ?? '')) continue
+    if (clearingKnows(txId, transfer, clearings)) continue
     proposals[txId] = leadWithOwnTransfer(proposals[txId] ?? [], transfer)
   }
 
   for (const tx of transactions) {
     proposals[tx.id] = leadWithSkattekonto(proposals[tx.id] ?? [], tx, { inBooks: skattekontoInBooks })
+  }
+
+  // A move between two of the company's own accounts, named by the
+  // counterparty IBAN: ahead of what the text looks like, behind a clearing.
+  const ownAccountTransfers = await loadOwnAccountTransfers(supabase, companyId, transactions, log).catch((err: unknown) => {
+    log.warn('own-account transfers read failed; the list stands without them', { companyId, error: err instanceof Error ? err.message : String(err) })
+    return new Map<string, BookingProposal>()
+  })
+  // A row the two-row pairing above already proposes as a transfer keeps that
+  // one; the IBAN reads the rows it withholds (an underlag on the row, the
+  // other leg not fetched or already booked).
+  for (const [txId, transfer] of ownAccountTransfers) {
+    if (proposals[txId]?.some((p) => p.source === 'transfer')) continue
+    proposals[txId] = leadWithOwnAccount(proposals[txId] ?? [], transfer)
   }
 
   for (const [txId, clearing] of clearings) {
@@ -540,6 +555,47 @@ function pairStatesPurchase(tx: Pick<Transaction, 'amount'>, learned: Categoriza
   )
 }
 
+/** Money a clearing proposal knows, on either row, is no transfer. */
+function clearingKnows(txId: string, transfer: BookingProposal, clearings: ReadonlyMap<string, BookingProposal>): boolean {
+  return clearings.has(txId) || clearings.has(transfer.transfer_pair?.transaction_id ?? '')
+}
+
+/**
+ * The transfer between two of the company's own accounts that each open row
+ * among `transactionIds` is one side of, as proposeForTransactions proposes
+ * it, without asking the other sources: for a reader that needs only this
+ * answer, Kvittojakten's worklist (lib/receipt-hunt/agent-worklist.ts), which
+ * then tells an agent to book the row as a transfer instead of searching the
+ * mail for a receipt that does not exist. A row that is no longer open is
+ * not asked about. Throws on a failed read of the rows, the transfers or a
+ * clearing check (strict, on either row): an unchecked pair is no answer.
+ */
+export async function proposeOwnTransfers(
+  supabase: SupabaseClient,
+  companyId: string,
+  transactionIds: readonly string[],
+): Promise<Map<string, OwnTransferPair>> {
+  const out = new Map<string, OwnTransferPair>()
+  if (transactionIds.length === 0) return out
+  const read = await readInSlices<Transaction>([...new Set(transactionIds)], (slice) =>
+    supabase.from('open_bank_rows').select('*').eq('company_id', companyId).in('id', slice),
+  )
+  if (read.error) throw new Error(`open rows read failed: ${read.error.message}`)
+  if (read.data.length === 0) return out
+  let topologyRead: Promise<CounterLegTopology | null> | undefined
+  const readTopology = () => (topologyRead ??= loadCounterLegTopology(supabase, companyId))
+  const clearingsOf = (rows: readonly Transaction[]) =>
+    proposeClearings(supabase, companyId, rows, CLEARING_PROPOSERS, log, { strict: true })
+  const [clearings, transfers] = await Promise.all([
+    clearingsOf(read.data),
+    loadOwnTransferProposals(supabase, companyId, read.data, { readTopology, clearingsOf }),
+  ])
+  for (const [txId, transfer] of transfers) {
+    if (transfer.transfer_pair && !clearingKnows(txId, transfer, clearings)) out.set(txId, transfer.transfer_pair)
+  }
+  return out
+}
+
 /**
  * A clearing proposal (lib/transactions/clearing-proposals.ts) leads the
  * row's list: the money is already booked onto the clearing account, so a
@@ -554,7 +610,7 @@ export function leadWithClearing(list: BookingProposal[], clearing: BookingPropo
 
 /** The company's own sources: they lead the row, and the saved memory goes after them. */
 function isCompanyOwn(p: BookingProposal): boolean {
-  return p.source === 'rule' || p.source === 'counterparty' || p.source === 'precedent' || p.source === 'clearing'
+  return p.source === 'rule' || p.source === 'counterparty' || p.source === 'precedent' || p.source === 'clearing' || p.source === 'own_account'
 }
 
 /**

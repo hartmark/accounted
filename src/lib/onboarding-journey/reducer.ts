@@ -14,7 +14,9 @@ import {
   mapPlannedLegalForm,
   mapSetupEntityType,
 } from '@/lib/company-lookup/entity-type-map'
+import { isSoleTrader } from '@/lib/company-lookup/registered-firm'
 import { isEntityType, isEntityTypeCreatable, usesPersonnummerAsOrgNumber } from '@/lib/company/entity-type'
+import { sameOrgNumber } from '@/lib/invariants/org-number'
 import { deriveSwedishVatNumber, vatRegisteredWithoutOrgNumber } from '@/lib/vat/vat-number'
 import { formSettledByOrgNumber } from './org-number-hint'
 
@@ -37,6 +39,8 @@ import { formSettledByOrgNumber } from './org-number-hint'
  *   momsregistreringsnummer derives from it (vatRegisteredWithoutOrgNumber).
  * - The org number is optional: NO_ORG_CONTINUE starts the manual path
  *   without one, for a company not registered yet or a test company.
+ * - What a register said answers for the number it was said about, never
+ *   for another one (`registerSaid`, withOrgNumber).
  * - History stores each step's ENTRY snapshot, so Back rolls both answers
  *   and stations to how they were when the step began.
  */
@@ -109,7 +113,11 @@ interface JourneySnapshot {
   addressAsked: boolean
   /** F-skatt was read from a register, not answered by the user. */
   fSkattFromRegister: boolean
-  /** EF only: the verksamhetsnamn question was explicitly answered. */
+  /**
+   * EF only: the verksamhetsnamn question was explicitly answered, so
+   * `settings.company_name` is the owner's own and not a register's. It goes
+   * wherever that name goes, and ends with the number it was given for.
+   */
   nameConfirmedForEf: boolean
   /**
    * The registry named a form Accounted has scoped but cannot create yet (a
@@ -118,6 +126,20 @@ interface JourneySnapshot {
    * kind.
    */
   plannedForm: string | null
+  /**
+   * The facts a register (the lookup, SCB, a BankID role) wrote into
+   * `settings`, or a personnummer settled by itself (the form), and the org
+   * number they are about. They answer for that
+   * number only: another one drops each fact still as the register wrote it
+   * (withOrgNumber), and what the owner answered stays. They go wherever the
+   * answers go. Null when no register has spoken.
+   */
+  registerSaid: RegisterSaid | null
+}
+
+export interface RegisterSaid {
+  orgNumber: string
+  facts: Partial<CompanySettings>
 }
 
 export interface JourneyState extends JourneySnapshot {
@@ -129,7 +151,10 @@ export interface JourneyState extends JourneySnapshot {
   /** Name-search hits awaiting a pick on the orgnr step; empty otherwise.
    *  Not snapshotted: leaving the step drops them, Back re-asks. */
   searchHits: CompanySearchHit[]
-  /** BankID CompanyRoles prefill present (name/entity trusted without lookup). */
+  /**
+   * BankID CompanyRoles prefill present (name/entity trusted without lookup).
+   * It is about the role's number: another number ends it (withOrgNumber).
+   */
   viaPrefill: boolean
   mode: 'first' | 'add'
   submitting: boolean
@@ -191,6 +216,7 @@ function snapshotOf(s: JourneySnapshot): JourneySnapshot {
     fSkattFromRegister: s.fSkattFromRegister,
     nameConfirmedForEf: s.nameConfirmedForEf,
     plannedForm: s.plannedForm,
+    registerSaid: s.registerSaid,
   }
 }
 
@@ -220,6 +246,7 @@ export function initJourney(init: JourneyInit = {}): JourneyState {
   if (init.initialOrgNumber) settings.org_number = init.initialOrgNumber
   if (init.initialEntityType) settings.entity_type = init.initialEntityType
   if (init.initialLegalName) settings.company_name = init.initialLegalName
+  const { org_number, ...roleFacts } = settings
   const base: JourneySnapshot = {
     step: 'orgnr',
     settings,
@@ -230,6 +257,8 @@ export function initJourney(init: JourneyInit = {}): JourneyState {
     fSkattFromRegister: false,
     nameConfirmedForEf: false,
     plannedForm: null,
+    // The BankID role's form and name are about the number it came with.
+    registerSaid: org_number && Object.keys(roleFacts).length > 0 ? { orgNumber: org_number, facts: roleFacts } : null,
   }
   return {
     ...base,
@@ -259,9 +288,91 @@ function go(state: JourneyState, next: JourneyStep, patch?: Partial<JourneyState
   return { ...moved, entry: snapshotOf(moved) }
 }
 
+/**
+ * A question being left, with the answers as they now stand, for when the
+ * owner returns to it. Who gave an answer goes with the answer.
+ *
+ * Leaving it by dropping the number it was asked about (Ändra numret, another
+ * form) answers nothing: the owner returns to it as it was, number included,
+ * so a "not found" stop or a picker is never back without its number.
+ */
+export function withAnswersOf(question: JourneyState, current: JourneyState): JourneyState {
+  if (question.settings.org_number && !current.settings.org_number) return { ...question, submitting: false }
+  const { settings, fSkattFromRegister, nameConfirmedForEf, registerSaid } = current
+  return { ...question, settings, fSkattFromRegister, nameConfirmedForEf, registerSaid, submitting: false }
+}
+
+/**
+ * Whether the name the owner gave still answers when the org number becomes
+ * `orgNumber`. Another number, or none yet, is another company and asks
+ * again. The first number is for the company already named, and so is one
+ * that corrects a number the server refused.
+ */
+function nameStillConfirmed(state: JourneyState, orgNumber?: string): boolean {
+  const before = state.settings.org_number
+  const sameCompany = !before || state.serverError === 'org_number_invalid' || sameOrgNumber(before, orgNumber)
+  return state.nameConfirmedForEf && sameCompany
+}
+
+/**
+ * Whether the name now stands when the owner returns to a question about the
+ * same number, or the one saved there does. The current one is the latest
+ * word, also when a register's name was dropped, but it does not take away a
+ * name the owner gave. A refresh starts over at the first question with the
+ * BankID name, so there the saved one stands once the owner or the lookup
+ * has settled it.
+ */
+function currentNameStands(state: JourneyState, saved: JourneyState): boolean {
+  const startsOver = state.history.length === 0
+  if (state.settings.company_name === undefined) return !startsOver && !saved.nameConfirmedForEf
+  return !startsOver || !(saved.nameConfirmedForEf || saved.lookupRan)
+}
+
 /** Update within the current step (no history push, entry unchanged). */
 function stay(state: JourneyState, patch: Partial<JourneyState>): JourneyState {
   return { ...state, ...patch }
+}
+
+/**
+ * The state with `orgNumber` as the company's number. A register's facts
+ * about another number go: each one still as the register wrote it, since
+ * what the owner typed over it is theirs. The owner's own name and F-skatt
+ * answer stay also where they match what the register said.
+ */
+function withOrgNumber(state: JourneyState, orgNumber: string): JourneyState {
+  const settings: Partial<CompanySettings> = { ...state.settings, org_number: orgNumber }
+  const said = state.registerSaid
+  if (!said || sameOrgNumber(said.orgNumber, orgNumber)) return stay(state, { settings })
+  let fSkattFromRegister = state.fSkattFromRegister
+  let addressAsked = state.addressAsked
+  for (const key of Object.keys(said.facts) as (keyof CompanySettings)[]) {
+    if (settings[key] !== said.facts[key]) continue
+    if (key === 'company_name' && state.nameConfirmedForEf) continue
+    if (key === 'f_skatt') {
+      if (!fSkattFromRegister) continue
+      fSkattFromRegister = false
+    }
+    // An address that goes is asked for again.
+    if (key === 'address_line1' || key === 'postal_code' || key === 'city') addressAsked = false
+    delete settings[key]
+  }
+  // A BankID role is one of those registers: its name is trusted for its own number only.
+  return stay(state, { settings, fSkattFromRegister, addressAsked, registerSaid: null, viaPrefill: false })
+}
+
+/** `facts` said by a register about the current number, added to what it said before. */
+function saidNow(state: JourneyState, facts: Partial<CompanySettings>): RegisterSaid | null {
+  const orgNumber = state.settings.org_number
+  if (!orgNumber) return state.registerSaid
+  const before = state.registerSaid && sameOrgNumber(state.registerSaid.orgNumber, orgNumber) ? state.registerSaid.facts : {}
+  return { orgNumber, facts: { ...before, ...facts } }
+}
+
+/** Only the facts a register actually gave: an absent one says nothing. */
+function given(facts: Partial<CompanySettings>): Partial<CompanySettings> {
+  return Object.fromEntries(
+    Object.entries(facts).filter(([, value]) => value !== undefined && value !== null),
+  ) as Partial<CompanySettings>
 }
 
 /**
@@ -302,9 +413,19 @@ function continueManually(state: JourneyState): JourneyState {
     ? stay(state, {
         settings: wipeDownstream({ ...state.settings, company_name: undefined, entity_type: settled }),
         nameConfirmedForEf: false,
+        registerSaid: saidNow(state, { entity_type: settled }),
       })
-    : stay(state, { settings: { ...state.settings, entity_type: settled } })
+    : stay(state, {
+        settings: { ...state.settings, entity_type: settled },
+        // The number settled the form, so the form goes with the number.
+        registerSaid: saidNow(state, { entity_type: settled }),
+      })
   return go(withForm, nextCompanyStep(withForm))
+}
+
+/** A form whose org number is the owner's personnummer has no name of its own but the one the owner gives it. */
+function nameIsFreelyChosen(entityType: CompanySettings['entity_type'] | undefined): boolean {
+  return isEntityType(entityType) && usesPersonnummerAsOrgNumber(entityType)
 }
 
 /**
@@ -315,16 +436,18 @@ function continueManually(state: JourneyState): JourneyState {
  *   (product call 2026-09-11). A form whose org number is the owner's
  *   personnummer (enskild firma) has no registered name, so without lookup
  *   data it still names its verksamhet; the name stays editable in Settings.
+ *   A name the owner gave for another number is asked again, with that name
+ *   offered: the new number can be another company of another form.
  * - Address is asked only when the lookup did not provide one.
  * - F-skatt is asked whenever it is not lookup data.
  */
 function nextCompanyStep(state: JourneyState): JourneyStep {
   const s = state.settings
-  const nameIsFreelyChosen = isEntityType(s.entity_type) && usesPersonnummerAsOrgNumber(s.entity_type)
+  const saidByRegister = state.registerSaid?.facts.company_name === s.company_name
   const nameKnown =
-    !nameIsFreelyChosen || state.lookupRan || state.viaPrefill
-      ? Boolean(s.company_name)
-      : Boolean(s.company_name) && state.nameConfirmedForEf === true
+    Boolean(s.company_name) &&
+    (state.nameConfirmedForEf ||
+      (saidByRegister && (state.lookupRan || !nameIsFreelyChosen(s.entity_type) || state.viaPrefill)))
   if (!nameKnown) return 'name'
   if (!state.lookupRan && !state.addressAsked) return 'address'
   if (s.f_skatt === undefined) return 'fskatt'
@@ -381,10 +504,17 @@ function applyLookupFound(state: JourneyState, lookup: CompanyLookupResult): Jou
   // planned form is remembered so the journey stops on it instead of
   // failing at the create step or offering the nearest supported form.
   const mapped = mapSetupEntityType(lookup.legalEntityType)
+  const entityType = mapped ?? state.settings.entity_type
+  // No name for a sole trader means the register has none in force
+  // (company-lookup/registered-firm): a name a BankID role or an SCB row put
+  // here first can be the former one, so it goes and the owner is asked. A
+  // name the owner typed stays.
+  const soleTrader = nameIsFreelyChosen(entityType) || isSoleTrader(state.settings.org_number, lookup.legalEntityType)
+  const ownName = soleTrader && !state.nameConfirmedForEf ? undefined : state.settings.company_name
   const settings: Partial<CompanySettings> = {
     ...state.settings,
-    entity_type: mapped ?? state.settings.entity_type,
-    company_name: lookup.companyName || state.settings.company_name,
+    entity_type: entityType,
+    company_name: lookup.companyName || ownName,
     address_line1: lookup.address?.street ?? state.settings.address_line1,
     postal_code: lookup.address?.postalCode ?? state.settings.postal_code,
     city: lookup.address?.city ?? state.settings.city,
@@ -392,8 +522,21 @@ function applyLookupFound(state: JourneyState, lookup: CompanyLookupResult): Jou
   }
   const enriched = stay(state, {
     settings,
+    registerSaid: saidNow(
+      state,
+      given({
+        entity_type: mapped ?? undefined,
+        company_name: lookup.companyName || undefined,
+        address_line1: lookup.address?.street,
+        postal_code: lookup.address?.postalCode,
+        city: lookup.address?.city,
+        f_skatt: lookup.registration.fTax,
+      }),
+    ),
     ticLookup: lookup,
     lookupRan: true,
+    // The register's name replaces a typed one, and nobody confirmed it.
+    nameConfirmedForEf: lookup.companyName ? false : state.nameConfirmedForEf,
     fSkattFromRegister: true,
     lookupNote: 'none' as const,
     plannedForm: mapped ? null : plannedFormFor(lookup.legalEntityType),
@@ -424,6 +567,19 @@ function applyRegistryHint(state: JourneyState, hint: RegistryHint): JourneyStat
   }
   const enriched = stay(state, {
     settings,
+    registerSaid: saidNow(
+      state,
+      given({
+        entity_type: mapped ?? undefined,
+        company_name: hint.companyName || undefined,
+        address_line1: hint.address?.street,
+        postal_code: hint.address?.postalCode,
+        city: hint.address?.city,
+        f_skatt: hint.registration.fTax ?? undefined,
+      }),
+    ),
+    // As in applyLookupFound: the register's name replaces a typed one.
+    nameConfirmedForEf: hint.companyName ? false : state.nameConfirmedForEf,
     lookupNote: 'none' as const,
     addressAsked: state.addressAsked || hasAddress,
     ...(hint.registration.fTax === null ? {} : { fSkattFromRegister: true }),
@@ -436,23 +592,50 @@ function applyRegistryHint(state: JourneyState, hint: RegistryHint): JourneyStat
 export function journeyReducer(state: JourneyState, action: JourneyAction): JourneyState {
   switch (action.type) {
     case 'RESTORE': {
-      const sameNumber = state.settings.org_number && state.settings.org_number === action.state.settings.org_number
+      const saved = action.state
+      const sameNumber = state.settings.org_number && state.settings.org_number === saved.settings.org_number
+      const nameFrom = sameNumber && currentNameStands(state, saved) ? state : saved
+      // Both said about this number. The current one wins where its answers
+      // do, and the name's goes with the name. Older drafts have none.
+      const savedSaid = saved.registerSaid ?? null
+      const registerSaid: RegisterSaid | null =
+        sameNumber && (savedSaid || state.registerSaid)
+          ? {
+              orgNumber: state.settings.org_number as string,
+              facts: {
+                ...savedSaid?.facts,
+                ...state.registerSaid?.facts,
+                company_name: nameFrom.registerSaid?.facts.company_name,
+              },
+            }
+          : savedSaid
       // Restoring a draft must never re-submit company creation or a lookup.
       return {
-        ...action.state,
-        settings: sameNumber ? { ...action.state.settings, ...state.settings } : action.state.settings,
-        // Follows the f_skatt it describes.
-        fSkattFromRegister: (sameNumber && state.settings.f_skatt !== undefined ? state : action.state).fSkattFromRegister,
+        ...saved,
+        settings: {
+          ...(sameNumber ? { ...saved.settings, ...state.settings } : saved.settings),
+          company_name: nameFrom.settings.company_name,
+        },
+        // Each follows the answer it describes.
+        nameConfirmedForEf: nameFrom.nameConfirmedForEf,
+        fSkattFromRegister: (sameNumber && state.settings.f_skatt !== undefined ? state : saved).fSkattFromRegister,
+        registerSaid,
         submitting: false, lookupPending: false, searchHits: [], serverError: null,
       }
     }
     case 'DRAFT_SETTINGS':
-      return { ...state, settings: { ...state.settings, ...action.settings } }
+      return {
+        ...state,
+        settings: { ...state.settings, ...action.settings },
+        // A name being changed is not answered again until Enter.
+        nameConfirmedForEf: state.nameConfirmedForEf && !('company_name' in action.settings),
+      }
     case 'ORG_SUBMITTED': {
       if (state.submitting) return state
-      // Fresh orgnr invalidates any previous lookup facts.
-      return stay(state, {
-        settings: { ...state.settings, org_number: action.orgNumber },
+      // Fresh orgnr invalidates any previous lookup facts, and what a
+      // register said about another number.
+      return stay(withOrgNumber(state, action.orgNumber), {
+        nameConfirmedForEf: nameStillConfirmed(state, action.orgNumber),
         ticLookup: null,
         lookupRan: false,
         lookupNote: 'none',
@@ -470,6 +653,7 @@ export function journeyReducer(state: JourneyState, action: JourneyAction): Jour
       // or a typed one gives it, so that reason outlives the search.
       return stay(state, {
         settings: { ...state.settings, org_number: undefined },
+        nameConfirmedForEf: nameStillConfirmed(state),
         ticLookup: null,
         lookupRan: false,
         lookupNote: 'none',
@@ -531,10 +715,7 @@ export function journeyReducer(state: JourneyState, action: JourneyAction): Jour
 
     case 'SEARCH_HIT_PICKED': {
       if (state.submitting || state.step !== 'orgnr') return state
-      return applyLookupFound(
-        stay(state, { settings: { ...state.settings, org_number: action.hit.orgNumber } }),
-        action.hit.result,
-      )
+      return applyLookupFound(withOrgNumber(state, action.hit.orgNumber), action.hit.result)
     }
 
     case 'SUGGESTION_PICKED': {
@@ -547,13 +728,15 @@ export function journeyReducer(state: JourneyState, action: JourneyAction): Jour
       if (state.submitting || state.step !== 'orgnr') return state
       const { suggestion } = action
       const mapped = mapSetupEntityType(suggestion.legalEntityType)
-      return stay(state, {
+      const picked = withOrgNumber(state, suggestion.orgNumber)
+      return stay(picked, {
         settings: {
-          ...state.settings,
-          org_number: suggestion.orgNumber,
+          ...picked.settings,
           company_name: suggestion.name,
-          entity_type: mapped ?? state.settings.entity_type,
+          entity_type: mapped ?? picked.settings.entity_type,
         },
+        registerSaid: saidNow(picked, given({ company_name: suggestion.name, entity_type: mapped ?? undefined })),
+        nameConfirmedForEf: false,
         ticLookup: null,
         lookupRan: false,
         lookupNote: 'none',
@@ -582,6 +765,7 @@ export function journeyReducer(state: JourneyState, action: JourneyAction): Jour
           addressAsked: false,
           nameConfirmedForEf: false,
           plannedForm: null,
+          registerSaid: null,
           viaPrefill: false,
         }),
       )
@@ -592,14 +776,15 @@ export function journeyReducer(state: JourneyState, action: JourneyAction): Jour
     case 'PLANNED_EDIT': {
       // Back to the orgnr question; the fresh submit re-runs the single lookup.
       // The abandoned number's name and form go with it (a picked SCB row or
-      // a ceased lookup put them there); BankID's CompanyRoles prefill stays,
-      // it was never about this number.
+      // a ceased lookup put them there); BankID's CompanyRoles prefill stays
+      // for its own number, and another number ends it (withOrgNumber).
       return go(state, 'orgnr', {
         settings: {
           ...state.settings,
           org_number: undefined,
           ...(state.viaPrefill ? {} : { company_name: undefined, entity_type: undefined }),
         },
+        nameConfirmedForEf: nameStillConfirmed(state),
         ticLookup: null,
         lookupRan: false,
         lookupNote: 'none',

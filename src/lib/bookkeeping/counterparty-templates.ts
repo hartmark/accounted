@@ -588,6 +588,13 @@ export async function readSwitchedOffRulesByName(
       .order('id')
       .range(from, to),
   )
+  return counterpartyRulesByName(rows)
+}
+
+/** Counterparty rules by the names they answer to: each one's key and aliases, trimmed and lowercased. */
+export function counterpartyRulesByName(
+  rows: readonly Pick<CategorizationTemplate, 'counterparty_name' | 'counterparty_aliases' | 'debit_account' | 'credit_account'>[],
+): Map<string, SwitchedOffCounterpartyRule[]> {
   const byName = new Map<string, SwitchedOffCounterpartyRule[]>()
   for (const row of rows) {
     const rule = { debit_account: row.debit_account, credit_account: row.credit_account }
@@ -1463,6 +1470,12 @@ export interface TemplateUpsertParams {
   source: CategorizationTemplateSource
   linePattern?: LinePatternEntry[] | null
   /**
+   * Every account of the booking, in templateAccountSet's terms, when the
+   * caller read them off the verifikat. Where either side is a pattern,
+   * another set is a correction. Left out, only the main pair is compared.
+   */
+  accountSet?: string
+  /**
    * The box the booking's reverse charge reported its basis in, for a single
    * pair (a pattern carries its own). Left out when the booking has no basis
    * pair to read it off: it then says nothing about the box the template holds.
@@ -1717,7 +1730,7 @@ export function learnsOtherMoms(
 }
 
 /** A pattern that is one cost line and its reverse-charge basis pair: what a single pair with a box books. */
-function isOneCostReverseCharge(pattern: readonly LinePatternEntry[] | null | undefined): boolean {
+export function isOneCostReverseCharge(pattern: readonly LinePatternEntry[] | null | undefined): boolean {
   if (!pattern || pattern.length === 0) return false
   const plan = patternReplayPlan(pattern)
   return plan.rcPair !== null && plan.entries.length === 1
@@ -1776,7 +1789,20 @@ export async function insertOrUpdateTemplate(
     const remembersBox = rememberedReverseChargeKind(existing) !== null
     const isPattern = !!params.linePattern && params.linePattern.length > 0
     const keepsPair = remembersBox && isOneCostReverseCharge(params.linePattern)
-    const isCorrection = !samePairButBankLedger(existing, params.debitAccount, params.creditAccount, moneyLedgers) ||
+    // The main pair and the moms say nothing about a pattern's other accounts:
+    // counted as one more approval, a one-off split took over a settled pair's
+    // count and booked from one click, and a plain booking a pattern's.
+    // A pair and a pattern of one reverse-charge purchase are the same booking,
+    // and an averaged pattern holds an account once however many lines booked it.
+    const holdsPattern = !!existing.line_pattern && existing.line_pattern.length > 0
+    const samePurchase = isPattern !== holdsPattern &&
+      isOneCostReverseCharge(isPattern ? params.linePattern : existing.line_pattern)
+    const distinct = (accountSet: string) => [...new Set(accountSet.split('+'))].join('+')
+    const otherAccounts = params.accountSet !== undefined &&
+      (isPattern || holdsPattern) && !samePurchase &&
+      distinct(templateAccountSet(existing)) !== distinct(params.accountSet)
+    const isCorrection = otherAccounts ||
+      !samePairButBankLedger(existing, params.debitAccount, params.creditAccount, moneyLedgers) ||
       learnsOtherMoms(existing, params) ||
       (remembersBox && isPattern && !keepsPair)
 
@@ -2149,8 +2175,8 @@ export type UnlearnOutcome = 'decremented' | 'deactivated'
  * The template is found the way upsertCounterpartyTemplate found it (the same
  * key from the same bank text), and only a template whose pair the verifikat
  * carries, with moms it does not contradict, is touched: a booking on other
- * accounts or with moms the template was corrected away from never taught
- * what it holds now. One
+ * accounts, on one more account beside them, or with moms the template was
+ * corrected away from never taught what it holds now. One
  * occurrence comes off; a template left with none is switched off, the same
  * write as "Ta bort mall". A correction cannot be rolled back (the pair it
  * replaced is not kept): it reset the count to one, so reversing it switches
@@ -2172,7 +2198,7 @@ export async function unlearnCounterpartyTemplate(
 
   const template = await findTemplateByKey(supabase, companyId, normalized)
   if (!template || !template.is_active || template.mode === 'auto') return null
-  if (!verifikatCarriesPair(template, lines)) return null
+  if (!verifikatCarriesPair(template, lines) || booksBesideTemplate(template, lines)) return null
   // A verifikat whose moms the template has since been corrected away from
   // (no moms, where it now books reverse charge or moms of no one rate) is
   // not what it holds now: taking its occurrence back would switch off the
@@ -2267,6 +2293,27 @@ function verifikatCarriesPair(
   return debits(template.debit_account) && credits(template.credit_account)
 }
 
+/**
+ * Whether a verifikat books an account that no booking of the template does:
+ * not one of its own, and not what comes with any booking (the money's ledger,
+ * moms, a reverse-charge basis pair, öresavrundning). Lines typed on the row
+ * over several accounts, a payout net of its fee, taught the template nothing
+ * (booksOneAccount in lib/transactions/link-learning.ts).
+ */
+function booksBesideTemplate(
+  template: Pick<CategorizationTemplate, 'debit_account' | 'credit_account' | 'line_pattern'>,
+  lines: ReadonlyArray<{ account_number: string }>,
+): boolean {
+  const own = new Set([template.debit_account, template.credit_account, ...(template.line_pattern ?? []).map((entry) => entry.account)])
+  return lines.some(({ account_number: account }) =>
+    !own.has(account) &&
+    !isMoneyLedger(account) && !isCardLedgerAccount(account) &&
+    vatAccountNature(account) === null &&
+    !isReverseChargeBasisAccount(account) && !isBasisOffsetAccount(account) &&
+    !isRoundingAccount(account),
+  )
+}
+
 /** A booked line as the moms reading takes it. */
 type MomsReadLine = { account_number: string; debit_amount: number | string; credit_amount: number | string }
 
@@ -2293,7 +2340,7 @@ function isInputVatAccount(account: string): boolean {
  * underlag)"). Read as 25 % by default, 125 kr of moms on a 725 kr
  * payment became a 25 % template, and a 12 % one a 25 % one.
  */
-function detectVatTreatment(lines: readonly MomsReadLine[], absGross: number): TemplateVatTreatment | null {
+export function detectVatTreatment(lines: readonly MomsReadLine[], absGross: number): TemplateVatTreatment | null {
   if (lines.some((l) => l.account_number === '2645')) return 'reverse_charge'
 
   let vat = 0
@@ -2734,8 +2781,13 @@ function templateFieldsFromVoucherPatterns(
   const vatEntries = avgPattern.filter(e => e.type === 'vat')
   const isSimple = isSimpleShape(avgPattern)
 
-  // Determine primary business account and settlement for debit/credit fields
-  const primaryBusiness = businessEntries.sort((a, b) => (b.ratio ?? 0) - (a.ratio ?? 0))[0]
+  // Determine primary business account and settlement for debit/credit fields.
+  // A basis pair carries the cost's own amount, so it is never the primary:
+  // which of them won was the order of the lines.
+  const costEntries = businessEntries.filter(
+    e => e.account !== rcPair?.basis.account && e.account !== rcPair?.offset.account,
+  )
+  const primaryBusiness = (costEntries.length > 0 ? costEntries : businessEntries).sort((a, b) => (b.ratio ?? 0) - (a.ratio ?? 0))[0]
 
   let debitAccount: string
   let creditAccount: string

@@ -149,6 +149,7 @@ import {
   PERIOD_PLACEHOLDER_REQUIRES_START_MESSAGE,
 } from '@/lib/invoices/recurring-placeholders'
 import { accrualPeriodProblem } from '@/lib/invoices/recurring-accrual'
+import { MAX_INTERVAL_MONTHS } from '@/lib/invoices/recurring-run-date'
 import { lineQuantityIssue, LINE_QUANTITY_MESSAGES } from '@/lib/invoices/line-quantity'
 import { amountOnlyIssueField, amountOnlyLineIssue, AMOUNT_ONLY_LINE_MESSAGES } from '@/lib/invoices/amount-only-line'
 import { SEND_ORDER_WAYS } from '@/lib/invoices/send-order'
@@ -175,7 +176,7 @@ export const SIEJobOptionsSchema = z.object({
   onlyUsedAccounts: z.boolean().optional(),
   // 'append' adds only the file's vouchers the year's import does not hold,
   // as their own batch (issue #108, lib/import/sie-append.ts).
-  onExistingPeriod: z.enum(['block','replace','append']).default('block'),
+  onExistingPeriod: z.enum(['block','replace','append','incremental']).default('block'),
   supersedesImportId: z.string().uuid().optional(),
   // Append only: also book the vouchers that match a posted entry's date and
   // lines but carry no matching source number (skipped by default).
@@ -1406,8 +1407,9 @@ export const CreateRecurringScheduleObjectSchema = z.object({
   name: z.string().min(1, 'Schedule name is required').max(200),
   day_of_month: z.number().int().min(1).max(31),
   // Months between runs: 1 = monthly (default), 3 = quarterly, 6 = half-
-  // yearly, 12 = yearly. Any 1-12 is accepted (e.g. every 2 months).
-  interval_months: z.number().int().min(1).max(12).default(1),
+  // yearly, 12 = yearly, 24 = every other year. Any whole number up to
+  // MAX_INTERVAL_MONTHS is accepted (e.g. every 2 months).
+  interval_months: z.number().int().min(1).max(MAX_INTERVAL_MONTHS).default(1),
   // Whole hour (0-23) in Europe/Stockholm at which the invoice is sent.
   send_hour: z.number().int().min(0).max(23).default(8),
   payment_terms_days: z.number().int().min(0).max(90).default(30),
@@ -1464,7 +1466,7 @@ export const UpdateRecurringScheduleObjectSchema = z.object({
   day_of_month: z.number().int().min(1).max(31).optional(),
   // Changing the interval alone leaves next_run_date untouched: the new
   // cadence applies from the next run onward.
-  interval_months: z.number().int().min(1).max(12).optional(),
+  interval_months: z.number().int().min(1).max(MAX_INTERVAL_MONTHS).optional(),
   send_hour: z.number().int().min(0).max(23).optional(),
   payment_terms_days: z.number().int().min(0).max(90).optional(),
   currency: CurrencySchema.optional(),
@@ -4148,7 +4150,13 @@ export const CreateCashAccountSchema = z.object({
   currency: CurrencySchema,
   ledger_account: z.string().regex(/^19[2-9]\d$/, 'Bankkonton bokförs på 1920-1999').optional(),
   invoice_payee: z.boolean().optional(),
-  payee: InvoicePaymentAccountSchema.optional(),
+  // An account that is never shown on invoices may carry a bank's own shorter number (an Avanza
+  // kapitalförsäkring has five digits); one customers pay to keeps 6-12, checked below.
+  payee: InvoicePaymentAccountSchema.extend({
+    account_number: z.string().regex(/^\d{4,12}$/, 'Kontonummer måste vara 4-12 siffror').nullable().optional().or(z.literal('')),
+  }).optional(),
+  /** The bank's reference for an account without an account number (an OCR, digits). */
+  external_reference: z.string().regex(/^\d{4,25}$/, 'Referensen ska vara 4-25 siffror').optional(),
 }).strict()
 
 const CARD_LEDGER_MESSAGE = `Ett företagskort bokförs på ${CARD_LEDGER_RANGE_TEXT}`
@@ -4207,6 +4215,9 @@ export const CreateCashAccountRequestSchema = CreateCashAccountSchema.extend({
   if (value.ledger_account !== undefined && !/^19[2-9]\d$/.test(value.ledger_account)) {
     issue('ledger_account', 'Bankkonton bokförs på 1920-1999')
   }
+  if (value.invoice_payee !== false && value.payee?.account_number && !/^\d{6,12}$/.test(value.payee.account_number)) {
+    issue('payee', 'Kontonummer måste vara 6-12 siffror för ett konto som visas på fakturor')
+  }
   if (value.card_issuer !== undefined) issue('card_issuer', 'Bara ett företagskort har kortutgivare')
   if (value.card_last4 !== undefined) issue('card_last4', 'Bara ett företagskort har kortsiffror')
   if (value.voucher_series !== undefined) issue('voucher_series', 'Sätt verifikationsserien på kontot efteråt')
@@ -4243,6 +4254,7 @@ export function splitCreateCashAccountRequest(
       ...(request.ledger_account !== undefined ? { ledger_account: request.ledger_account } : {}),
       ...(request.invoice_payee !== undefined ? { invoice_payee: request.invoice_payee } : {}),
       ...(request.payee !== undefined ? { payee: request.payee } : {}),
+      ...(request.external_reference !== undefined ? { external_reference: request.external_reference } : {}),
     },
   }
 }
@@ -4654,6 +4666,14 @@ export const UpdateSettingsSchema = z.object({
     .optional()
     .describe(
       'true: the invoice email is only the greeting, message and sign-off (invoice_email_texts) and the company details line, with the invoice as a PDF: no heading, summary table or payment details, which the PDF states. An invoice with a payment link keeps its pay-online button. Applies to ordinary invoices, not credit notes, quotes, proformas or delivery notes. Default false.',
+    ),
+  // The company logo under the invoice email's sign-off
+  // (lib/email/invoice-email-logo.ts). Default off.
+  invoice_email_show_logo: z
+    .boolean()
+    .optional()
+    .describe(
+      'true: the email that sends an invoice, credit note, quote, proforma, delivery note or order confirmation shows the company logo (logo_url) under the sign-off. Only a PNG, JPEG or GIF logo is shown: common mail clients drop WebP and SVG. Default false.',
     ),
   invoice_email_cc_addresses: invoiceEmailAddressList.nullable().optional(),
   invoice_email_bcc_addresses: invoiceEmailAddressList.nullable().optional(),
@@ -5824,7 +5844,11 @@ export const CreateEmployeeSchema = EmployeeSchemaBase.superRefine((data, ctx) =
   if (data.salary_type === 'monthly' && (data.monthly_salary === undefined || data.monthly_salary === null || data.monthly_salary <= 0)) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
-      message: 'Månadslön krävs och måste vara större än 0 för månadslöneform',
+      // An explicit 0 is somebody who takes no salary: say the way on.
+      message:
+        data.monthly_salary === 0
+          ? 'Månadslönen måste vara större än 0. Den som inte får lön, förmån eller annan ersättning behöver inte läggas upp: lönekörningen går att göra utan anställda'
+          : 'Månadslön krävs och måste vara större än 0 för månadslöneform',
       path: ['monthly_salary'],
     })
   }
@@ -7326,6 +7350,7 @@ export const BANK_FILE_FORMAT_IDS = [
   'pleo',
   'generic_csv',
   'camt053',
+  'bokio',
 ] as const satisfies readonly BankFileFormatId[]
 
 /**

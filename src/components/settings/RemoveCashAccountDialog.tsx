@@ -8,24 +8,33 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFailure,
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  useDialogFailure,
 } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useToast } from '@/components/ui/use-toast'
 import { getErrorMessage, type ErrorLocale } from '@/lib/errors/get-error-message'
 import { CASH_ACCOUNT_ARCHIVABLE_REMOVAL_CODES } from '@/lib/cash-accounts/archive-codes'
 import { invalidateReferenceData } from '@/lib/reference-data/invalidate'
+import { FETCH_BANKS, isFetchBank } from '@/lib/cash-accounts/fetch-banks'
 
 interface RemovalPreview {
   transactions: number
   underlag: number
+  ledgerAccount: string
+  ledgerEntries: number
+  primary: boolean
+  invoicePayee: boolean
 }
 
 type RemovalState =
   | { kind: 'checking' }
   | { kind: 'ready'; preview: RemovalPreview }
+  /** An Avanza/Northmill account with bank rows: only its tie to the fetch goes. */
+  | { kind: 'disconnect'; bank: string; transactions: number }
   /** `toBank`: a bank connection holds the account, so the way out is Kopplingar. */
   | { kind: 'refused'; message: string; toBank?: boolean }
   /** Removal must keep the rows (PH 222): archiving is offered instead. */
@@ -80,17 +89,37 @@ function RemoveCashAccountBody({
   const { toast } = useToast()
   const [state, setState] = useState<RemovalState>({ kind: 'checking' })
   const [pending, setPending] = useState(false)
+  const [failure, setFailure] = useDialogFailure()
 
   useEffect(() => {
     let cancelled = false
-    fetch(`/api/cash-accounts/${account.id}?dry_run=true`, { method: 'DELETE' })
+    // An Avanza/Northmill account with rows is disconnected, not removed: ask that first.
+    fetch(`/api/cash-accounts/${account.id}/disconnect?dry_run=true`, { method: 'POST' })
       .then(async (res) => {
+        const json = await res.json().catch(() => null)
+        const bank = json?.data?.fetch_bank as string | null | undefined
+        const rows = Number(json?.data?.transactions ?? 0)
+        if (res.ok && bank && isFetchBank(bank) && rows > 0) {
+          if (!cancelled) setState({ kind: 'disconnect', bank: FETCH_BANKS[bank].name, transactions: rows })
+          return null
+        }
+        return fetch(`/api/cash-accounts/${account.id}?dry_run=true`, { method: 'DELETE' })
+      })
+      .then(async (res) => {
+        if (!res) return
         const json = await res.json().catch(() => null)
         if (cancelled) return
         if (res.ok && json?.data) {
           setState({
             kind: 'ready',
-            preview: { transactions: Number(json.data.transactions ?? 0), underlag: Number(json.data.underlag ?? 0) },
+            preview: {
+              transactions: Number(json.data.transactions ?? 0),
+              underlag: Number(json.data.underlag ?? 0),
+              ledgerAccount: String(json.data.ledger_account ?? ''),
+              ledgerEntries: Number(json.data.ledger_entries ?? 0),
+              primary: json.data.primary === true,
+              invoicePayee: json.data.invoice_payee === true,
+            },
           })
           return
         }
@@ -123,6 +152,7 @@ function RemoveCashAccountBody({
   }, [account.id, locale])
 
   const handleRemove = async () => {
+    setFailure(null)
     setPending(true)
     try {
       const res = await fetch(`/api/cash-accounts/${account.id}`, { method: 'DELETE' })
@@ -149,17 +179,34 @@ function RemoveCashAccountBody({
       })
       onClose()
     } catch (err) {
-      toast({
-        title: t('remove_failed'),
-        description: getErrorMessage(err, { context: 'settings', locale }),
-        variant: 'destructive',
-      })
+      setFailure(`${t('remove_failed')}: ${getErrorMessage(err, { context: 'settings', locale })}`)
+    } finally {
+      setPending(false)
+    }
+  }
+
+  const handleDisconnect = async () => {
+    setFailure(null)
+    setPending(true)
+    try {
+      const res = await fetch(`/api/cash-accounts/${account.id}/disconnect`, { method: 'POST' })
+      const json = await res.json().catch(() => null)
+      if (!res.ok) {
+        setState({ kind: 'refused', message: getErrorMessage(json, { context: 'settings', statusCode: res.status, locale }) })
+        return
+      }
+      await onRemoved()
+      toast({ title: t('disconnect_done_title'), description: t('disconnect_done_body', { account: account.label }) })
+      onClose()
+    } catch (err) {
+      setFailure(`${t('remove_failed')}: ${getErrorMessage(err, { context: 'settings', locale })}`)
     } finally {
       setPending(false)
     }
   }
 
   const handleArchive = async () => {
+    setFailure(null)
     setPending(true)
     try {
       const res = await fetch(`/api/cash-accounts/${account.id}/archive`, { method: 'POST' })
@@ -177,11 +224,7 @@ function RemoveCashAccountBody({
       toast({ title: t('archive_done_title'), description: t('archive_done_body', { account: account.label }) })
       onClose()
     } catch (err) {
-      toast({
-        title: t('archive_failed'),
-        description: getErrorMessage(err, { context: 'settings', locale }),
-        variant: 'destructive',
-      })
+      setFailure(`${t('archive_failed')}: ${getErrorMessage(err, { context: 'settings', locale })}`)
     } finally {
       setPending(false)
     }
@@ -192,8 +235,10 @@ function RemoveCashAccountBody({
       <DialogContent size="confirm">
         <DialogHeader>
           {/* data-ph-mask: the title names the account (user data). */}
-          <DialogTitle data-ph-mask="" className="text-lg">
-            {state.kind === 'refused'
+          <DialogTitle data-ph-mask="">
+            {state.kind === 'disconnect'
+              ? t('disconnect_title', { account: account.label, bank: state.bank })
+              : state.kind === 'refused'
               ? t('remove_refused_title', { account: account.label })
               : state.kind === 'archivable'
                 ? t('archive_offer_title', { account: account.label })
@@ -203,7 +248,9 @@ function RemoveCashAccountBody({
             <DialogDescription className="sr-only">{t('remove_checking')}</DialogDescription>
           ) : (
             <DialogDescription data-ph-mask="" className="text-[13px] leading-relaxed">
-              {state.kind === 'refused' ? (
+              {state.kind === 'disconnect' ? (
+                t('disconnect_body', { bank: state.bank, count: state.transactions })
+              ) : state.kind === 'refused' ? (
                 state.message
               ) : state.kind === 'archivable' ? (
                 <>
@@ -213,6 +260,9 @@ function RemoveCashAccountBody({
                 <>
                   {t('remove_confirm_body', { count: state.preview.transactions })}
                   {state.preview.underlag > 0 && <> {t('remove_confirm_underlag', { count: state.preview.underlag })}</>}
+                  {state.preview.ledgerEntries > 0 && <> {t('remove_keeps_ledger', { ledger: state.preview.ledgerAccount, count: state.preview.ledgerEntries })}</>}
+                  {state.preview.primary && <> {t('remove_primary_note')}</>}
+                  {state.preview.invoicePayee && <> {t('remove_payee_note')}</>}
                 </>
               )}
             </DialogDescription>
@@ -225,6 +275,7 @@ function RemoveCashAccountBody({
           </div>
         )}
         <DialogFooter className="gap-2 sm:gap-2">
+          {failure && <DialogFailure>{failure}</DialogFailure>}
           {state.kind === 'refused' ? (
             <>
               <Button variant="ghost" onClick={onClose}>
@@ -232,11 +283,20 @@ function RemoveCashAccountBody({
               </Button>
               {state.toBank && (
                 <Button asChild>
-                  <Link href="/settings/connections" onClick={onClose}>
+                  <Link href="/settings/banking" onClick={onClose}>
                     {t('remove_refused_to_bank')}
                   </Link>
                 </Button>
               )}
+            </>
+          ) : state.kind === 'disconnect' ? (
+            <>
+              <Button variant="ghost" onClick={onClose} disabled={pending}>
+                {tCommon('cancel')}
+              </Button>
+              <Button variant="destructive" onClick={() => void handleDisconnect()} loading={pending}>
+                {t('disconnect_action', { bank: state.bank })}
+              </Button>
             </>
           ) : state.kind === 'archivable' ? (
             <>

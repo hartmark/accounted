@@ -8,6 +8,9 @@ import {
   DialogContent,
   DialogHeader,
   DialogTitle,
+  DialogFooter,
+  DialogFailure,
+  useDialogFailure,
 } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -128,6 +131,8 @@ export default function TemplateBookDialog({ open, onOpenChange, onCreated }: Pr
   const [edits, setEdits] = useState<TemplateLinesEdits<DialogLine> | null>(null)
   // Which button's request is in flight: only that one spins, both stay disabled.
   const [submitting, setSubmitting] = useState<'book' | 'draft' | null>(null)
+  // A failed booking says so in the footer and the dialog stays open (DialogFailure), never in a toast.
+  const [failure, setFailure] = useDialogFailure(open)
   // The warnings a refused booking came back with (VOUCHER_NEEDS_CONFIRMATION),
   // shown for the person to confirm or go back and correct the lines.
   const [voucherWarnings, setVoucherWarnings] = useState<VoucherWarning[] | null>(null)
@@ -232,8 +237,9 @@ export default function TemplateBookDialog({ open, onOpenChange, onCreated }: Pr
   // dialog. The server checks again and refuses anything new.
   const handleBook = async (asDraft = false, acknowledged?: string[]) => {
     if (!selected || !balanced || !description) return
+    setFailure(null)
     if (!periodForDate) {
-      toast({ title: t('tpl_no_period'), variant: 'destructive' })
+      setFailure(t('tpl_no_period'))
       return
     }
     setSubmitting(asDraft ? 'draft' : 'book')
@@ -265,11 +271,7 @@ export default function TemplateBookDialog({ open, onOpenChange, onCreated }: Pr
           setVoucherWarnings(warnings as VoucherWarning[])
           return
         }
-        toast({
-          title: asDraft ? t('tpl_toast_draft_failed') : t('toast_post_failed'),
-          description: getErrorMessage(result, { context: 'journal_entry' }),
-          variant: 'destructive',
-        })
+        setFailure(`${asDraft ? t('tpl_toast_draft_failed') : t('toast_post_failed')}: ${getErrorMessage(result, { context: 'journal_entry' })}`)
         return
       }
       // MRU ordering for the next open; fire-and-forget.
@@ -302,7 +304,7 @@ export default function TemplateBookDialog({ open, onOpenChange, onCreated }: Pr
       onOpenChange(false)
       onCreated()
     } catch {
-      toast({ title: t('toast_post_failed_generic'), variant: 'destructive' })
+      setFailure(t('toast_post_failed_generic'))
     } finally {
       setSubmitting(null)
     }
@@ -334,7 +336,7 @@ export default function TemplateBookDialog({ open, onOpenChange, onCreated }: Pr
       >
         <DialogHeader>
           {/* data-ph-mask: the template name is user data */}
-          <DialogTitle data-ph-mask="" className="text-lg">
+          <DialogTitle data-ph-mask="">
             {selectedName ?? t('tpl_dialog_title')}
           </DialogTitle>
         </DialogHeader>
@@ -509,7 +511,7 @@ export default function TemplateBookDialog({ open, onOpenChange, onCreated }: Pr
                             aria-expanded={dimRow === index}
                             title={tLines('row_dimensions_aria')}
                           >
-                            <HashtagIcon className="h-3.5 w-3.5" />
+                            <HashtagIcon className="h-4 w-4" />
                           </Button>
                         )
                       : undefined
@@ -533,7 +535,7 @@ export default function TemplateBookDialog({ open, onOpenChange, onCreated }: Pr
                           setEdits(null)
                         }}
                       >
-                        <ArrowUturnLeftIcon className="h-3.5 w-3.5" aria-hidden />
+                        <ArrowUturnLeftIcon className="h-4 w-4" aria-hidden />
                         {t('tpl_reset_lines')}
                       </Button>
                     ) : undefined
@@ -570,7 +572,8 @@ export default function TemplateBookDialog({ open, onOpenChange, onCreated }: Pr
               disabled={submitting !== null}
             />
 
-            <div className="flex justify-end gap-2">
+            <DialogFooter>
+              {failure && <DialogFailure>{failure}</DialogFailure>}
               <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={submitting !== null}>
                 {t('tpl_cancel')}
               </Button>
@@ -590,7 +593,7 @@ export default function TemplateBookDialog({ open, onOpenChange, onCreated }: Pr
               >
                 {t('tpl_book')}
               </Button>
-            </div>
+            </DialogFooter>
           </div>
         )}
       </DialogContent>

@@ -139,6 +139,12 @@ interface CompanyContextValue {
    */
   inkorgV2?: boolean
   /**
+   * Whether the active company has the decision inbox (Inkorg under Att
+   * göra, isDecisionInboxEnabled), as the layout read it for the menu: its
+   * Källor is then the page under Att göra. Absent reads as no.
+   */
+  decisionInbox?: boolean
+  /**
    * Whether the active company's menu shows the employees page, by the menu's
    * own gate (passesNavGates): the members page then points to the employee's
    * own login there. Absent reads as no.
@@ -164,6 +170,16 @@ export function useBookingScreenEnabled(): boolean {
  */
 export function useInboxHref(): string {
   return inboxHref(useContext(CompanyContext)?.inkorgV2 === true)
+}
+
+/**
+ * Whether the active company has the decision inbox (the Inkorg under Att
+ * göra), as the layout read it for the menu. There Källor holds every
+ * source, so Kopplingar names the payment providers and shops only as its
+ * Källor row. Off outside a CompanyProvider and while the layout did not say.
+ */
+export function useDecisionInboxEnabled(): boolean {
+  return useContext(CompanyContext)?.decisionInbox === true
 }
 
 export function CompanyProvider({

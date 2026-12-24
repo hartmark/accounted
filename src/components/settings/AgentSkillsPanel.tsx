@@ -2,13 +2,13 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import dynamic from 'next/dynamic'
-import { useLocale } from 'next-intl'
+import { useLocale, useTranslations } from 'next-intl'
 import { AcademicCapIcon, ChevronDownIcon, SpinnerIcon } from '@/components/icons'
 import { AttnLine } from '@/components/ui/attn-line'
+import { RowFailure, useRowFailure } from '@/components/ui/row-failure'
 import { EmptyState } from '@/components/ui/empty-state'
 import { HelpPopover } from '@/components/ui/help-popover'
 import { Skeleton } from '@/components/ui/skeleton'
-import { useToast } from '@/components/ui/use-toast'
 import { cn } from '@/lib/utils'
 import { getErrorMessage, type ErrorLocale } from '@/lib/errors/get-error-message'
 
@@ -18,13 +18,18 @@ import { atomLabel } from '@/lib/agent-context/atom-labels'
 // The markdown parser (react-markdown + remark-gfm) loads when an area is
 // first opened, not with the settings page. Until the chunk lands the line
 // reads as the same "Läser in…" the body fetch shows.
-const AgentSkillMarkdown = dynamic(() => import('./AgentSkillMarkdown'), {
-  loading: () => (
+function ReadingLine() {
+  const t = useTranslations('agentKnowledge')
+  return (
     <div className="flex items-center gap-2 text-xs text-muted-foreground">
       <SpinnerIcon className="h-3.5 w-3.5 animate-spin" />
-      Läser in…
+      {t('skills_loading')}
     </div>
-  ),
+  )
+}
+
+const AgentSkillMarkdown = dynamic(() => import('./AgentSkillMarkdown'), {
+  loading: () => <ReadingLine />,
 })
 
 interface AtomMeta {
@@ -37,19 +42,11 @@ interface AtomMeta {
 
 const TIER_ORDER: Tier[] = ['horizontal', 'vertical', 'modifier']
 
+// agentKnowledge keys: each tier's heading and the blurb behind its "?".
 const TIER_SECTION: Record<Tier, { title: string; blurb: string }> = {
-  horizontal: {
-    title: 'Kärnkompetens',
-    blurb: 'Svenska bokförings- och skatteregler som assistenten alltid har med sig.',
-  },
-  vertical: {
-    title: 'Anpassat för din bransch',
-    blurb: 'Branschkunskap som valts utifrån vad ditt företag gör. Vilande områden finns men används inte för dig.',
-  },
-  modifier: {
-    title: 'Din bolagssituation',
-    blurb: 'Särskilda regler för hur just ditt bolag är uppbyggt.',
-  },
+  horizontal: { title: 'tier_horizontal', blurb: 'skills_blurb_horizontal' },
+  vertical: { title: 'tier_vertical', blurb: 'skills_blurb_vertical' },
+  modifier: { title: 'tier_modifier', blurb: 'skills_blurb_modifier' },
 }
 
 // Mirror of the chat surface's markdown styling (components/agent/AgentChat.tsx),
@@ -59,17 +56,17 @@ const PROSE =
   'prose-headings:font-sans prose-headings:font-medium prose-headings:tracking-tight ' +
   'prose-h1:text-lg prose-h2:text-base prose-h3:text-sm prose-p:my-2 prose-p:leading-6 ' +
   'prose-strong:font-semibold prose-strong:text-foreground prose-ul:my-2 prose-li:my-0.5 ' +
-  'prose-a:text-foreground prose-a:underline prose-a:underline-offset-2 ' +
+  'prose-a:text-foreground prose-a:underline prose-a:underline-offset-[3px] ' +
   'prose-code:bg-secondary prose-code:rounded-sm prose-code:px-1 prose-code:py-0.5 prose-code:text-xs ' +
   'prose-code:before:content-none prose-code:after:content-none ' +
   'prose-table:my-2 prose-table:text-xs [&_table]:w-full ' +
-  '[&_th]:border-b [&_th]:border-border [&_th]:py-1.5 [&_th]:px-2 [&_th]:text-left [&_th]:font-medium ' +
-  '[&_th]:text-muted-foreground [&_th]:tracking-wider [&_th]:text-xs ' +
-  '[&_td]:border-b [&_td]:border-border [&_td]:py-1.5 [&_td]:px-2 [&_td]:align-top'
+  '[&_th]:border-b-hairline [&_th]:py-1.5 [&_th]:px-2 [&_th]:text-left [&_th]:font-medium ' +
+  '[&_th]:text-muted-foreground [&_th]:text-xs ' +
+  '[&_td]:border-b-hairline [&_td]:py-1.5 [&_td]:px-2 [&_td]:align-top'
 
 export function AgentSkillsPanel() {
-  const { toast } = useToast()
   const errorLocale = useLocale() as ErrorLocale
+  const t = useTranslations('agentKnowledge')
 
   // null = the atom list is not known: still loading, or the read failed
   // (loadError). A failed read must never render the "Inga kunskapsområden
@@ -83,6 +80,8 @@ export function AgentSkillsPanel() {
   const [expandedId, setExpandedId] = useState<string | null>(null)
   const [bodies, setBodies] = useState<Record<string, string>>({})
   const [loadingBody, setLoadingBody] = useState<string | null>(null)
+  // A skill whose text could not be read says so in its opened row (RowFailure), never in a toast.
+  const { failureFor, fail: failRow, clear: clearRowFailure } = useRowFailure()
 
   // The cancelled closure is the same idiom every sibling panel uses
   // (TeamPanel, AccountDangerZone): a response that lands after unmount, or
@@ -151,6 +150,7 @@ export function AgentSkillsPanel() {
       return
     }
     setExpandedId(atom.id)
+    clearRowFailure()
     if (bodies[atom.id] !== undefined) return
     setLoadingBody(atom.id)
     try {
@@ -159,26 +159,16 @@ export function AgentSkillsPanel() {
         // Not-JSON bodies (an HTML error page, an empty 502) leave null, and
         // getErrorMessage falls back to the status map.
         const json = await res.json().catch(() => null)
-        toast({
-          title: 'Kunde inte läsa kunskapen',
-          description: getErrorMessage(json, { statusCode: res.status, locale: errorLocale }),
-          variant: 'destructive',
-        })
+        failRow(atom.id, `${t('skills_read_failed')}: ${getErrorMessage(json, { statusCode: res.status, locale: errorLocale })}`)
         return
       }
       const json = await res.json()
       setBodies((prev) => ({ ...prev, [atom.id]: (json.data?.body as string) ?? '' }))
     } catch (err) {
       // A rejected fetch or a 200 whose body will not parse never reaches the
-      // !res.ok arm above: without this toast the expanded row just sits
-      // empty with zero feedback. One toast per outcome, never two:
-      // TOAST_LIMIT is 1 (components/ui/use-toast.tsx) and a second would
-      // evict the first.
-      toast({
-        title: 'Kunde inte läsa kunskapen',
-        description: getErrorMessage(err, { locale: errorLocale }),
-        variant: 'destructive',
-      })
+      // !res.ok arm above: without this line the expanded row just sits
+      // empty with zero feedback.
+      failRow(atom.id, `${t('skills_read_failed')}: ${getErrorMessage(err, { locale: errorLocale })}`)
     } finally {
       setLoadingBody(null)
     }
@@ -189,12 +179,10 @@ export function AgentSkillsPanel() {
       {atoms && (
         <div className="flex items-center gap-2">
           <p className="text-xs tabular-nums text-muted-foreground">
-            {counts.total} kunskapsområden · {counts.active} aktiva för ditt företag
+            {t('skills_count', { total: counts.total, active: counts.active })}
           </p>
           <HelpPopover className="shrink-0">
-            Utöver vad den minns om ditt företag bygger assistenten på en uppsättning kunskapsområden om
-            svensk bokföring och skatt. Kärnkompetensen gäller alla; bransch- och bolagsanpassningen väljs
-            utifrån ditt företag. Klicka på ett område för att läsa hela kunskapen.
+            {t('skills_help')}
           </HelpPopover>
         </div>
       )}
@@ -204,11 +192,11 @@ export function AgentSkillsPanel() {
       <div role="status" aria-live="polite" className="min-w-0">
         {loadError && (
           <AttnLine
-            action={loadError.detail ? undefined : { label: 'Försök igen', onClick: () => setReloadKey((k) => k + 1) }}
+            action={loadError.detail ? undefined : { label: t('skills_retry'), onClick: () => setReloadKey((k) => k + 1) }}
           >
             {loadError.detail
-              ? `Kunskapsområdena kunde inte läsas in just nu. ${loadError.detail}`
-              : 'Kunskapsområdena kunde inte läsas in just nu.'}
+              ? t('skills_load_failed_detail', { detail: loadError.detail })
+              : t('skills_load_failed')}
           </AttnLine>
         )}
       </div>
@@ -228,8 +216,8 @@ export function AgentSkillsPanel() {
       {atoms && atoms.length === 0 && (
         <EmptyState
           icon={AcademicCapIcon}
-          title="Inga kunskapsområden ännu"
-          description="När din assistent har komponerats dyker dess kunskapsområden upp här."
+          title={t('skills_empty_title')}
+          description={t('skills_empty_description')}
         />
       )}
 
@@ -242,9 +230,9 @@ export function AgentSkillsPanel() {
         TIER_ORDER.filter((tier) => grouped[tier].length > 0).map((tier) => (
           <section key={tier}>
             <p className="flex items-center gap-2 pb-1 text-xs font-medium text-muted-foreground">
-              <span>{TIER_SECTION[tier].title}</span>
+              <span>{t(TIER_SECTION[tier].title)}</span>
               <span className="font-normal tabular-nums text-muted-foreground">{grouped[tier].length}</span>
-              <HelpPopover className="shrink-0">{TIER_SECTION[tier].blurb}</HelpPopover>
+              <HelpPopover className="shrink-0">{t(TIER_SECTION[tier].blurb)}</HelpPopover>
             </p>
             <div>
               {grouped[tier].map((atom) => {
@@ -265,7 +253,7 @@ export function AgentSkillsPanel() {
                       </span>
                       {tier !== 'horizontal' && (
                         <span className={cn('shrink-0 text-xs', dormant ? 'rounded-md border border-border px-2 py-px text-muted-foreground' : 'text-muted-foreground')}>
-                          {dormant ? 'Vilande' : 'Aktiv'}
+                          {dormant ? t('badge_dormant') : t('badge_active')}
                         </span>
                       )}
                       <ChevronDownIcon
@@ -278,7 +266,7 @@ export function AgentSkillsPanel() {
                         {isLoading && (
                           <div className="flex items-center gap-2 text-xs text-muted-foreground">
                             <SpinnerIcon className="h-3.5 w-3.5 animate-spin" />
-                            Läser in…
+                            {t('skills_loading')}
                           </div>
                         )}
                         {!isLoading && body !== undefined && body.length > 0 && (
@@ -287,8 +275,9 @@ export function AgentSkillsPanel() {
                           </div>
                         )}
                         {!isLoading && body !== undefined && body.length === 0 && (
-                          <p className="text-xs text-muted-foreground">Innehållet kunde inte läsas in.</p>
+                          <p className="text-xs text-muted-foreground">{t('skills_body_failed')}</p>
                         )}
+                        <RowFailure>{failureFor(atom.id)}</RowFailure>
                       </div>
                     )}
                   </div>

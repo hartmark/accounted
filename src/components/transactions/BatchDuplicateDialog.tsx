@@ -1,7 +1,7 @@
 'use client'
 
 import { useTranslations } from 'next-intl'
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogConsequence } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { formatDate, formatRowAmount } from '@/lib/utils'
@@ -89,7 +89,7 @@ export default function BatchDuplicateDialog({
                           verifikatet": the evidence has to be one click away,
                           in a new tab so the open batch dialog survives it. */}
                       <a
-                        className="underline underline-offset-2 hover:text-foreground"
+                        className="underline underline-offset-[3px] hover:text-foreground"
                         href={`/bookkeeping/${row.candidate.journal_entry_id}`}
                         target="_blank"
                         rel="noopener noreferrer"
@@ -109,7 +109,10 @@ export default function BatchDuplicateDialog({
           </div>
         </div>
         <DialogFooter>
-          <Button variant="outline" onClick={onCancel} disabled={processing}>
+          {rows && rows.length > 0 && (
+            <DialogConsequence>{t('dialog_batch_duplicate_consequence', { count: rows.length })}</DialogConsequence>
+          )}
+          <Button variant="ghost" onClick={onCancel} disabled={processing}>
             {t('dialog_duplicate_cancel')}
           </Button>
           <Button onClick={onBookAll} loading={processing}>

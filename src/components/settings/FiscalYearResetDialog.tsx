@@ -1,18 +1,19 @@
 'use client'
 
 import { useEffect, useState } from 'react'
-import Link from 'next/link'
-import { useCompany } from '@/contexts/CompanyContext'
 import { useLocale, useTranslations } from 'next-intl'
 import { ExclamationTriangleIcon, SpinnerIcon } from '@/components/icons'
+import { MigrationRestartOffer } from '@/components/import/MigrationRestartOffer'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFailure,
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  useDialogFailure,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -37,6 +38,10 @@ interface FiscalYearResetDialogProps {
  * a clear statement of what is deleted (voucher count, year label) and what
  * is NOT (documents are detached, never deleted: BFL 7 kap), and a
  * type-the-name confirmation. Every guard is re-enforced server-side.
+ *
+ * A year with retained import history is never reset. Whether the company
+ * can start over instead is MigrationRestartOffer's answer, so the dialog
+ * never points at a restart that is closed for the company.
  */
 export function FiscalYearResetDialog({
   periodId,
@@ -47,13 +52,13 @@ export function FiscalYearResetDialog({
 }: FiscalYearResetDialogProps) {
   const t = useTranslations('settings_bookkeeping')
   const errorLocale = useLocale() as ErrorLocale
-  const { role } = useCompany()
   const { toast } = useToast()
   const loadFailedMessage = t('fy_reset_load_failed')
   const [eligibility, setEligibility] = useState<FiscalYearResetEligibility | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [isLoading, setIsLoading] = useState(false)
   const [isResetting, setIsResetting] = useState(false)
+  const [failure, setFailure] = useDialogFailure(open)
   const [confirmName, setConfirmName] = useState('')
 
   useEffect(() => {
@@ -145,6 +150,7 @@ export function FiscalYearResetDialog({
     !isResetting
 
   async function handleReset() {
+    setFailure(null)
     if (!canReset) return
     setIsResetting(true)
     try {
@@ -158,11 +164,7 @@ export function FiscalYearResetDialog({
       )
       const body = await response.json().catch(() => ({}))
       if (!response.ok) {
-        toast({
-          title: t('fy_reset_failed_title'),
-          description: getUserErrorMessage(body, { locale: errorLocale, fallback: t('fy_reset_failed_default') }),
-          variant: 'destructive',
-        })
+        setFailure(`${t('fy_reset_failed_title')}: ${getUserErrorMessage(body, { locale: errorLocale, fallback: t('fy_reset_failed_default') })}`)
         setIsResetting(false)
         return
       }
@@ -177,11 +179,7 @@ export function FiscalYearResetDialog({
       resetForm()
       onReset()
     } catch (error) {
-      toast({
-        title: t('fy_reset_failed_title'),
-        description: getUserErrorMessage(error, { locale: errorLocale, fallback: t('fy_reset_failed_default') }),
-        variant: 'destructive',
-      })
+      setFailure(`${t('fy_reset_failed_title')}: ${getUserErrorMessage(error, { locale: errorLocale, fallback: t('fy_reset_failed_default') })}`)
       setIsResetting(false)
     }
   }
@@ -219,9 +217,11 @@ export function FiscalYearResetDialog({
               </div>
             ) : null}
 
+            {retainedHistory && <MigrationRestartOffer />}
+
             {!retainedHistory && <div>
               <h3 className="mb-2 text-sm font-medium">{t('fy_reset_summary_heading')}</h3>
-              <dl className="divide-y divide-border border-y border-border">
+              <dl className="divide-y-hairline border-y-hairline">
                 <div className="flex items-center justify-between py-2 text-sm">
                   <dt className="text-muted-foreground">{t('fy_reset_summary_year')}</dt>
                   <dd className="font-medium">
@@ -274,15 +274,9 @@ export function FiscalYearResetDialog({
         ) : null}
 
         <DialogFooter>
-          {retainedHistory && role === 'owner' && (
-            <Button asChild variant="outline">
-              <Link href="/settings/company#archive-start-fresh" onClick={() => handleOpenChange(false)}>
-                {t('fy_reset_archive_action')}
-              </Link>
-            </Button>
-          )}
+          {failure && <DialogFailure>{failure}</DialogFailure>}
           <Button
-            variant="outline"
+            variant="ghost"
             onClick={() => handleOpenChange(false)}
             disabled={isResetting}
           >

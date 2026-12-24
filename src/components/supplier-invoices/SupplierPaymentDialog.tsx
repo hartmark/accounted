@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter, DialogFailure, useDialogFailure } from '@/components/ui/dialog'
 import { submitOnEnter } from '@/components/ui/dialog-keyboard'
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs'
 import { useToast } from '@/components/ui/use-toast'
@@ -77,6 +77,12 @@ interface SupplierPaymentDialogProps {
    * enligt A123?"): the dialog opens on Befintlig verifikation with it picked.
    */
   linkTo?: { journalEntryId: string; label: string } | null
+  /**
+   * Only an existing verifikat can settle it (a kontantmetod credit that waits
+   * for its refund, which is booked on its own and linked): the dialog shows
+   * Befintligt verifikat alone, without the Ny betalning tab.
+   */
+  linkOnly?: boolean
 }
 
 /**
@@ -95,16 +101,17 @@ export function SupplierPaymentDialog({
   onPaid,
   bankAppQr: pageBankAppQr = null,
   linkTo = null,
+  linkOnly = false,
 }: SupplierPaymentDialogProps) {
   const router = useRouter()
   const { toast } = useToast()
   const t = useTranslations('supplier_invoice_detail')
   const tMatch = useTranslations('tx_invoice_match')
-  const [payTab, setPayTab] = useState<'new' | 'existing'>(linkTo ? 'existing' : 'new')
+  const [payTab, setPayTab] = useState<'new' | 'existing'>(linkTo || linkOnly ? 'existing' : 'new')
   // Opened again for a verifikat to link: on Befintlig verifikation.
   useEffect(() => {
-    if (open && linkTo) setPayTab('existing')
-  }, [open, linkTo])
+    if (open && (linkTo || linkOnly)) setPayTab('existing')
+  }, [open, linkTo, linkOnly])
   const [payAmount, setPayAmount] = useState(() => formatAmountInput(invoice.remaining_amount))
   // Foreign-currency invoice: the SEK that left the account. Empty means the
   // SEK the preview shows (paid_sek), i.e. no kursdifferens.
@@ -115,6 +122,8 @@ export function SupplierPaymentDialog({
   const [pickedAccount, setPaymentAccount] = useState(rememberedAccount)
   const paymentAccount = pickedAccount ?? paymentLedger
   const [isProcessing, setIsProcessing] = useState(false)
+  // A failed action says so in the footer (DialogFailure), never in a toast.
+  const [dialogFailure, setDialogFailure] = useDialogFailure(open)
   const [duplicateCandidates, setDuplicateCandidates] = useState<DuplicateCandidate[] | null>(null)
   // Chart of accounts for the payment account, from the session cache: the
   // balance-sheet accounts the server takes as one.
@@ -233,6 +242,7 @@ export function SupplierPaymentDialog({
   }, [open, invoice.id, payAmountNum, paymentAccount, paySekOverride, paymentDate])
 
   async function handleMarkPaid(force: boolean = false) {
+    setDialogFailure(null)
     setIsProcessing(true)
     // Edited rows go to the server, which validates the balance and posts
     // them as they are; otherwise it picks the default routing (clearing or
@@ -259,7 +269,7 @@ export function SupplierPaymentDialog({
           setDuplicateCandidates(result.error.details.candidates)
           onOpenChange(false)
         } else {
-          toast({ title: t('payment_failed_title'), description: getErrorMessage(result, { context: 'supplier_invoice' }), variant: 'destructive' })
+          setDialogFailure(`${t('payment_failed_title')}: ${getErrorMessage(result, { context: 'supplier_invoice' })}`)
         }
       } else {
         toast({
@@ -275,7 +285,7 @@ export function SupplierPaymentDialog({
         await onPaid()
       }
     } catch (err) {
-      toast({ title: t('payment_failed_title'), description: getErrorMessage(err, { context: 'supplier_invoice' }), variant: 'destructive' })
+      setDialogFailure(`${t('payment_failed_title')}: ${getErrorMessage(err, { context: 'supplier_invoice' })}`)
     } finally {
       setIsProcessing(false)
     }
@@ -304,10 +314,12 @@ export function SupplierPaymentDialog({
             failed={bankPaymentCheckFailed}
           />
           <Tabs value={payTab} onValueChange={(v) => setPayTab(v as 'new' | 'existing')}>
-            <TabsList className="grid w-full grid-cols-2">
-              <TabsTrigger value="new">{t('tab_new_payment')}</TabsTrigger>
-              <TabsTrigger value="existing">{t('tab_existing_voucher')}</TabsTrigger>
-            </TabsList>
+            {!linkOnly && (
+              <TabsList className="grid w-full grid-cols-2">
+                <TabsTrigger value="new">{t('tab_new_payment')}</TabsTrigger>
+                <TabsTrigger value="existing">{t('tab_existing_voucher')}</TabsTrigger>
+              </TabsList>
+            )}
             <TabsContent value="new" className="mt-4">
               <div className="space-y-4">
                 <div className="space-y-2">
@@ -408,19 +420,21 @@ export function SupplierPaymentDialog({
                 <BankAppQrDisclosure qr={bankAppQr} />
 
                 <div className="flex justify-end gap-2">
-                  <Button variant="outline" onClick={() => onOpenChange(false)}>
+                  {dialogFailure && <DialogFailure>{dialogFailure}</DialogFailure>}
+                  <Button variant="ghost" onClick={() => onOpenChange(false)}>
                     {t('cancel')}
                   </Button>
                   <Button
                     onClick={() => handleMarkPaid(false)}
                     disabled={isProcessing || !editor.validation.isValid}
+                    loading={isProcessing}
                   >
                     {isProcessing ? t('processing') : t('register_payment')}
                   </Button>
                 </div>
               </div>
             </TabsContent>
-            <TabsContent value="existing" className="mt-4">
+            <TabsContent value="existing" className={linkOnly ? 'mt-0' : 'mt-4'}>
               <LinkVoucherPicker
                 mode="supplier_invoice"
                 invoiceId={invoice.id}
@@ -431,7 +445,9 @@ export function SupplierPaymentDialog({
                   setPayTab('new')
                   void onPaid()
                 }}
-                onCancel={() => setPayTab('new')}
+                // Link-only (a credit waiting for its refund) has no new-payment
+                // tab to fall back to: Cancel closes the dialog.
+                onCancel={() => (linkOnly ? onOpenChange(false) : setPayTab('new'))}
               />
             </TabsContent>
           </Tabs>
@@ -495,14 +511,15 @@ export function SupplierPaymentDialog({
                 )
               })}
             </div>
-            <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-              <Button variant="outline" onClick={() => setDuplicateCandidates(null)}>
+            <DialogFooter>
+              {dialogFailure && <DialogFailure>{dialogFailure}</DialogFailure>}
+              <Button variant="ghost" onClick={() => setDuplicateCandidates(null)}>
                 {t('cancel')}
               </Button>
-              <Button variant="outline" onClick={() => handleMarkPaid(true)} disabled={isProcessing}>
+              <Button variant="outline" onClick={() => handleMarkPaid(true)} disabled={isProcessing} loading={isProcessing}>
                 {isProcessing ? t('processing') : t('create_voucher_anyway')}
               </Button>
-            </div>
+            </DialogFooter>
           </div>
         </DialogContent>
       </Dialog>

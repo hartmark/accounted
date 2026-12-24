@@ -6,7 +6,6 @@ import { useSearchParams, useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { Button } from '@/components/ui/button'
 import { EmptyState } from '@/components/ui/empty-state'
-import { useToast } from '@/components/ui/use-toast'
 import {
   ArrowTopRightOnSquareIcon,
   CreditCardIcon,
@@ -14,7 +13,7 @@ import {
 } from '@/components/icons'
 import { getSettingsPanel } from '@/lib/extensions/settings-panel-registry'
 import { ENABLED_EXTENSION_IDS } from '@/lib/extensions/_generated/enabled-extensions'
-import { SettingsBackLink, SettingsSectionHeader } from '@/components/settings/SettingsRows'
+import { KallorBackLink, SettingsSectionHeader } from '@/components/settings/SettingsRows'
 import { BankConnectDialog } from '@/components/bank-feed/BankConnectDialog'
 import { OpenPaymentsBankSection } from '@/components/bank-feed/OpenPaymentsBankSection'
 import { useBankConnectFlow } from '@/components/bank-feed/use-bank-connect-flow'
@@ -33,7 +32,6 @@ export function BankingSettingsContent() {
   const { appName } = useBranding()
   const searchParams = useSearchParams()
   const router = useRouter()
-  const { toast } = useToast()
   const [bankConnectionError, setBankConnectionError] = useState<string | null>(null)
   const [failedBankName, setFailedBankName] = useState<string | null>(null)
   const [isAccessDenied, setIsAccessDenied] = useState(false)
@@ -79,16 +77,12 @@ export function BankingSettingsContent() {
     // defers these updates out of the effect body (react-hooks/set-state-in-
     // effect) without a user-visible delay, since the param appears at most
     // once per OAuth bounce-back. The cancellation flag drops the deferred work
-    // if the effect re-runs or the component unmounts before it flushes (also
-    // suppresses a duplicate toast under StrictMode's dev double-invoke).
+    // if the effect re-runs or the component unmounts before it flushes. The
+    // page says it once, in the warning line under the header (with its hints),
+    // never again in a toast.
     let cancelled = false
     queueMicrotask(() => {
       if (cancelled) return
-      toast({
-        title: t('connect_failed_title'),
-        description: errorMsg,
-        variant: 'destructive',
-      })
       setBankConnectionError(errorMsg)
       if (bankName) setFailedBankName(bankName)
       // The "try Privatkonto" hint only makes sense when the person stopped
@@ -116,11 +110,11 @@ export function BankingSettingsContent() {
       router.replace('/settings/banking')
     })
     return () => { cancelled = true }
-  }, [searchParams, router, toast, t])
+  }, [searchParams, router, t])
 
   return (
     <div>
-      <SettingsBackLink href="/settings/connections" label={tNav('connections')} />
+      <KallorBackLink />
       <SettingsSectionHeader title={tNav('banking')} intro={tIntro('banking', { appName })} />
 
       {/* OAuth bounce-back failure: a live warning, so it stays visible in the
@@ -142,14 +136,14 @@ export function BankingSettingsContent() {
                   href="https://tilisy.enablebanking.com/guides/SE/Handelsbanken/"
                   target="_blank"
                   rel="noreferrer"
-                  className="underline underline-offset-2 hover:text-foreground"
+                  className="underline underline-offset-[3px] hover:text-foreground"
                 >
                   {t('hb_business_poa_link')}
                 </a>
               </p>
             )}
             <p className="text-muted-foreground">
-              {t('import_fallback_text')}<Link href="/import?mode=bank" className="underline underline-offset-2 hover:text-foreground">{t('import_fallback_link')}</Link>{t('import_fallback_suffix')}
+              {t('import_fallback_text')}<Link href="/import?mode=bank" className="underline underline-offset-[3px] hover:text-foreground">{t('import_fallback_link')}</Link>{t('import_fallback_suffix')}
             </p>
           </div>
           <button

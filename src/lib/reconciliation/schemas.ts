@@ -153,6 +153,21 @@ export const ReconciliationAttachmentSchema = z.object({
 })
 export type ReconciliationAttachment = z.infer<typeof ReconciliationAttachmentSchema>
 
+/**
+ * The bank's reserved rows on an account (Northmill's "Reservationer"): money that has left the
+ * available balance but is on no statement row yet. Never booked or imported: each row comes back
+ * as an ordinary bank row once the bank books it.
+ */
+export const ReservedOnAccountSchema = z.object({
+  read_at: z.string(),
+  /** The rows' sum, signed (a reservation is negative). */
+  total: z.number(),
+  /** The available balance the sync stored with the rows; null when it could not be set. */
+  available: z.number().nullable(),
+  rows: z.array(z.object({ title: z.string().nullable(), date: z.string().nullable(), amount: z.number(), status: z.string().nullable() })),
+})
+export type ReservedOnAccount = z.infer<typeof ReservedOnAccountSchema>
+
 export const ReconciliationAccountSchema = z.object({
   account_key: AccountKeySchema,
   kind: ReconciliationKindSchema,
@@ -182,6 +197,16 @@ export const ReconciliationAccountSchema = z.object({
   balance: z.number().nullable().optional(),
   /** ISO timestamp of that balance; null when unknown. */
   balance_at: z.string().nullable().optional(),
+  /** The account's balance in the books through today (debit positive); absent when the books could not be read. */
+  booked_balance: z.number().nullable().optional(),
+  /**
+   * "Saldo inklusive ej bokförda transaktioner": booked_balance plus the open bank rows on the
+   * account (and, on the skattekonto, its open rows and the open bank payments to Skatteverket).
+   * Only when asked for (include_unbooked) and readable.
+   */
+  balance_with_unbooked: z.number().nullable().optional(),
+  /** What the bank holds reserved, not yet booked, on top of balance at its last read; null when nothing or never read. */
+  reserved: ReservedOnAccountSchema.nullable().optional(),
 })
 export type ReconciliationAccount = z.infer<typeof ReconciliationAccountSchema>
 

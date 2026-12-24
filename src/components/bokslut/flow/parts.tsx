@@ -200,7 +200,7 @@ export function FlowContinueButton() {
   return (
     <Button size="toolbar" onClick={() => goTo(nextStep)}>
       {t('footer.continue')}
-      <ArrowRightIcon className="h-3.5 w-3.5" aria-hidden="true" />
+      <ArrowRightIcon className="h-4 w-4" aria-hidden="true" />
     </Button>
   )
 }
@@ -230,7 +230,7 @@ export function FlowFooter({
 }) {
   const t = useTranslations('annualReportFlow')
   const tCommon = useTranslations('common')
-  const { states, tried, goTo, nextStep, approveAndContinue, openPreview, canWrite, lockedTitle, readFailed, reload } =
+  const { states, tried, goTo, nextStep, approveAndContinue, openPreview, canWrite, lockedTitle, readFailed, approveFailure, reload } =
     useAnnualReportFlow()
   const [busy, setBusy] = React.useState(false)
   const [reading, setReading] = React.useState(false)
@@ -276,6 +276,8 @@ export function FlowFooter({
               {tCommon('retry')}
             </button>
           </span>
+        ) : approveFailure?.step === step && !settled ? (
+          <span role="alert" className="text-destructive">{approveFailure.text}</span>
         ) : blocked ? (
           <span className="font-medium text-attn">{t('footer.outside_support')}</span>
         ) : refused ? (
@@ -286,7 +288,7 @@ export function FlowFooter({
       }
     >
       <Button variant="outline" size="toolbar" onClick={openPreview}>
-        <EyeIcon className="h-3.5 w-3.5" aria-hidden="true" />
+        <EyeIcon className="h-4 w-4" aria-hidden="true" />
         {t('footer.preview')}
       </Button>
       {primary ??
@@ -298,7 +300,7 @@ export function FlowFooter({
             title={!settled && !canWrite ? lockedTitle : undefined}
           >
             {settled || !canWrite ? t('footer.continue') : t('footer.approve')}
-            <ArrowRightIcon className="h-3.5 w-3.5" aria-hidden="true" />
+            <ArrowRightIcon className="h-4 w-4" aria-hidden="true" />
           </Button>
         ) : null)}
     </StepBar>

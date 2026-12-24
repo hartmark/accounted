@@ -3,6 +3,7 @@
 import { useTranslations } from 'next-intl'
 import { useState, useEffect, useCallback } from 'react'
 import { Button } from '@/components/ui/button'
+import { RowFailure, useRowFailure } from '@/components/ui/row-failure'
 import { SettingsListSkeleton } from '@/components/settings/SettingsLoadingSkeleton'
 import { EmptyState, LoadError } from '@/components/ui/empty-state'
 import { Input } from '@/components/ui/input'
@@ -12,16 +13,8 @@ import { SettingsGroup } from '@/components/settings/SettingsRows'
 import { ChevronDownIcon, PencilIcon, TrashIcon, UsersIcon } from '@/components/icons'
 import { formatAccountWithName } from '@/lib/bookkeeping/client-account-names'
 import { formatCounterpartyName } from '@/lib/bookkeeping/counterparty-template-format'
+import { useFormat } from '@/lib/hooks/use-format'
 import type { CategorizationTemplate } from '@/types'
-
-function formatDate(iso: string | null) {
-  if (!iso) return '-'
-  return new Date(iso).toLocaleDateString('sv-SE', {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-  })
-}
 
 function confidenceColor(c: number): string {
   if (c >= 0.8) return 'text-success'
@@ -31,6 +24,7 @@ function confidenceColor(c: number): string {
 
 export function CounterpartyTemplatesPanel() {
   const t = useTranslations('settings_counterparty_templates')
+  const { formatDateLong } = useFormat()
   const { toast } = useToast()
   const { canWrite, lockedTitle } = useViewerLock()
 
@@ -42,9 +36,9 @@ export function CounterpartyTemplatesPanel() {
   }
 
   const VAT_LABELS: Record<string, string> = {
-    standard_25: '25%',
-    reduced_12: '12%',
-    reduced_6: '6%',
+    standard_25: '25 %',
+    reduced_12: '12 %',
+    reduced_6: '6 %',
     reverse_charge: t('vat_reverse_charge'),
     export: t('vat_export'),
     exempt: t('vat_exempt'),
@@ -57,6 +51,8 @@ export function CounterpartyTemplatesPanel() {
   // "no templates yet" state, which is only true after a real answer.
   const [loadFailed, setLoadFailed] = useState(false)
   const [deletingId, setDeletingId] = useState<string | null>(null)
+  // A row action that failed says so under its row (RowFailure), never in a toast.
+  const { failureFor, fail: failRow, clear: clearRowFailure } = useRowFailure()
   const [expandedId, setExpandedId] = useState<string | null>(null)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editName, setEditName] = useState('')
@@ -88,6 +84,7 @@ export function CounterpartyTemplatesPanel() {
   }, [fetchTemplates])
 
   async function handleDelete(id: string) {
+    clearRowFailure()
     setDeletingId(id)
     try {
       const res = await fetch('/api/settings/counterparty-templates', {
@@ -96,14 +93,14 @@ export function CounterpartyTemplatesPanel() {
         body: JSON.stringify({ id }),
       })
       if (!res.ok) {
-        toast({ title: t('toast_delete_failed'), variant: 'destructive' })
+        failRow(id, t('toast_delete_failed'))
         return
       }
       setTemplates((prev) => prev.filter((tt) => tt.id !== id))
       if (expandedId === id) setExpandedId(null)
       toast({ title: t('toast_deleted') })
     } catch {
-      toast({ title: t('toast_delete_failed'), variant: 'destructive' })
+      failRow(id, t('toast_delete_failed'))
     } finally {
       setDeletingId(null)
     }
@@ -122,6 +119,7 @@ export function CounterpartyTemplatesPanel() {
   async function handleRename(id: string) {
     const name = editName.trim()
     if (!name) return
+    clearRowFailure()
     setSavingId(id)
     try {
       const res = await fetch('/api/settings/counterparty-templates', {
@@ -130,11 +128,11 @@ export function CounterpartyTemplatesPanel() {
         body: JSON.stringify({ id, counterparty_name: name }),
       })
       if (res.status === 409) {
-        toast({ title: t('toast_duplicate_name'), variant: 'destructive' })
+        failRow(id, t('toast_duplicate_name'))
         return
       }
       if (!res.ok) {
-        toast({ title: t('toast_rename_failed'), variant: 'destructive' })
+        failRow(id, t('toast_rename_failed'))
         return
       }
       const json = (await res.json()) as { data?: CategorizationTemplate }
@@ -145,7 +143,7 @@ export function CounterpartyTemplatesPanel() {
       cancelRename()
       toast({ title: t('toast_renamed') })
     } catch {
-      toast({ title: t('toast_rename_failed'), variant: 'destructive' })
+      failRow(id, t('toast_rename_failed'))
     } finally {
       setSavingId(null)
     }
@@ -202,7 +200,7 @@ export function CounterpartyTemplatesPanel() {
                     )}
                     <span>· {t('times_count', { count: tt.occurrence_count })}</span>
                     <span className={`tabular-nums ${confidenceColor(Number(tt.confidence))}`}>
-                      {Math.round(Number(tt.confidence) * 100)}%
+                      {Math.round(Number(tt.confidence) * 100)} %
                     </span>
                     <span>· {SOURCE_LABELS[tt.source] || tt.source}</span>
                   </span>
@@ -264,12 +262,12 @@ export function CounterpartyTemplatesPanel() {
                     <div className="flex justify-between">
                       <span className="text-muted-foreground">{t('confidence_label')}</span>
                       <span className={`tabular-nums ${confidenceColor(Number(tt.confidence))}`}>
-                        {Math.round(Number(tt.confidence) * 100)}%
+                        {Math.round(Number(tt.confidence) * 100)} %
                       </span>
                     </div>
                     <div className="flex justify-between">
                       <span className="text-muted-foreground">{t('last_seen_label')}</span>
-                      <span>{formatDate(tt.last_seen_date)}</span>
+                      <span>{tt.last_seen_date ? formatDateLong(tt.last_seen_date) : '-'}</span>
                     </div>
                     {tt.counterparty_aliases && tt.counterparty_aliases.length > 1 && (
                       <div className="col-span-2 flex justify-between">
@@ -323,11 +321,11 @@ export function CounterpartyTemplatesPanel() {
                       disabled={!canWrite || deletingId === tt.id}
                       title={lockedTitle}
                     >
-                      <PencilIcon className="h-3 w-3" />
+                      <PencilIcon className="h-4 w-4" />
                       {t('rename_button')}
                     </Button>
                     <Button
-                      variant="outline"
+                      variant="destructive"
                       onClick={() => handleDelete(tt.id)}
                       loading={deletingId === tt.id}
                       disabled={!canWrite}
@@ -339,6 +337,7 @@ export function CounterpartyTemplatesPanel() {
                     </Button>
                   </div>
                   )}
+                  <RowFailure className="pt-1 text-right">{failureFor(tt.id)}</RowFailure>
                 </div>
               )}
             </div>

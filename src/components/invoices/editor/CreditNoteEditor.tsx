@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { useLocale, useTranslations } from 'next-intl'
 import { createClient } from '@/lib/supabase/client'
 import { useToast } from '@/components/ui/use-toast'
+import { useDialogFailure } from '@/components/ui/dialog'
 import { Badge } from '@/components/ui/badge'
 import { useCanWrite } from '@/lib/hooks/use-can-write'
 import { useCompany, useEmailSending } from '@/contexts/CompanyContext'
@@ -76,6 +77,7 @@ import type { InvoiceWithRelations } from '@/components/invoices/types'
 import { todayIsoStockholm } from '@/lib/dates/iso'
 import { invoiceRowStatus } from '@/lib/invoices/status-display'
 import { postalPlaceLine } from '@/lib/invoices/postal-address'
+import { VTD_CLASS, VTH_CLASS } from '@/components/ui/dry-table'
 
 type CreditIntent = { kind: 'send'; channel: EditorChannel } | { kind: 'create' }
 
@@ -150,6 +152,8 @@ export function CreditNoteEditor({ invoiceId }: { invoiceId: string }) {
   const [extraCcText, setExtraCcText] = useState('')
   const [pane, setPane] = useState<EditorPane>('form')
   const [confirmIntent, setConfirmIntent] = useState<CreditIntent | null>(null)
+  // A create or send that failed with nothing saved says so in the confirm's footer (DialogFailure).
+  const [confirmFailure, setConfirmFailure] = useDialogFailure(confirmIntent !== null)
   const [isSubmitting, setIsSubmitting] = useState(false)
   // Bilagor picked in the confirm (#79): linked once the send has created the credit note.
   const [stagedAttachments, setStagedAttachments] = useState<InvoiceAttachmentFile[]>([])
@@ -441,6 +445,7 @@ export function CreditNoteEditor({ invoiceId }: { invoiceId: string }) {
 
   async function createWithoutSending() {
     if (!invoice) return
+    setConfirmFailure(null)
     setIsSubmitting(true)
     try {
       const response = await fetch('/api/invoices', {
@@ -452,11 +457,8 @@ export function CreditNoteEditor({ invoiceId }: { invoiceId: string }) {
       // canonical { error: { code, message } } envelope.
       const body = await response.json().catch(() => null)
       if (!response.ok) {
-        toast({
-          title: t('create_failed_title'),
-          description: getErrorMessage(body, { locale, statusCode: response.status }),
-          variant: 'destructive',
-        })
+        // Nothing was saved: the confirm stays open and says why.
+        setConfirmFailure(`${t('create_failed_title')}: ${getErrorMessage(body, { locale, statusCode: response.status })}`)
         setIsSubmitting(false)
         return
       }
@@ -470,13 +472,14 @@ export function CreditNoteEditor({ invoiceId }: { invoiceId: string }) {
       setConfirmIntent(null)
       router.replace(`/invoices/${creditNote.id}`)
     } catch (error) {
-      toast({ title: t('create_failed_title'), description: getErrorMessage(error, { locale }), variant: 'destructive' })
+      setConfirmFailure(`${t('create_failed_title')}: ${getErrorMessage(error, { locale })}`)
       setIsSubmitting(false)
     }
   }
 
   async function send(channel: EditorChannel) {
     if (!invoice) return
+    setConfirmFailure(null)
     setIsSubmitting(true)
     try {
       const result = await persistAndSend({
@@ -514,7 +517,8 @@ export function CreditNoteEditor({ invoiceId }: { invoiceId: string }) {
           router.replace(`/invoices/${result.invoiceId}`)
           return
         }
-        toast({ title: t('create_failed_title'), description, variant: 'destructive' })
+        // Nothing was saved: the confirm stays open and says why.
+        setConfirmFailure(`${t('create_failed_title')}: ${description}`)
         setIsSubmitting(false)
         return
       }
@@ -544,7 +548,7 @@ export function CreditNoteEditor({ invoiceId }: { invoiceId: string }) {
     } catch (error) {
       // persistAndSend reports every failed request in its result; anything
       // else must not leave the confirm busy with Avbryt disabled.
-      toast({ title: t('create_failed_title'), description: getErrorMessage(error, { locale }), variant: 'destructive' })
+      setConfirmFailure(`${t('create_failed_title')}: ${getErrorMessage(error, { locale })}`)
       setIsSubmitting(false)
     }
   }
@@ -823,24 +827,24 @@ export function CreditNoteEditor({ invoiceId }: { invoiceId: string }) {
             <EditorSection label={t('rows_title')}>
               <table className="w-full border-collapse text-[13px]">
                 <thead>
-                  <tr className="border-b-hairline text-xs text-muted-foreground">
-                    <th className="px-2 pb-2 text-left font-normal">{t('th_description')}</th>
-                    <th className="px-2 pb-2 text-right font-normal">{t('th_quantity')}</th>
-                    <th className="px-2 pb-2 text-right font-normal">{t('th_unit_price')}</th>
-                    <th className="px-2 pb-2 text-right font-normal">{t('th_amount')}</th>
+                  <tr>
+                    <th className={VTH_CLASS}>{t('th_description')}</th>
+                    <th className={cn(VTH_CLASS, 'text-right')}>{t('th_quantity')}</th>
+                    <th className={cn(VTH_CLASS, 'text-right')}>{t('th_unit_price')}</th>
+                    <th className={cn(VTH_CLASS, 'pr-0 text-right')}>{t('th_amount')}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {creditRows.map((item) =>
                     item.line_type === 'text' ? (
-                      <tr key={item.id} className="border-b-hairline">
-                        <td colSpan={4} className="px-2 py-2 italic text-muted-foreground">
+                      <tr key={item.id}>
+                        <td colSpan={4} className={cn(VTD_CLASS, 'italic text-muted-foreground')}>
                           {item.description}
                         </td>
                       </tr>
                     ) : (
-                      <tr key={item.id} className="border-b-hairline align-top">
-                        <td className="px-2 py-2">
+                      <tr key={item.id} className="align-top">
+                        <td className={VTD_CLASS}>
                           <span className="block">{item.description}</span>
                           {hasLineDiscount(item.discount_percent) && (
                             <Badge variant="secondary" className="mt-1 tabular-nums">
@@ -848,7 +852,7 @@ export function CreditNoteEditor({ invoiceId }: { invoiceId: string }) {
                             </Badge>
                           )}
                         </td>
-                        <td className="whitespace-nowrap px-2 py-2 text-right tabular-nums">
+                        <td className={cn(VTD_CLASS, 'whitespace-nowrap text-right tabular-nums')}>
                           {partialAllowed || unfinished ? (
                             <>
                               <span className="inline-flex items-baseline justify-end gap-1">
@@ -876,10 +880,10 @@ export function CreditNoteEditor({ invoiceId }: { invoiceId: string }) {
                             </>
                           )}
                         </td>
-                        <td className="whitespace-nowrap px-2 py-2 text-right tabular-nums">
+                        <td className={cn(VTD_CLASS, 'whitespace-nowrap text-right tabular-nums')}>
                           {formatRowAmount(item.unit_price, currency)}
                         </td>
-                        <td className="whitespace-nowrap px-2 py-2 text-right tabular-nums">
+                        <td className={cn(VTD_CLASS, 'whitespace-nowrap pr-0 text-right tabular-nums')}>
                           {formatRowAmount(item.line_total, currency)}
                         </td>
                       </tr>
@@ -965,6 +969,7 @@ export function CreditNoteEditor({ invoiceId }: { invoiceId: string }) {
         confirmLabel={confirmLabel}
         confirmDisabled={!canWrite || !creditReady || (confirmChannel === 'email' && isCompanyAdmin && extraCcError !== null)}
         busy={isSubmitting}
+        failure={confirmFailure}
         onConfirm={() => {
           if (confirmIntent?.kind === 'create') void createWithoutSending()
           else if (confirmIntent?.kind === 'send') void send(confirmIntent.channel)

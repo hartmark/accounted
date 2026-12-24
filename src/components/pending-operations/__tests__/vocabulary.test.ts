@@ -114,7 +114,7 @@ describe('singleActionWarning', () => {
     const sentence = singleActionWarning('create_invoice', { mode: 'register_booked', invoice_number: '1023' }, tSv)
     expect(sentence).toContain('kundreskontran')
     expect(sentence).toContain('där den redan är bokförd')
-    expect(sentence).toContain('Ingen verifikation bokförs')
+    expect(sentence).toContain('Inget verifikat bokförs')
     expect(sentence).toContain('Registreringen kan inte ångras')
     expect(sentence).not.toContain('utkast')
     expect(singleActionWarning('create_invoice', { customer_id: 'c-1' }, tSv)).toBe(svWarning('create_invoice'))
@@ -275,8 +275,8 @@ describe('a registration of an already-booked supplier invoice', () => {
     expect(sentence).toBe(singleActionWarning('create_supplier_invoice_from_inbox', registration, tSv))
     expect(sentence).toContain('leverantörsreskontran')
     expect(sentence).toContain('där den redan är bokförd')
-    expect(sentence).toContain('fakturans rader hämtas från verifikationen')
-    expect(sentence).toContain('Ingen verifikation bokförs')
+    expect(sentence).toContain('fakturans rader hämtas från verifikatet')
+    expect(sentence).toContain('Inget verifikat bokförs')
     expect(sentence).toContain('Registreringen kan inte ångras')
     expect(sentence).not.toContain('kundreskontran')
   })
@@ -530,7 +530,7 @@ describe('a consent sentence for every high-tier operation (accounted#22)', () =
       generate_agi: { sv: 'Inget skickas till Skatteverket', en: 'Nothing is sent to Skatteverket' },
       book_salary_run: { sv: 'markeras som utbetald', en: 'marked as paid' },
       settle_rot_rut_payout: { sv: 'ROT/RUT-utbetalning', en: 'ROT/RUT payout' },
-      post_kontantmetod_cutoff: { sv: 'räkenskapsårets sista dag', en: 'last day of the financial year' },
+      post_kontantmetod_cutoff: { sv: 'räkenskapsårets sista dag', en: 'last day of the fiscal year' },
       vacation_year_close: { sv: 'Avslutet kan inte ångras', en: 'cannot be undone' },
       bulk_book_inbox_items: { sv: 'hoppas över', en: 'skipped' },
     }

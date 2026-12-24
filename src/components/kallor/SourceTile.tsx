@@ -17,7 +17,12 @@ import { cn } from '@/lib/utils'
 /** A source's logo, one per tile: a door's mark, a brand's mark, a bank's wordmark, or the app's glyph where no brand is the source. */
 export type SourceLogoSpec =
   | { door: IntakeSourceId }
-  | { brand: string; vendor?: VendorKey; src?: string }
+  /**
+   * A brand, by its vendor mark or a logo file. A logo file fills the round chip, as a full square mark
+   * (Zettle, WooCommerce) should; `contain` draws one whose glyph runs to its edges (Svea's, Qliro's bank
+   * logos) inside the chip with room around it, where filling it the circle cropped it.
+   */
+  | { brand: string; vendor?: VendorKey; src?: string; fit?: 'contain' }
   /** A mark that is not square (a crest with its name): the whole of it on the white chip, never cropped. */
   | { mark: string }
   | { wordmark: string; height: number }
@@ -26,15 +31,16 @@ export type SourceLogoSpec =
 /** The logo slot is 40px high: marks fill it, a wordmark keeps its own height (POPULAR_BANKS) in it. */
 export function SourceLogo({ logo, size = 40 }: { logo: SourceLogoSpec; size?: 28 | 40 }) {
   if ('door' in logo) return <DoorMark door={logo.door} size={size} />
-  if ('brand' in logo) return <BrandMark name={logo.brand} vendor={logo.vendor ?? null} variant="mark" size={size} logoUrl={logo.src ?? null} />
-  if ('mark' in logo) {
+  // A crest, and a logo file whose glyph runs to its edges, sit inside the white chip with room around them.
+  if ('mark' in logo || ('brand' in logo && logo.src && logo.fit === 'contain')) {
     return (
       <span className="inline-flex shrink-0 items-center justify-center overflow-hidden rounded-full border border-border bg-white" style={{ width: size, height: size }}>
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={logo.mark} alt="" className="h-3/4 w-3/4 object-contain" />
+        <img src={'mark' in logo ? logo.mark : logo.src} alt="" className="h-3/4 w-3/4 object-contain" />
       </span>
     )
   }
+  if ('brand' in logo) return <BrandMark name={logo.brand} vendor={logo.vendor ?? null} variant="mark" size={size} logoUrl={logo.src ?? null} />
   if ('wordmark' in logo) {
     return (
       // Wordmarks are drawn for white: in dark mode they sit on a white plate of their own.
@@ -75,9 +81,13 @@ export interface SourceTileProps {
   maskName?: boolean
 }
 
-/** The grid the tiles sit in: two columns on a phone, as many as fit from a small screen up. */
-export const SOURCE_GRID_CLASS = 'grid grid-cols-2 gap-3 sm:grid-cols-[repeat(auto-fill,minmax(13rem,1fr))]'
-export const SOURCE_GRID_COMPACT_CLASS = 'grid grid-cols-2 gap-2 sm:grid-cols-[repeat(auto-fill,minmax(8.5rem,1fr))]'
+/**
+ * The grid the tiles sit in: two columns on a phone, as many as fit from a
+ * small screen up, and never fewer than two: beside the menu on a tablet the
+ * page is a phone's width, where 13rem tiles fell to one column.
+ */
+export const SOURCE_GRID_CLASS = 'grid grid-cols-2 gap-3 sm:grid-cols-[repeat(auto-fill,minmax(min(13rem,calc(50%_-_0.375rem)),1fr))]'
+export const SOURCE_GRID_COMPACT_CLASS = 'grid grid-cols-2 gap-2 sm:grid-cols-[repeat(auto-fill,minmax(min(8.5rem,calc(50%_-_0.25rem)),1fr))]'
 
 /**
  * One source as a single object to choose (design: the raised control
@@ -106,7 +116,9 @@ export function SourceTile({ logo, name, line, connected = false, attention = fa
     <div
       onClick={pressFirst}
       className={cn(
-        'group relative flex min-w-0 cursor-pointer flex-col rounded-lg bg-control shadow-raised transition-[box-shadow] duration-150 hover:shadow-raised-hover',
+        // A named group: the whole tile is the press, so its row buttons never raise a box of their own on
+        // hover (Button's row variant answers the unnamed group of a list row); the action's words darken instead.
+        'group/tile relative flex min-w-0 cursor-pointer flex-col rounded-lg bg-control shadow-raised transition-[box-shadow] duration-150 hover:shadow-raised-hover',
         compact ? 'items-center gap-1.5 p-3 text-center' : 'min-h-36 gap-2 p-4',
         wide && 'sm:col-span-2',
         below ? 'col-span-full' : null,
@@ -138,7 +150,7 @@ export function SourceTile({ logo, name, line, connected = false, attention = fa
         {notes ? <div className="mt-1 space-y-1 text-xs text-muted-foreground" data-tile-own="">{notes}</div> : null}
       </div>
       {actions ? (
-        <div ref={actionsRef} className={cn('mt-auto flex flex-wrap items-center gap-1.5 pt-1', compact ? 'justify-center' : '-ml-2.5')}>
+        <div ref={actionsRef} className={cn('mt-auto flex flex-wrap items-center gap-1.5 pt-1 group-hover/tile:*:text-strong *:decoration-foreground/40 *:underline-offset-[3px] *:hover:underline', compact ? 'justify-center' : '-ml-2.5')}>
           {actions}
         </div>
       ) : null}
@@ -178,15 +190,16 @@ export function TileFrameOptionsProvider({ value, children }: { value: TileFrame
  * tile: the row owns its state, its buttons and its dialogs, the tile only
  * places them (DoorRowFrameProps).
  */
-export const DoorTileFrame: ComponentType<DoorRowFrameProps> = function DoorTileFrame({ door, status, connected, notes, extra, children }) {
+export const DoorTileFrame: ComponentType<DoorRowFrameProps> = function DoorTileFrame({ door, status, statusConnected, connected, notes, extra, children }) {
   const { compact, line, wide } = useContext(TileFrameContext)
   const doorName = useDoorName()
   return (
     <SourceTile
       logo={{ door }}
       name={doorName(door)}
-      // The first visit's small tiles say what a door brings until it is connected; the gallery says where it stands.
-      line={compact && connected !== true ? line : (status ?? line)}
+      // The first visit's small tiles say what a door brings until it is connected; the gallery says where it
+      // stands, without the word Kopplad the tile's own mark says.
+      line={compact && connected !== true ? line : ((connected === true ? statusConnected : null) ?? status ?? line)}
       connected={connected === true}
       actions={children}
       notes={compact ? null : notes}
@@ -205,7 +218,7 @@ export const DoorTileFrame: ComponentType<DoorRowFrameProps> = function DoorTile
  * stands and Hantera opens everything the row had: the state, a failed read,
  * the sending switch, Hämta nu and Koppla från behind the menu.
  */
-export const DigitalTileFrame: ComponentType<DigitalMailboxRowFrameProps> = function DigitalTileFrame({ door, status, connected, notes, extra, sending, children }) {
+export const DigitalTileFrame: ComponentType<DigitalMailboxRowFrameProps> = function DigitalTileFrame({ door, status, statusConnected, connected, notes, extra, sending, children }) {
   const { compact, line } = useContext(TileFrameContext)
   const t = useTranslations('kallor')
   const doorName = useDoorName()
@@ -229,7 +242,7 @@ export const DigitalTileFrame: ComponentType<DigitalMailboxRowFrameProps> = func
         <SourceTile
           logo={{ door }}
           name={name}
-          line={status}
+          line={statusConnected ?? status}
           connected
           compact={compact}
           actions={

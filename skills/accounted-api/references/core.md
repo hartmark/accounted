@@ -710,7 +710,7 @@ Peppol is an add-on to the paid plans, except for a company whose Peppol is part
 - A company that cannot send answers 422 with the code GET /peppol/registration reports in participant.code (PEPPOL_SENDER_GLN_REQUIRED for a sole trader without its own GLN: the user sends it to support, which adds it once it has checked that it is the firm's); nothing is recorded.
 - wants_receiving=true for a company that cannot register to receive (a sole trader) answers 422 PEPPOL_REGISTRATION_PERSONAL_NUMBER; ask without it to switch on sending.
 - plan_required=true means nothing was switched on: tell the user Peppol needs a paid plan (Inställningar > Abonnemang); it switches on by itself once they pay.
-- addon_required=true means nothing was switched on yet: tell the user Peppol is an add-on (price from GET /peppol/registration, addon) and that an owner or administrator of a paying company opens it under Settings, Connections, E-invoicing via Peppol, at the price shown there, or else support opens it. This call never opens it. Do not ask again: the order stands.
+- addon_required=true means nothing was switched on yet: tell the user Peppol is an add-on (price from GET /peppol/registration, addon) and that an owner or administrator of a paying company opens it under Settings, Sources, E-invoicing via Peppol, at the price shown there, or else support opens it. This call never opens it. Do not ask again: the order stands.
 
 | Parameter | In | Type | Required | Notes |
 |---|---|---|---|---|
@@ -791,7 +791,7 @@ Whether this environment has an access point and whether it supports receiving, 
 - participant.ok=false with PEPPOL_SENDER_GLN_REQUIRED means a sole trader (its org number is the owner's personnummer) without its own GLN: it sends e-invoices with the GLN as Peppol id, which Accounted support adds (peppol_gln, read-only in GET /settings) once it has checked that the GLN is the firm's. receiving_participant.ok=false with PEPPOL_REGISTRATION_PERSONAL_NUMBER means it cannot register to receive: that would publish the personnummer in the Peppol directory.
 - registration.can_retry says whether registering again can help; a permanent verdict (e.g. CONNECTOR_PEPPOL_PARTICIPANT_TAKEN) needs support.
 - plan_required=true: the company has no Peppol yet and no paid plan. Peppol is switched on by itself within minutes of the company choosing a plan (or adding a card to its trial), once the add-on is open where it is needed.
-- addon_required=true: the company has no Peppol yet and Peppol is not part of its plan: it is an add-on (addon.monthly_ore a month, addon.sends_included_per_month sends included, then addon.send_price_ore each). Asking for access (POST /peppol/access-request) orders it; an owner or administrator of a paying company then opens the add-on on the settings page (Settings, Connections, E-invoicing via Peppol), at the price shown there, or Accounted support opens it, and Peppol switches on by itself within minutes after that. No API call opens it.
+- addon_required=true: the company has no Peppol yet and Peppol is not part of its plan: it is an add-on (addon.monthly_ore a month, addon.sends_included_per_month sends included, then addon.send_price_ore each). Asking for access (POST /peppol/access-request) orders it; an owner or administrator of a paying company then opens the add-on on the settings page (Settings, Sources, E-invoicing via Peppol), at the price shown there, or Accounted support opens it, and Peppol switches on by itself within minutes after that. No API call opens it.
 
 | Parameter | In | Type | Required | Notes |
 |---|---|---|---|---|
@@ -1206,7 +1206,7 @@ Request body:
 ```ts
 {
   name?: string,
-  scopes: ("transactions:read" | "transactions:bank_invite" | "transactions:write" | "customers:read" | "customers:write" | "articles:read" | "articles:write" | "invoices:read" | "invoices:draft" | "invoices:write" | "suppliers:read" | "suppliers:register" | "suppliers:write" | "reports:read" | "dimensions:read" | "bookkeeping:write" | "payroll:read" | "payroll:write" | "companies:read" | "companies:write" | "events:read" | "webhooks:manage" | "operations:read" | "documents:read" | "documents:write" | "compliance:read" | "skatteverket:write" | "agent:read" | "agent:write" | "pending_operations:read" | "pending_operations:approve" | "reconciliation:read" | "reconciliation:write" | "reconciliation:signoff" | "forecast:write" | "tasks:write")[],
+  scopes: ("transactions:read" | "transactions:bank_invite" | "transactions:write" | "customers:read" | "customers:write" | "articles:read" | "articles:write" | "invoices:read" | "invoices:draft" | "invoices:write" | "suppliers:read" | "suppliers:register" | "suppliers:write" | "reports:read" | "dimensions:read" | "bookkeeping:write" | "payroll:read" | "payroll:write" | "companies:read" | "companies:write" | "events:read" | "webhooks:manage" | "operations:read" | "documents:read" | "documents:write" | "compliance:read" | "skatteverket:write" | "agent:read" | "agent:write" | "pending_operations:read" | "pending_operations:approve" | "reconciliation:read" | "reconciliation:write" | "reconciliation:signoff" | "forecast:write" | "tasks:write" | "time:read" | "time:write")[],
   mode?: "live" | "test",
   read_only?: boolean,
   acknowledge_sod?: boolean
@@ -1519,6 +1519,7 @@ Response `200`:
     invoice_show_company_name: boolean | null,
     invoice_payment_links_enabled: boolean | null,
     invoice_email_simple: boolean | null,
+    invoice_email_show_logo: boolean | null,
     send_invoice_reminders: boolean | null,
     reminder_fee_enabled: boolean | null,
     dimensions_enabled: boolean | null,
@@ -1697,6 +1698,7 @@ Request body:
     en?: { subject?: string, greeting?: string, body?: string, signoff?: string }
   } | null,
   invoice_email_simple?: boolean,
+  invoice_email_show_logo?: boolean,
   invoice_email_cc_addresses?: string[] | null,
   invoice_email_bcc_addresses?: string[] | null,
   invoice_email_reply_to?: string | null,
@@ -1825,6 +1827,7 @@ Response `200`:
     invoice_show_company_name: boolean | null,
     invoice_payment_links_enabled: boolean | null,
     invoice_email_simple: boolean | null,
+    invoice_email_show_logo: boolean | null,
     send_invoice_reminders: boolean | null,
     reminder_fee_enabled: boolean | null,
     dimensions_enabled: boolean | null,
@@ -2025,6 +2028,7 @@ Response `200`:
     invoice_show_company_name: boolean | null,
     invoice_payment_links_enabled: boolean | null,
     invoice_email_simple: boolean | null,
+    invoice_email_show_logo: boolean | null,
     send_invoice_reminders: boolean | null,
     reminder_fee_enabled: boolean | null,
     dimensions_enabled: boolean | null,
@@ -2439,6 +2443,7 @@ Response `200`:
     invoice_show_company_name: boolean | null,
     invoice_payment_links_enabled: boolean | null,
     invoice_email_simple: boolean | null,
+    invoice_email_show_logo: boolean | null,
     send_invoice_reminders: boolean | null,
     reminder_fee_enabled: boolean | null,
     dimensions_enabled: boolean | null,

@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import Link from 'next/link'
 import { useTranslations } from 'next-intl'
 import { useToast } from '@/components/ui/use-toast'
+import { RowFailure } from '@/components/ui/row-failure'
 import { QUIET_LINK_CLASS } from '@/components/ui/dry-table'
 import { FOCUS_SHEET_CLASS, FocusDesk } from '@/components/inkorg/FocusDesk'
 import {
@@ -22,7 +23,9 @@ import {
   type RejectFeedback,
   type ReviewPrimary,
 } from '@/components/pending-operations/ProposalReview'
+import { AccountNamesContext } from '@/components/pending-operations/OperationPreview'
 import { originLabel } from '@/components/pending-operations/origin-label'
+import { useAccountNamesSource } from '@/components/pending-operations/use-account-names'
 import { useProposalTitle } from '@/components/pending-operations/proposal-title'
 import { headlineAmount, periodStatusOf } from '@/components/pending-operations/review-model'
 import { signingUrlOf } from '@/components/pending-operations/SigningStep'
@@ -60,10 +63,14 @@ export default function ProposalStage({ operationId, ctx }: { operationId: strin
   const { toast } = useToast()
   const { format: attribute } = useAttribution()
   const titleOf = useProposalTitle()
+  // The accounts by name, as Att godkänna shows them ("6110 Kontorsmateriel"), not the number alone.
+  const accountNames = useAccountNamesSource()
   const op = ctx.read.proposals.get(operationId) ?? null
   const [rejecting, setRejecting] = useState(false)
   const [busy, setBusy] = useState(false)
   const [refused, setRefused] = useState<string | null>(null)
+  // A rejection that failed says so under the reject chips (RowFailure), never in a toast.
+  const [rejectFailure, setRejectFailure] = useState<string | null>(null)
 
   const consequence = op ? singleActionWarning(op.operation_type, op.params, t, op.preview_data) : ''
   const gate = useReviewGate(op, consequence)
@@ -116,6 +123,7 @@ export default function ProposalStage({ operationId, ctx }: { operationId: strin
 
   async function reject(feedback: RejectFeedback): Promise<boolean> {
     if (!op) return false
+    setRejectFailure(null)
     setBusy(true)
     try {
       const res = await fetch(`/api/pending-operations/${op.id}/reject`, {
@@ -125,7 +133,7 @@ export default function ProposalStage({ operationId, ctx }: { operationId: strin
       })
       if (!res.ok) {
         const json = await res.json().catch(() => ({}))
-        toast({ title: tInbox('reject_failed'), description: getErrorMessage(json, { statusCode: res.status }), variant: 'destructive' })
+        setRejectFailure(`${tInbox('reject_failed')}: ${getErrorMessage(json, { statusCode: res.status })}`)
         return false
       }
       toast({ title: tInbox('rejected') })
@@ -181,6 +189,7 @@ export default function ProposalStage({ operationId, ctx }: { operationId: strin
   )
 
   return (
+    <AccountNamesContext.Provider value={accountNames}>
     <FocusDesk sheet={sheet}>
       {/* The review's head: what kind of proposal and who staged it, then its title and the amount. */}
       <header className="space-y-2 border-b-hairline pb-6">
@@ -205,7 +214,7 @@ export default function ProposalStage({ operationId, ctx }: { operationId: strin
             {refused ? (
               <p className="break-words text-[13px] text-attn" data-ph-mask="">
                 {refused}{' '}
-                <Link href={proposalReviewHref(op.id)} className="underline underline-offset-2">
+                <Link href={proposalReviewHref(op.id)} className="underline underline-offset-[3px]">
                   {tInbox('open_in_review')}
                 </Link>
               </p>
@@ -220,7 +229,10 @@ export default function ProposalStage({ operationId, ctx }: { operationId: strin
         }
       >
         {rejecting ? (
-          <ReviewRejectChips key={op.id} preset={null} busy={busy} onReject={(feedback) => void reject(feedback)} onCancel={() => setRejecting(false)} />
+          <>
+            <ReviewRejectChips key={op.id} preset={null} busy={busy} onReject={(feedback) => void reject(feedback)} onCancel={() => setRejecting(false)} />
+            <RowFailure className="mt-1">{rejectFailure}</RowFailure>
+          </>
         ) : (
           gated.primary && (
             // Godkänn first, Avvisa quiet after it, as the answers stand in Inkommande.
@@ -249,5 +261,6 @@ export default function ProposalStage({ operationId, ctx }: { operationId: strin
       {withUnderlag && <ReviewProposal op={op} />}
       <ReviewHistory op={op} origin={origin} retrieved={null} />
     </FocusDesk>
+    </AccountNamesContext.Provider>
   )
 }

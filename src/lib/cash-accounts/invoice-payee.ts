@@ -116,6 +116,29 @@ export async function updateCashAccountPayee(
 }
 
 /**
+ * Put back the name the company has given an account, after a save that
+ * wrote the bank's own name on its row (switchBankFeedAccount). The UPDATE
+ * carries the condition itself: a row that no longer has the bank's name was
+ * renamed in the meantime, and keeps the newer name. A row a renewal has
+ * moved to another connection since is that connection's to name.
+ */
+export async function putBackCashAccountName(
+  supabase: SupabaseClient,
+  companyId: string,
+  cashAccountId: string,
+  names: { own: string; bank: string; connectionId: string },
+): Promise<void> {
+  const { error } = await supabase
+    .from('cash_accounts')
+    .update({ name: names.own })
+    .eq('company_id', companyId)
+    .eq('id', cashAccountId)
+    .eq('bank_connection_id', names.connectionId)
+    .eq('name', names.bank)
+  if (error) throw new Error(`cash_accounts name not put back: ${error.message}`)
+}
+
+/**
  * Point the bank identity (iban) of a disabled account typed in by hand at
  * its printed IBAN, or clear it with null (lib/cash-accounts/manage.ts
  * decides when). The UPDATE carries the conditions itself, under the same
@@ -178,6 +201,11 @@ export interface CreateManualBankAccountInput {
   ledger_account?: string | null
   payee?: Partial<CashAccountPayeeFields>
   invoice_payee?: boolean
+  /**
+   * The bank's own reference for an account without an account number (Northmill's Sparkonto:
+   * its OCR). Stored as external_uid `ocr:<digits>`; a hand-added account has no other uid.
+   */
+  external_reference?: string | null
 }
 
 /** Why a typed-in bank account cannot be created as asked. */
@@ -309,6 +337,7 @@ export async function insertManualBankAccount(
       bic: compact(clean(payee.bic), true),
       bank_code: clean(payee.bank_code),
       foreign_account_number: clean(payee.foreign_account_number),
+      external_uid: input.external_reference ? `ocr:${input.external_reference}` : null,
     })
     .select('*')
     .single()

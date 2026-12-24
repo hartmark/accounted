@@ -33,6 +33,7 @@ import { inboxScope, type InkorgItem, type ReadingRetry } from '@/lib/inkorg/ite
 import { readingRetryOf } from './lib/provider-retry'
 import { readInboxPairings, type ListedItem } from '@/lib/operations/inbox-pairings'
 import { sameInvoiceItems, type SameInvoiceItem } from '@/lib/inkorg/same-invoice'
+import { samePurchaseItems, type SamePurchaseItem } from '@/lib/inkorg/same-purchase'
 import type { BookedPayment, BookedPaymentItem } from '@/lib/inkorg/booked-payment'
 import { readInboxBookedPayments } from '@/lib/operations/inbox-booked-payments'
 import { readInboxCardPayments } from '@/lib/operations/inbox-card-payments'
@@ -128,7 +129,7 @@ import { carriedPersonFields, keepPersonChoices } from '@/lib/documents/person-c
 import { mirrorCorrectedReadingToDocument } from '@/lib/documents/reading-correction'
 import { resolveInboxKind, type InboxKindSource } from '@/lib/documents/inbox-kind'
 import { resolveInboxCreditTarget } from '@/lib/supplier-invoices/credit-target'
-import { canRegisterOwnCredit } from '@/lib/invoices/supplier-credit-setoff/book'
+import { ownCreditRegistration } from '@/lib/invoices/supplier-credit-setoff/book'
 import { releasedEntries } from '@/lib/supplier-invoices/released-underlag'
 import { resolvePortal } from '@/lib/receipt-hunt/company-portals'
 import { readCompanyPortals } from '@/lib/receipt-hunt/company-portals-read'
@@ -727,6 +728,17 @@ export const invoiceInboxExtension: Extension = {
         const sameInvoice = sameInvoiceItems(items as unknown as SameInvoiceItem[], {
           bookedPurchase: (id) => pairings.get(id)?.role === 'booked_companion',
         })
+        // The same receipt or invoice that came in twice, through two doors or
+        // two mails (lib/inkorg/same-purchase.ts): a copy of a purchase booked
+        // already, or of an older one still open, is never asked about as a
+        // purchase of its own. A half of an invoice and its receipt is the pair's.
+        const samePurchase = samePurchaseItems(items as unknown as SamePurchaseItem[], {
+          paired: (id) => {
+            const role = pairings.get(id)?.role
+            return role === 'invoice' || role === 'receipt'
+          },
+        })
+        const isCopy = (id: string): boolean => !!sameInvoice.get(id)?.handled_item_id || !!samePurchase.get(id)
 
         // The company card each purchase was paid with, as its receipt (or the
         // receipt an invoice came with) reads it, when the company knows the
@@ -755,7 +767,7 @@ export const invoiceInboxExtension: Extension = {
           ctx.supabase,
           ctx.companyId,
           (items as unknown as Array<BookedPaymentItem & { card: string | null }>)
-            .filter((i) => !bankMatches.has(i.id) && !pairings.has(i.id) && !sameInvoice.get(i.id)?.handled_item_id)
+            .filter((i) => !bankMatches.has(i.id) && !pairings.has(i.id) && !isCopy(i.id))
             .map((i) => ({ ...i, card: companyCardOf(i as unknown as (typeof items)[number]) })),
         ).catch((err) => {
           extensionLog.warn('inbox list booked payments read failed', { err: err instanceof Error ? err.message : String(err) })
@@ -769,7 +781,7 @@ export const invoiceInboxExtension: Extension = {
         // receipt riding on it does not. A read that fails is none: the items
         // ask as before.
         const cardPurchases = items.flatMap((i) => {
-          if (bankMatches.has(i.id) || bookedPayments.has(i.id) || sameInvoice.get(i.id)?.handled_item_id) return []
+          if (bankMatches.has(i.id) || bookedPayments.has(i.id) || isCopy(i.id)) return []
           const role = pairings.get(i.id)?.role
           if (role && role !== 'invoice') return []
           const card = companyCardOf(i)
@@ -796,6 +808,7 @@ export const invoiceInboxExtension: Extension = {
           logo_url: logos.get(i.id) ?? null,
           pairing: pairings.get(i.id) ?? null,
           same_invoice: sameInvoice.get(i.id) ?? null,
+          same_purchase: samePurchase.get(i.id) ?? null,
           booked_payment: bookedPayments.get(i.id) ?? null,
           card_payment: cardPayments.get(i.id) ?? null,
           payment_card_known: readCardKnown(i.extracted_data, knownCards),
@@ -862,8 +875,15 @@ export const invoiceInboxExtension: Extension = {
           return NextResponse.json({ data: { is_credit_note: false, credit_target: null } })
         }
         const creditTarget = await resolveInboxCreditTarget(ctx.supabase, ctx.companyId, row)
-        const registersOwn = await canRegisterOwnCredit(ctx.supabase, ctx.companyId, row.extracted_data)
-        return NextResponse.json({ data: { is_credit_note: true, credit_target: creditTarget, registers_own: registersOwn } })
+        const own = await ownCreditRegistration(ctx.supabase, ctx.companyId, row.extracted_data, row.matched_supplier_id)
+        return NextResponse.json({
+          data: {
+            is_credit_note: true,
+            credit_target: creditTarget,
+            registers_own: own !== 'none',
+            own_waits_for_refund: own === 'waits_for_refund',
+          },
+        })
       },
     },
 
@@ -2136,10 +2156,16 @@ export const invoiceInboxExtension: Extension = {
       path: '/purchases',
       handler: async (_request: Request, ctx: ExtensionContext) => {
         try {
-          const [purchases, companyPortals] = await Promise.all([
+          const [purchases, companyPortals, cashAccounts] = await Promise.all([
             fetchPurchasesWithoutUnderlag(ctx.supabase, ctx.companyId),
             readCompanyPortals(ctx.supabase, ctx.companyId),
+            ctx.supabase.from('cash_accounts').select('id, name').eq('company_id', ctx.companyId),
           ])
+          if (cashAccounts.error) throw cashAccounts.error
+          // A row says which account the money left: "Anna 7 000 kr" alone
+          // reads as a purchase, while "Bankkonto 1930" beside it says it is a
+          // transfer out of the company's own bank account.
+          const accountNames = new Map((cashAccounts.data ?? []).map((a) => [a.id as string, a.name as string]))
           const logos = await vendorLogoUrls(
             purchases.map((p) => ({ key: p.id, name: p.merchant_name || p.description, texts: [p.description] })),
           )
@@ -2163,6 +2189,7 @@ export const invoiceInboxExtension: Extension = {
                   amount_sek: p.amount_sek,
                   portal,
                   logo_url: logos.get(p.id) ?? null,
+                  account: p.cash_account_id ? (accountNames.get(p.cash_account_id) ?? null) : null,
                 }
               }),
             },

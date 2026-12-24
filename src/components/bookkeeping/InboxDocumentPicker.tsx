@@ -8,9 +8,12 @@ import {
   DialogHeader,
   DialogTitle,
   DialogDescription,
+  DialogFailure,
   DialogFooter,
+  useDialogFailure,
 } from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
+import { RowFailure } from '@/components/ui/row-failure'
 import { Skeleton, LateReveal } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/ui/empty-state'
 import { QUIET_LINK_CLASS } from '@/components/ui/dry-table'
@@ -139,6 +142,9 @@ export default function InboxDocumentPicker({ open, onClose, journalEntryId, jou
   const [linkedItems, setLinkedItems] = useState<LinkedElsewhereDoc[]>([])
   const [linkedLoading, setLinkedLoading] = useState(false)
   const [copyItem, setCopyItem] = useState<LinkedElsewhereDoc | null>(null)
+  const [copyFailure, setCopyFailure] = useDialogFailure(copyItem !== null)
+  // A pick that could not be linked says so where it was made: under its row, or in the preview's footer.
+  const [pickFailure, setPickFailure] = useState<{ id: string; text: string } | null>(null)
   // Sweep mode: the picked document waiting for its confirm, and how many of
   // the selected verifikat have been answered while the links run.
   const [sweepItem, setSweepItem] = useState<SweepDoc | null>(null)
@@ -222,6 +228,7 @@ export default function InboxDocumentPicker({ open, onClose, journalEntryId, jou
   async function handleCopy(doc: LinkedElsewhereDoc) {
     if (!journalEntryId) return
     setLinkingId(doc.document_id)
+    setCopyFailure(null)
     try {
       const res = await fetch(`/api/documents/${doc.document_id}/link`, {
         method: 'POST',
@@ -231,7 +238,7 @@ export default function InboxDocumentPicker({ open, onClose, journalEntryId, jou
       if (!res.ok) {
         const json = (await res.json().catch(() => ({}))) as { error?: string | { message?: string } }
         const description = json.error ? getErrorMessage(json, { locale: errorLocale }) : undefined
-        toast({ title: t('picker_link_failed'), description, variant: 'destructive' })
+        setCopyFailure([t('picker_link_failed'), description].filter(Boolean).join(': '))
         return
       }
       toast({ title: t('picker_copy_linked') })
@@ -239,7 +246,7 @@ export default function InboxDocumentPicker({ open, onClose, journalEntryId, jou
       onLinked?.([journalEntryId])
       onClose()
     } catch {
-      toast({ title: t('picker_link_failed'), variant: 'destructive' })
+      setCopyFailure(t('picker_link_failed'))
     } finally {
       setLinkingId(null)
     }
@@ -254,6 +261,7 @@ export default function InboxDocumentPicker({ open, onClose, journalEntryId, jou
   }, [items, search])
 
   async function handlePick(item: AvailableInboxDoc) {
+    setPickFailure(null)
     // Select mode: the journal entry doesn't exist yet: hand the pick to the
     // parent and let it link after creation. Clear the preview first: the
     // preview dialog's open state is `previewItem !== null`, so leaving it set
@@ -295,7 +303,7 @@ export default function InboxDocumentPicker({ open, onClose, journalEntryId, jou
           error?: string | { message?: string }
         }
           const description = json.error ? getErrorMessage(json, { locale: errorLocale }) : undefined
-        toast({ title: t('picker_link_failed'), description, variant: 'destructive' })
+        setPickFailure({ id: item.document_id, text: description ? `${t('picker_link_failed')}: ${description}` : t('picker_link_failed') })
         return
       }
       toast({ title: t('picker_linked') })
@@ -303,7 +311,8 @@ export default function InboxDocumentPicker({ open, onClose, journalEntryId, jou
       onLinked?.([journalEntryId])
       onClose()
     } catch {
-      toast({ title: t('picker_link_failed'), variant: 'destructive' })
+      // A request that never answered: said where the pick was made.
+      setPickFailure({ id: item.document_id, text: t('picker_link_failed') })
     } finally {
       setLinkingId(null)
     }
@@ -450,7 +459,7 @@ export default function InboxDocumentPicker({ open, onClose, journalEntryId, jou
             </div>
           )}
 
-          <div className="max-h-[55vh] overflow-y-auto -mx-6 px-6 divide-y">
+          <div className="max-h-[55vh] overflow-y-auto -mx-6 px-6 divide-y-hairline">
             {listLoading ? (
               <LateReveal className="space-y-3 py-3">
                 {Array.from({ length: 5 }).map((_, i) => (
@@ -522,7 +531,7 @@ export default function InboxDocumentPicker({ open, onClose, journalEntryId, jou
                 const sourceLabel =
                   it.source === 'email' ? t('picker_source_email') : t('picker_source_upload')
                 return (
-                  <div key={it.inbox_item_id} className="flex items-center gap-1">
+                  <div key={it.inbox_item_id} className="flex flex-wrap items-center gap-1">
                     <button
                       type="button"
                       onClick={() => void handlePick(it)}
@@ -566,6 +575,9 @@ export default function InboxDocumentPicker({ open, onClose, journalEntryId, jou
                     >
                       {t('picker_preview')}
                     </Button>
+                    {!previewItem && pickFailure?.id === it.document_id && (
+                      <RowFailure className="basis-full px-2 pb-2">{pickFailure.text}</RowFailure>
+                    )}
                   </div>
                 )
               })
@@ -613,6 +625,7 @@ export default function InboxDocumentPicker({ open, onClose, journalEntryId, jou
           )}
 
           <DialogFooter>
+            {previewItem && pickFailure?.id === previewItem.document_id && <DialogFailure>{pickFailure.text}</DialogFailure>}
             <Button variant="outline" onClick={() => setPreviewItem(null)}>
               {t('picker_close')}
             </Button>
@@ -664,6 +677,7 @@ export default function InboxDocumentPicker({ open, onClose, journalEntryId, jou
           )}
 
           <DialogFooter>
+            {copyFailure && <DialogFailure>{copyFailure}</DialogFailure>}
             <Button variant="outline" onClick={() => setCopyItem(null)}>
               {t('picker_close')}
             </Button>

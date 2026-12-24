@@ -30,6 +30,7 @@ import { useProposalTitle } from '@/components/pending-operations/proposal-title
 import { operationTypeFromToolName } from '@/lib/pending-operations/tool-name'
 import { cannotBeUndone } from '@/lib/pending-operations/risk-tiers'
 import { approvesInCard, PersonApprovalElsewhere } from './person-approval-elsewhere'
+import { FIELD_CLASS, FIELD_LINE_CLASS } from '@/components/ui/field-classes'
 
 // Inline approval card for an agent-staged pending_operation.
 //
@@ -290,7 +291,7 @@ export default function ApprovalCard({
     if (commitResult?.journal_entry_id) {
       deepLink = {
         href: `/bookkeeping/${commitResult.journal_entry_id}`,
-        label: 'Öppna verifikation',
+        label: 'Öppna verifikat',
       }
     } else if (commitResult?.invoice_id) {
       deepLink = {
@@ -322,7 +323,7 @@ export default function ApprovalCard({
       const soleEntryId =
         bulkSummary.booked === 1 ? commitResult?.booked?.[0]?.journal_entry_id : null
       deepLink = soleEntryId
-        ? { href: `/bookkeeping/${soleEntryId}`, label: 'Öppna verifikation' }
+        ? { href: `/bookkeeping/${soleEntryId}`, label: 'Öppna verifikat' }
         : { href: '/bookkeeping', label: 'Öppna bokföringen' }
     }
     // The server's `message` field (e.g. "Operation staged for review …
@@ -387,7 +388,7 @@ export default function ApprovalCard({
         // red when approving cannot be taken back, the neutral foreground for
         // everything else. animate-fade-in gives the card a soft entrance
         // when it first lands inline in the conversation.
-        'rounded-lg border bg-card px-4 py-3 space-y-3 border-t-2 animate-fade-in',
+        'rounded-lg border bg-card px-4 py-3 space-y-3 border-t-total animate-fade-in',
         final ? 'border-destructive/50 border-t-destructive' : 'border-border border-t-foreground/30',
       )}
     >
@@ -424,7 +425,7 @@ export default function ApprovalCard({
             value={confirmText}
             onChange={(e) => setConfirmText(e.target.value)}
             disabled={isBusy}
-            className="w-full rounded-lg px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring bg-control shadow-raised"
+            className={cn(FIELD_CLASS, FIELD_LINE_CLASS)}
             autoComplete="off"
             aria-label="Bekräfta med ordet godkänn"
           />
@@ -488,7 +489,7 @@ export default function ApprovalCard({
               Avvisa
             </Button>
             <Button
-              variant="outline"
+              variant="ghost"
               onClick={() => setShowRejectForm(false)}
               disabled={isBusy}
               className="flex-1"
@@ -514,7 +515,7 @@ export default function ApprovalCard({
               Aktivera och godkänn
             </Button>
             <Button
-              variant="outline"
+              variant="ghost"
               onClick={() => setAccountsToActivate(null)}
               disabled={isBusy}
               className="flex-1"

@@ -62,6 +62,12 @@ vi.mock('@/lib/invoices/invoice-deliveries', () => ({
   recordManualInvoiceDelivery: (...args: unknown[]) => mockRecordManualInvoiceDelivery(...args),
 }))
 
+const mockRenewPaymentLink = vi.fn()
+vi.mock('@/lib/extensions/payment-links', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/lib/extensions/payment-links')>()),
+  renewPaymentLinkOfEarlierTry: async (...args: unknown[]) => (await mockRenewPaymentLink(...args)) ?? [],
+}))
+
 const mockSettleInvoicePayment = vi.fn()
 vi.mock('@/lib/invoices/settle-invoice-payment', () => ({
   settleInvoicePayment: (...args: unknown[]) => mockSettleInvoicePayment(...args),
@@ -79,7 +85,8 @@ import { unlinkedVerifikatRefusal } from '../unlinked-verifikat'
 import { noFiscalYearMessages } from '../no-fiscal-year-messages'
 import { AccountsNotInChartError } from '@/lib/bookkeeping/errors'
 import { InvoicePDF } from '@/lib/invoices/pdf-template'
-import type { CompanySettings, VatTreatment } from '@/types'
+import type { CompanySettings, InvoicePaymentAccount, VatTreatment } from '@/types'
+import type { PrintedDefaultPayee } from '@/lib/invoices/invoice-payee'
 
 const log: Logger = {
   info: vi.fn(),
@@ -465,6 +472,23 @@ describe('issueAndBookInvoice', () => {
     expect(mockUploadDocument).not.toHaveBeenCalled()
   })
 
+  it('reports the removed payee when the invoice is still a draft', async () => {
+    enqueue({ data: [], error: null }) // CAS update matches no row
+    enqueue({ data: { status: 'draft', payment_cash_account_id: null }, error: null })
+
+    const result = await markInvoiceSentAndBook({
+      supabase: mockSupabase as never,
+      companyId: 'company-1',
+      userId: 'user-1',
+      invoice: makeDraft({ payment_cash_account_id: 'removed-account' }) as never,
+      settings,
+      log,
+    })
+
+    expect(result).toEqual({ ok: false, errorCode: 'INVOICE_PAYEE_CHANGED' })
+    expect(mockCreateInvoiceJournalEntry).not.toHaveBeenCalled()
+  })
+
   it('restores the draft and fails closed when the journal entry cannot be created', async () => {
     enqueue({ data: [{ id: 'inv-1' }], error: null }) // CAS flip
     const refusal = new Error('Period locked')
@@ -603,6 +627,21 @@ describe('issueAndBookInvoice', () => {
       expect(await issue()).toEqual({ ok: false, errorCode: 'INVOICE_MARK_SENT_BOOK_FAILED' })
       expect(findCalls('invoices', 'update')).toEqual([])
     })
+  })
+
+  it('renews the payment link of an earlier try before anything is issued, and says when that failed', async () => {
+    const draft = makeDraft()
+    const linkFailure = { step: 'payment_link', reason: 'Betalningslänken kunde inte förnyas.' }
+    mockRenewPaymentLink.mockImplementationOnce(async () => {
+      expect(findCalls('invoices', 'update')).toEqual([])
+      return [linkFailure]
+    })
+    enqueue({ data: [{ id: 'inv-1' }], error: null }) // CAS flip
+    mockCreateInvoiceJournalEntry.mockResolvedValue({ id: 'je-7' })
+    enqueue({ data: null, error: null }) // journal_entry_id link
+
+    expect(await issue(draft)).toMatchObject({ ok: true, partialFailures: expect.arrayContaining([linkFailure]) })
+    expect(mockRenewPaymentLink).toHaveBeenCalledExactlyOnceWith(mockSupabase, 'company-1', 'user-1', draft, log)
   })
 
   it('books, links, archives the PDF, records delivery and emits invoice.sent', async () => {
@@ -1124,9 +1163,9 @@ describe('an invoice date without an open fiscal period', () => {
       errorCode: 'INVOICE_BOOK_NO_FISCAL_PERIOD',
       details: { invoiceDate: '2027-01-07' },
       messageSv:
-        'Det finns inget räkenskapsår som täcker fakturadatumet 2027-01-07. Skapa räkenskapsåret under Inställningar → Bokföring → Räkenskapsår, eller ändra fakturadatumet. Är företagets första räkenskapsår kortare än tolv månader kan du i stället förlänga det där, till högst 18 månader.',
+        'Det finns inget räkenskapsår som täcker fakturadatumet 2027-01-07. Skapa räkenskapsåret under Inställningar → Bokföring och skatt → Räkenskapsår, eller ändra fakturadatumet. Är företagets första räkenskapsår kortare än tolv månader kan du i stället förlänga det där, till högst 18 månader.',
       messageEn:
-        'No fiscal year covers the invoice date 2027-01-07. Create the fiscal year under Settings → Bookkeeping → Fiscal years, or change the invoice date. If the company\'s first fiscal year is shorter than twelve months, you can extend it there instead, to at most 18 months.',
+        'No fiscal year covers the invoice date 2027-01-07. Create the fiscal year under Settings → Bookkeeping and tax → Fiscal years, or change the invoice date. If the company\'s first fiscal year is shorter than twelve months, you can extend it there instead, to at most 18 months.',
     })
     // The flip and its undo: nothing is issued, booked or delivered.
     expect(findCalls('invoices', 'update')).toEqual([[{ status: 'sent' }], [{ status: 'draft' }]])
@@ -1180,16 +1219,69 @@ describe('an invoice date without an open fiscal period', () => {
   it('offers another date only for a draft: an issued invoice keeps its date', () => {
     expect(noFiscalYearMessages('2027-01-07', true)).toEqual({
       messageSv:
-        'Det finns inget räkenskapsår som täcker fakturadatumet 2027-01-07. Skapa räkenskapsåret under Inställningar → Bokföring → Räkenskapsår, eller ändra fakturadatumet. Är företagets första räkenskapsår kortare än tolv månader kan du i stället förlänga det där, till högst 18 månader.',
+        'Det finns inget räkenskapsår som täcker fakturadatumet 2027-01-07. Skapa räkenskapsåret under Inställningar → Bokföring och skatt → Räkenskapsår, eller ändra fakturadatumet. Är företagets första räkenskapsår kortare än tolv månader kan du i stället förlänga det där, till högst 18 månader.',
       messageEn:
-        'No fiscal year covers the invoice date 2027-01-07. Create the fiscal year under Settings → Bookkeeping → Fiscal years, or change the invoice date. If the company\'s first fiscal year is shorter than twelve months, you can extend it there instead, to at most 18 months.',
+        'No fiscal year covers the invoice date 2027-01-07. Create the fiscal year under Settings → Bookkeeping and tax → Fiscal years, or change the invoice date. If the company\'s first fiscal year is shorter than twelve months, you can extend it there instead, to at most 18 months.',
     })
     expect(noFiscalYearMessages('2027-01-07', false)).toEqual({
       messageSv:
-        'Det finns inget räkenskapsår som täcker fakturadatumet 2027-01-07. Skapa räkenskapsåret under Inställningar → Bokföring → Räkenskapsår och försök igen. Är företagets första räkenskapsår kortare än tolv månader kan du i stället förlänga det där, till högst 18 månader.',
+        'Det finns inget räkenskapsår som täcker fakturadatumet 2027-01-07. Skapa räkenskapsåret under Inställningar → Bokföring och skatt → Räkenskapsår och försök igen. Är företagets första räkenskapsår kortare än tolv månader kan du i stället förlänga det där, till högst 18 månader.',
       messageEn:
-        'No fiscal year covers the invoice date 2027-01-07. Create the fiscal year under Settings → Bookkeeping → Fiscal years and try again. If the company\'s first fiscal year is shorter than twelve months, you can extend it there instead, to at most 18 months.',
+        'No fiscal year covers the invoice date 2027-01-07. Create the fiscal year under Settings → Bookkeeping and tax → Fiscal years and try again. If the company\'s first fiscal year is shorter than twelve months, you can extend it there instead, to at most 18 months.',
     })
+  })
+
+  const pinned: PrintedDefaultPayee = { cashAccountId: 'acct-default', payee: { bankgiro: '123-4567' } as InvoicePaymentAccount }
+  const issuePinned = (invoice = makeDraft()) => markInvoiceSentAndBook({
+    supabase: mockSupabase as never,
+    companyId: 'company-1',
+    userId: 'user-1',
+    invoice: invoice as never,
+    settings,
+    log,
+    printedDefaultPayee: pinned,
+  })
+
+  it('issues with the printed default pinned (account and details in the status flip)', async () => {
+    enqueue({ data: [{ id: 'inv-1' }], error: null }) // CAS flip
+    mockCreateInvoiceJournalEntry.mockResolvedValue({ id: 'je-1' })
+    enqueue({ data: null, error: null }) // journal link
+
+    const invoice = makeDraft()
+    await issuePinned(invoice)
+
+    expect(invoice).toMatchObject({ payment_cash_account_id: pinned.cashAccountId, payment_details: pinned.payee })
+
+    expect(findCalls('invoices', 'update')[0]).toEqual([
+      { status: 'sent', payment_cash_account_id: 'acct-default', payment_details: { bankgiro: '123-4567' } },
+    ])
+  })
+
+  it('answers INVOICE_PAYEE_CHANGED when the default changed after the render, and books nothing', async () => {
+    enqueue({ data: null, error: { message: 'INVOICE_PAYEE_CHANGED', code: 'P0001' } }) // trigger refusal
+
+    const result = await issuePinned()
+
+    expect(result).toEqual({ ok: false, errorCode: 'INVOICE_PAYEE_CHANGED' })
+    expect(mockCreateInvoiceJournalEntry).not.toHaveBeenCalled()
+  })
+
+  it('unpins the printed default when the issue is undone back to a draft', async () => {
+    enqueue({ data: [{ id: 'inv-1' }], error: null }) // CAS flip
+    mockCreateInvoiceJournalEntry.mockRejectedValue(new Error('Period locked'))
+    enqueue({ data: [], error: null }) // no standing sale
+    enqueue({ data: [{ id: 'inv-1' }], error: null }) // restore to draft
+
+    service.reset()
+    service.enqueue({ data: [], error: null }) // verify there is no posted journal entry
+
+    await issuePinned()
+
+    expect(service.findCalls('invoices', 'update')).toEqual([])
+
+    expect(findCalls('invoices', 'update')[1]).toEqual([
+      { status: 'draft', payment_cash_account_id: null, payment_details: null },
+    ])
   })
 
   it('gives every door of the issue step the same refusal (markInvoiceSentAndBook)', async () => {

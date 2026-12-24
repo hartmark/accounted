@@ -48,7 +48,7 @@ import { generateINK2Declaration } from '../ink2-engine'
 import { buildSIEAccountRows } from '@/lib/import/account-sync'
 import { parseSIEFile } from '@/lib/import/sie-parser'
 import { priorYearDeficit } from '../prior-year-deficit'
-import { loadBookedShareSales, loadShareLossBroughtForward } from '../share-sales'
+import { loadBookedShareSales, loadShareLossBroughtForward, NO_BOOKED_SHARE_SALES } from '../share-sales'
 import { generateSRUSubmission } from '../sru-generator'
 import { validateInk2BlanketterSru } from '@/tests/sru-validators'
 import { generateTrialBalance } from '@/lib/reports/trial-balance'
@@ -161,6 +161,8 @@ function makeSupabase(options?: {
   entityType?: string
   /** The year's verifikat on eget kapital: what the resultatavslut moved where. Null in a database that cannot list them. */
   verifikat?: Array<Verifikat | DatedVerifikat> | null
+  /** The register's form and the number its snapshot describes (companies.tic_snapshot). */
+  registered?: { legalEntityType: string; orgNumber: string | null }
 }): SupabaseStub {
   const closingEntryId =
     options?.closingEntryId === undefined ? CLOSING_ENTRY_ID : options.closingEntryId
@@ -202,6 +204,22 @@ function makeSupabase(options?: {
                   city: 'Stockholm',
                   email: 'test@example.com',
                   ...options?.address,
+                },
+                error: null,
+              }),
+            }),
+          }),
+        }
+      }
+      if (table === 'companies') {
+        return {
+          select: () => ({
+            eq: () => ({
+              maybeSingle: async () => ({
+                data: {
+                  org_number: '5560000000',
+                  legal_entity_type: options?.registered?.legalEntityType ?? null,
+                  snapshot_org_number: options?.registered?.orgNumber ?? null,
                 },
                 error: null,
               }),
@@ -330,6 +348,44 @@ describe('generateINK2Declaration: saved account SRU codes', () => {
     expect(result.totals.totalEquityLiabilities).toBe(1_012_000)
   })
 
+  it('lists an account no field takes with the fields to choose between, and files it on the one saved', async () => {
+    const extraRows = [row('1601', 'Fordran kortutgivare', 50_000), row('2899', 'Övriga skulder', -50_000)]
+    stubTrialBalances([...CLOSED_ROWS, ...extraRows], [...PRE_CLOSING_ROWS, ...extraRows])
+
+    const before = await generateINK2Declaration(anySupabase(makeSupabase({ accountSruCodes: { '1601': null } })), COMPANY_ID, PERIOD_ID)
+
+    expect(before.unmappedAccounts).toEqual([
+      { accountNumber: '1601', accountName: 'Fordran kortutgivare', balance: 50_000, inChart: true, choices: ['7252', '7261', '7262'], suggested: '7261' },
+    ])
+    expect(before.sruBlockers).toContainEqual(expect.stringContaining('Konto 1601 (Fordran kortutgivare) kunde inte mappas'))
+
+    const after = await generateINK2Declaration(anySupabase(makeSupabase({ accountSruCodes: { '1601': '7261' } })), COMPANY_ID, PERIOD_ID)
+
+    expect(after.unmappedAccounts).toEqual([])
+    expect(after.breakdown['7261'].accounts).toContainEqual({ accountNumber: '1601', accountName: 'Fordran kortutgivare', amount: 50_000 })
+    expect(after.sruBlockers).toEqual([])
+  })
+
+  it('offers no field for an account the chart lacks, and says to rebook one only a BAS range can put on the form', async () => {
+    const extraRows = [row('1601', 'Fordran', 1_000), row('2141', 'Periodiseringsfond 2021', -1_500), row('16011', 'Fordran del', 500)]
+    stubTrialBalances([...CLOSED_ROWS, ...extraRows], [...PRE_CLOSING_ROWS, ...extraRows])
+
+    const result = await generateINK2Declaration(anySupabase(makeSupabase({ accountSruCodes: { '2141': null } })), COMPANY_ID, PERIOD_ID)
+
+    expect(result.unmappedAccounts).toEqual([
+      { accountNumber: '1601', accountName: 'Fordran', balance: 1_000, inChart: false, choices: ['7252', '7261', '7262'], suggested: '7261' },
+      { accountNumber: '2141', accountName: 'Periodiseringsfond 2021', balance: -1_500, inChart: true, choices: [], suggested: null },
+      { accountNumber: '16011', accountName: 'Fordran del', balance: 500, inChart: false, choices: [], suggested: null },
+    ])
+    expect(result.sruBlockers).toEqual([
+      'Konto 1601 (Fordran) kunde inte mappas till ett SRU-fält. Ange kontots SRU-kod under Kontoplan, eller boka om beloppet till ett BAS-konto med SRU-kod, så kommer beloppet med i deklarationen.',
+      // A code typed for it would put a periodiseringsfond on 7321 that INK2S 4.6a never reads.
+      'Konto 2141 (Periodiseringsfond 2021) kunde inte mappas till ett SRU-fält. Boka om beloppet till ett BAS-konto med SRU-kod, så kommer beloppet med i deklarationen.',
+      // A sub-account the card cannot offer may still get its code in Kontoplan.
+      'Konto 16011 (Fordran del) kunde inte mappas till ett SRU-fält. Ange kontots SRU-kod under Kontoplan, eller boka om beloppet till ett BAS-konto med SRU-kod, så kommer beloppet med i deklarationen.',
+    ])
+  })
+
   it('still warns when a custom account has an unknown SRU code', async () => {
     const extraRows = [row('1398', 'Kapitalförsäkring', 250_000)]
     stubTrialBalances(
@@ -421,6 +477,71 @@ describe('generateINK2Declaration: the number it files under', () => {
     } as unknown as SupabaseStub
     const result = await generateINK2Declaration(anySupabase(companyRowOnly), COMPANY_ID, PERIOD_ID)
     expect(result.companyInfo.orgNumber).toBe('556677-8899')
+  })
+})
+
+describe('generateINK2Declaration: the register names another legal form', () => {
+  it('stops the file for an ideell förening set up as an aktiebolag, and says so first', async () => {
+    stubTrialBalances(CLOSED_ROWS, PRE_CLOSING_ROWS)
+
+    const result = await generateINK2Declaration(
+      anySupabase(makeSupabase({ registered: { legalEntityType: 'Ideell förening', orgNumber: '556000-0000' } })),
+      COMPANY_ID,
+      PERIOD_ID,
+    )
+
+    const text =
+      'Registret anger företagsformen ideell förening för organisationsnumret, men företaget är upplagt som aktiebolag i Accounted. ' +
+      'Deklarationen här följer reglerna för aktiebolag, inte för ideell förening, ' +
+      'så SRU-filen skapas inte och deklarationen kan inte skickas till Skatteverket. ' +
+      'Kontakta support om företagsformen behöver ändras.'
+    expect(result.warnings[0]).toBe(text)
+    expect(result.sruBlockers).toEqual([text])
+  })
+
+  it("stops the file on the onboarding's snapshot, which carries no number", async () => {
+    stubTrialBalances(CLOSED_ROWS, PRE_CLOSING_ROWS)
+
+    const result = await generateINK2Declaration(
+      anySupabase(makeSupabase({ registered: { legalEntityType: 'Ideell förening', orgNumber: null } })),
+      COMPANY_ID,
+      PERIOD_ID,
+    )
+
+    expect(result.sruBlockers).toEqual([expect.stringContaining('Registret anger företagsformen ideell förening för organisationsnumret')])
+    expect(result.warnings[0]).toBe(result.sruBlockers[0])
+  })
+
+  it('says first, without stopping the file, that a handelsbolag going on as an aktiebolag gets the aktiebolag INK2', async () => {
+    stubTrialBalances(CLOSED_ROWS, PRE_CLOSING_ROWS)
+
+    const result = await generateINK2Declaration(
+      anySupabase(makeSupabase({ registered: { legalEntityType: 'Handelsbolag', orgNumber: null } })),
+      COMPANY_ID,
+      PERIOD_ID,
+    )
+
+    expect(result.warnings[0]).toBe(
+      'Registret anger företagsformen handelsbolag för organisationsnumret, men företaget är upplagt som aktiebolag i Accounted. ' +
+        'Accounted stöder inte handelsbolag ännu. Deklarationen här följer reglerna för aktiebolag, inte för handelsbolag.',
+    )
+    expect(result.sruBlockers).toEqual([])
+  })
+
+  it.each<[string, { legalEntityType: string; orgNumber: string | null } | undefined]>([
+    ['an aktiebolag', { legalEntityType: 'Aktiebolag', orgNumber: '5560000000' }],
+    ['an ekonomisk förening, which files INK2 too', { legalEntityType: 'Ekonomisk förening', orgNumber: '5560000000' }],
+    ['an aktiebolag in a snapshot without a number', { legalEntityType: 'Aktiebolag', orgNumber: null }],
+    ['an enskild firma, whose number is no organisationsnummer', { legalEntityType: 'Enskild näringsidkare', orgNumber: null }],
+    ['an ideell förening in a snapshot of another number', { legalEntityType: 'Ideell förening', orgNumber: '9696000000' }],
+    ['no snapshot', undefined],
+  ])('names nothing when the register names %s', async (_what, registered) => {
+    stubTrialBalances(CLOSED_ROWS, PRE_CLOSING_ROWS)
+
+    const result = await generateINK2Declaration(anySupabase(makeSupabase({ registered })), COMPANY_ID, PERIOD_ID)
+
+    expect(result.warnings.some((w) => w.startsWith('Registret anger'))).toBe(false)
+    expect(result.sruBlockers).toEqual([])
   })
 })
 
@@ -2366,3 +2487,58 @@ describe('generateINK2Declaration: sales of shares (INK2S 4.7)', () => {
   })
 })
 
+
+// The INK2 page's Kontrollera step lists these as passed: each only where
+// the engine checked it and found nothing, never in a year it could not check.
+describe('generateINK2Declaration: the checks that passed', () => {
+  // A describe above plants a share sale; these books have none.
+  beforeEach(() => {
+    vi.mocked(loadBookedShareSales).mockResolvedValue(NO_BOOKED_SHARE_SALES)
+    vi.mocked(loadShareLossBroughtForward).mockResolvedValue(0)
+  })
+
+  it('says all three passed for a closed year that ties and maps', async () => {
+    const result = await generateINK2Declaration(anySupabase(makeSupabase()), COMPANY_ID, PERIOD_ID)
+
+    expect(result.sruBlockers).toEqual([])
+    expect(result.passedChecks).toEqual(['balance', 'result', 'accounts'])
+  })
+
+  it('claims neither the balance sheet nor the result of a year not closed, whose result is not yet in equity', async () => {
+    stubTrialBalances(PRE_CLOSING_ROWS, PRE_CLOSING_ROWS)
+
+    const result = await generateINK2Declaration(anySupabase(makeSupabase({ closingEntryId: null, isClosed: false })), COMPANY_ID, PERIOD_ID)
+
+    expect(result.passedChecks).toEqual(['accounts'])
+  })
+
+  it('does not say every account has a field while one has none', async () => {
+    const extraRows = [row('1601', 'Fordran kortutgivare', 50_000), row('2899', 'Övriga skulder', -50_000)]
+    stubTrialBalances([...CLOSED_ROWS, ...extraRows], [...PRE_CLOSING_ROWS, ...extraRows])
+
+    const result = await generateINK2Declaration(anySupabase(makeSupabase({ accountSruCodes: { '1601': null } })), COMPANY_ID, PERIOD_ID)
+
+    expect(result.passedChecks).not.toContain('accounts')
+  })
+
+  it('says neither ties nor maps while a class 9 account holds what the balance sheet lacks', async () => {
+    const observation = [row('9999', 'Observationskonto', 500), row('2890', 'Övriga kortfristiga skulder', -500)]
+    stubTrialBalances([...CLOSED_ROWS, ...observation], [...PRE_CLOSING_ROWS, ...observation])
+
+    const result = await generateINK2Declaration(anySupabase(makeSupabase()), COMPANY_ID, PERIOD_ID)
+
+    expect(result.passedChecks).toEqual(['result'])
+  })
+
+  it('does not say the balance sheet ties when both sides are at or under zero and still differ', async () => {
+    // The balance warning keeps quiet when neither side is above zero; the passed check compares the totals itself.
+    const rows = [row('2890', 'Övriga kortfristiga skulder', 500), row('9999', 'Observationskonto', -500)]
+    stubTrialBalances(rows, rows)
+
+    const result = await generateINK2Declaration(anySupabase(makeSupabase()), COMPANY_ID, PERIOD_ID)
+
+    expect(result.totals.totalAssets).toBe(0)
+    expect(result.totals.totalEquityLiabilities).toBe(-500)
+    expect(result.passedChecks).not.toContain('balance')
+  })
+})

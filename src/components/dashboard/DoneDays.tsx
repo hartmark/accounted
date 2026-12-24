@@ -6,7 +6,7 @@ import { useLocale, useTranslations } from 'next-intl'
 import { Badge } from '@/components/ui/badge'
 import { LoadError } from '@/components/ui/empty-state'
 import { LateReveal, Skeleton } from '@/components/ui/skeleton'
-import { formatDate } from '@/lib/utils'
+import { formatDate, formatTime, intlDateLocale } from '@/lib/utils'
 import { dayKindOf } from './need-model'
 
 /**
@@ -22,7 +22,7 @@ export const dayOf = (iso: string | Date) => {
 }
 
 /** The time of day of a moment, "14:02". */
-export const timeOf = (iso: string) => new Date(iso).toLocaleTimeString('sv-SE', { hour: '2-digit', minute: '2-digit' })
+export const timeOf = (iso: string) => formatTime(iso)
 
 /** The list while it loads: rows in the list's shape. */
 export function DoneSkeleton() {
@@ -115,7 +115,7 @@ export function useDayHeading(today: string): (day: string) => string {
   return (day: string): string => {
     if (day.slice(0, 4) !== today.slice(0, 4)) return formatDate(day)
     const [y, m, d] = day.split('-').map(Number)
-    const long = new Intl.DateTimeFormat(locale === 'en' ? 'en-GB' : 'sv-SE', { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date(y, m - 1, d))
+    const long = new Intl.DateTimeFormat(intlDateLocale(locale), { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date(y, m - 1, d))
     const kind = dayKindOf(day, today)
     if (kind === 'today') return t('done_day_today', { date: long })
     if (kind === 'yesterday') return t('done_day_yesterday', { date: long })

@@ -9,9 +9,12 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFailure,
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  useDialogFailure,
+  DialogConsequence,
 } from '@/components/ui/dialog'
 import { submitOnEnter } from '@/components/ui/dialog-keyboard'
 import { Button } from '@/components/ui/button'
@@ -114,6 +117,7 @@ export default function PaymentBookingDialog({
   }, [accounts, catalog])
   const [paymentDate, setPaymentDate] = useState(() => todayIsoStockholm())
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [failure, setFailure] = useDialogFailure(open)
   const [isInitialized, setIsInitialized] = useState(false)
   const [duplicateCandidates, setDuplicateCandidates] = useState<DuplicateCandidate[] | null>(null)
   const [tab, setTab] = useState<'new' | 'existing'>('new')
@@ -307,6 +311,7 @@ export default function PaymentBookingDialog({
   }
 
   const submit = async (force: boolean) => {
+    setFailure(null)
     if (!isBalanced) return
 
     setIsSubmitting(true)
@@ -357,11 +362,7 @@ export default function PaymentBookingDialog({
       onSuccess()
     } catch (error) {
       const anyErr = error as { body?: unknown; status?: number }
-      toast({
-        title: t('booking_failed_title'),
-        description: getErrorMessage(anyErr.body ?? error, { context: 'invoice', statusCode: anyErr.status }),
-        variant: 'destructive',
-      })
+      setFailure(`${t('booking_failed_title')}: ${getErrorMessage(anyErr.body ?? error, { context: 'invoice', statusCode: anyErr.status })}`)
     }
 
     setIsSubmitting(false)
@@ -548,7 +549,7 @@ export default function PaymentBookingDialog({
             />
 
             {/* Balance indicator */}
-            <div className="flex items-center justify-between border-t pt-3">
+            <div className="flex items-center justify-between border-t-hairline pt-3">
               <div className="flex items-center gap-2">
                 {isBalanced ? (
                   <span className="text-xs text-muted-foreground">
@@ -572,7 +573,15 @@ export default function PaymentBookingDialog({
 
         {(duplicateCandidates && duplicateCandidates.length > 0) || tab === 'new' ? (
           <DialogFooter>
-            <Button variant="outline" onClick={() => onOpenChange(false)} disabled={isSubmitting}>
+            {failure ? (
+              <DialogFailure>{failure}</DialogFailure>
+            ) : (
+              <DialogConsequence>
+                {/* No verifikat yet under faktureringsmetoden: the sale is booked first (defer_invoice_booking). */}
+                {t(!invoice.journal_entry_id && proposalMethod === 'accrual' ? 'consequence_sale_first' : 'consequence')}
+              </DialogConsequence>
+            )}
+            <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={isSubmitting}>
               {t('cancel')}
             </Button>
             {duplicateCandidates && duplicateCandidates.length > 0 ? (

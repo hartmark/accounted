@@ -2,6 +2,7 @@ import { sruAmount as formatAmount, sruDate as formatDate, sruTime as formatTime
 import { buildInfoSru, sruBlankettType, sruFile, sruText } from '@/lib/reports/sru/envelope'
 import { toRedovisare12 } from '@/lib/invariants/org-number'
 import { truncateToWholeKronor } from '@/lib/money'
+import { confirmedFigureFiled } from './confirmed-figures'
 import { ink2NonNegativeCodes, resolveInk2FieldTable, type Ink2Blankett, type Ink2FieldTable } from './field-table'
 import type {
   INK2Declaration,
@@ -14,6 +15,7 @@ import {
   INK2R_EQUITY_LIABILITY_CODES,
   INK2R_INCOME_CODES,
 } from './types'
+import { upplysningarTicked } from './upplysning-boxes'
 
 /**
  * SRU File Generator for INK2 (Aktiebolag)
@@ -75,9 +77,10 @@ function generateBlanketterSru(declaration: INK2Declaration, now: Date, orgNumbe
     uppgift('INK2', '7133', formatAmount(declaration.ink2['7133']))
   }
   // Figures the user entered for the first page (1.16 gåva, 1581): only a
-  // confirmed amount above 0, and only in an edition that has the field.
+  // confirmed amount above 0 (confirmedFigureFiled), and only in an edition
+  // that has the field.
   for (const figure of declaration.confirmedFigures) {
-    if (figure.blankett === 'INK2' && figure.confirmed !== null && figure.confirmed > 0) {
+    if (figure.blankett === 'INK2' && confirmedFigureFiled(figure)) {
       uppgift('INK2', figure.code, formatAmount(figure.confirmed))
     }
   }
@@ -151,9 +154,10 @@ function generateBlanketterSru(declaration: INK2Declaration, now: Date, orgNumbe
   }
 
   // Figures the user confirmed (confirmed-figures.ts): only a confirmed,
-  // non-zero amount, checked against the edition like every other code.
+  // non-zero amount (confirmedFigureFiled), checked against the edition like
+  // every other code.
   for (const figure of declaration.confirmedFigures) {
-    if (figure.blankett === 'INK2S' && figure.confirmed !== null && figure.confirmed !== 0) {
+    if (figure.blankett === 'INK2S' && confirmedFigureFiled(figure)) {
       uppgift('INK2S', figure.code, formatAmount(figure.confirmed))
     }
   }
@@ -265,11 +269,7 @@ export function getZipFilename(declaration: INK2Declaration): string {
   return `INK2_SRU_${orgNumber}_${year}.zip`
 }
 
-/** The ticked boxes of the upplysningar om årsredovisningen: 8040 or 8041, 8044 or 8045. */
+/** The ticked boxes of the upplysningar om årsredovisningen: 8040 or 8041, 8044 or 8045 (upplysningarTicked). */
 export function upplysningarBoxes(declaration: INK2Declaration): string[] {
-  const { uppdragstagare, revision } = declaration.arsredovisningUpplysningar
-  const boxes: string[] = []
-  if (uppdragstagare !== null) boxes.push(uppdragstagare ? '8040' : '8041')
-  if (revision !== null) boxes.push(revision ? '8044' : '8045')
-  return boxes
+  return upplysningarTicked(declaration.arsredovisningUpplysningar).map((box) => box.code)
 }

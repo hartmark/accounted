@@ -232,6 +232,7 @@ import {
   generateInvoiceEmailText,
   generateInvoiceEmailSubject,
 } from '@/lib/email/invoice-templates'
+import { resolveInvoiceEmailLogo } from '@/lib/email/invoice-email-logo'
 import { linkToJournalEntry } from '@/lib/core/documents/document-service'
 import { renderInvoicePdfBuffer } from '@/lib/invoices/render-invoice-pdf'
 import { resolveInvoicePayeeChoice, resolveInvoicePaymentAccount, snapshotInvoicePayee } from '@/lib/invoices/invoice-payee'
@@ -1974,8 +1975,8 @@ function cashAccountDisabledPayeeRefusal(ledgerAccount: string): ExecutorResult 
   return {
     error:
       `Bankkontot på ${ledgerAccount} är avstängt och markerat att visas på fakturor, så transaktionen sparades inte. ` +
-      'En ägare eller administratör behöver aktivera det under Inställningar → Bokföring (då visas det på fakturor igen) ' +
-      'eller dölja det på fakturor under Inställningar → Försäljning → Fakturor.',
+      'En ägare eller administratör behöver aktivera det under Pengar → Konton och saldo (då visas det på fakturor igen) ' +
+      'eller dölja det på fakturor under Inställningar → Försäljning och inköp → Fakturor.',
     errorCode: code,
     status: getErrorEntry(code)?.httpStatus ?? 409,
     data: { ledger_account: ledgerAccount },
@@ -2664,7 +2665,13 @@ async function commitUpdateInvoice(
   // editing never (re)allocates a number nor changes lifecycle state.
   const { data: updated, error: updateError } = await supabase
     .from('invoices')
-    .update({ ...build.invoiceFields, updated_at: new Date().toISOString() })
+    .update({
+      ...build.invoiceFields,
+      // Not editable here, so not written: a send can have given the draft
+      // another link since it was read.
+      payment_link_url: undefined,
+      updated_at: new Date().toISOString(),
+    })
     .eq('id', invoiceId)
     .eq('company_id', companyId)
     .eq('status', 'draft')
@@ -3061,7 +3068,13 @@ async function emailCustomerDocument(
   },
 ) {
   const replyTo = resolveInvoiceReplyTo(mail.company, mail.userEmail)
-  const emailData = { invoice: mail.invoice, customer: mail.customer, company: mail.company, replyTo }
+  const emailData = {
+    invoice: mail.invoice,
+    customer: mail.customer,
+    company: mail.company,
+    replyTo,
+    logo: await resolveInvoiceEmailLogo(mail.company),
+  }
   return sendTrackedInvoiceEmail({
     supabase,
     emailService: mail.emailService,
@@ -5652,7 +5665,13 @@ async function commitCreateVoucher(
       }
     }
     // The other half of this purchase is booked already: approving would book it twice.
-    const pairBooked = await refuseWhenPairBooked(supabase, companyId, inboxItemId)
+    // A read that fails is not "nothing booked": nothing is written yet, so the proposal stays pending.
+    let pairBooked: Awaited<ReturnType<typeof refuseWhenPairBooked>>
+    try {
+      pairBooked = await refuseWhenPairBooked(supabase, companyId, inboxItemId)
+    } catch (guardError) {
+      return readFailureKeepsPending(guardError, companyId, 'inbox_pair_guard')
+    }
     if (pairBooked) return { error: pairBooked.messageSv, errorCode: pairBooked.code, status: 409, data: pairBooked.details }
   }
 

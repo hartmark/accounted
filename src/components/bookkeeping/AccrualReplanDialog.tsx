@@ -16,6 +16,9 @@ import { useToast } from '@/components/ui/use-toast'
 import { cn, formatCurrency, formatDate } from '@/lib/utils'
 import { getErrorMessage, type ErrorLocale } from '@/lib/errors/get-error-message'
 import { isAccruedBalanceAccount } from '@/lib/bookkeeping/accruals/account-suggestions'
+import { accrualRemaining } from '@/lib/bookkeeping/accruals/remaining'
+import { VTD_CLASS, VTH_CLASS } from '@/components/ui/dry-table'
+import { LateReveal, Skeleton } from '@/components/ui/skeleton'
 import type {
   AccrualReplanMonth,
   AccrualReplanResult,
@@ -25,8 +28,16 @@ import type {
 
 export type ReplannableSchedule = Pick<
   AccrualSchedule,
-  'id' | 'status' | 'direction' | 'balance_account' | 'description' | 'period_start' | 'period_end' | 'release_day'
-> & { installments: Pick<AccrualScheduleInstallment, 'status'>[] }
+  | 'id'
+  | 'status'
+  | 'direction'
+  | 'balance_account'
+  | 'description'
+  | 'period_start'
+  | 'period_end'
+  | 'release_day'
+  | 'total_amount'
+> & { installments: Pick<AccrualScheduleInstallment, 'status' | 'amount'>[] }
 
 /**
  * True when "Ändra periodisering" can act on the schedule: active, a
@@ -155,11 +166,8 @@ export function AccrualReplanDialog({ schedule, onOpenChange, onReplanned }: Acc
       })
       onReplanned()
     } catch (error) {
-      toast({
-        title: t('replan_failed_title'),
-        description: getErrorMessage(error, { locale, context: 'journal_entry' }),
-        variant: 'destructive',
-      })
+      // Not swallowed: the confirm stays open and says it in its footer.
+      return `${t('replan_failed_title')}: ${getErrorMessage(error, { locale, context: 'journal_entry' })}`
     }
   }
 
@@ -182,18 +190,21 @@ export function AccrualReplanDialog({ schedule, onOpenChange, onReplanned }: Acc
       <span className="text-muted-foreground">-</span>
     )
 
+  // What is left is known before any change: the schedule's own months say it
+  // until the server's dry run answers. Without a schedule there is no amount
+  // to say, so the closing dialog never falls back to one.
+  const whatIsLeft = schedule
+    ? t('replan_description', {
+        remaining: formatCurrency(preview?.remaining_amount ?? accrualRemaining(schedule)),
+      })
+    : undefined
+
   return (
     <ConfirmDialog
       open={schedule !== null}
       onOpenChange={onOpenChange}
       title={t('replan_title')}
-      description={
-        schedule?.description
-          ? `${schedule.description}. ${t('replan_description', {
-              remaining: formatCurrency(preview?.remaining_amount ?? 0),
-            })}`
-          : t('replan_description', { remaining: formatCurrency(preview?.remaining_amount ?? 0) })
-      }
+      description={schedule?.description ? `${schedule.description}. ${whatIsLeft}` : whatIsLeft}
       confirmLabel={t('replan_confirm')}
       confirmDisabled={!preview || loading}
       onConfirm={handleConfirm}
@@ -240,23 +251,27 @@ export function AccrualReplanDialog({ schedule, onOpenChange, onReplanned }: Acc
           ) : previewError ? (
             <p className="text-xs text-destructive">{previewError}</p>
           ) : loading && !preview ? (
-            <p className="text-xs text-muted-foreground">{t('replan_loading')}</p>
+            <LateReveal className="space-y-2" role="status" aria-label={t('replan_loading')}>
+              <Skeleton className="h-9 w-full" />
+              <Skeleton className="h-9 w-full" />
+              <Skeleton className="h-9 w-full" />
+            </LateReveal>
           ) : preview ? (
             <div className={cn('max-h-64 overflow-y-auto', loading && 'opacity-60')}>
               <table className="w-full text-sm">
                 <thead>
-                  <tr className="text-left text-xs font-medium text-muted-foreground">
-                    <th className="pb-2">{t('replan_col_month')}</th>
-                    <th className="pb-2 text-right">{t('replan_col_now')}</th>
-                    <th className="pb-2 text-right">{t('replan_col_after')}</th>
+                  <tr>
+                    <th className={VTH_CLASS}>{t('replan_col_month')}</th>
+                    <th className={cn(VTH_CLASS, 'text-right')}>{t('replan_col_now')}</th>
+                    <th className={cn(VTH_CLASS, 'pr-0 text-right')}>{t('replan_col_after')}</th>
                   </tr>
                 </thead>
                 <tbody>
                   {rows.map((row) => (
-                    <tr key={row.month} className="border-t-hairline">
-                      <td className="py-1.5 tabular-nums">{row.month.slice(0, 7)}</td>
-                      <td className="py-1.5 text-right">{cell(row.now)}</td>
-                      <td className="py-1.5 text-right">{cell(row.after)}</td>
+                    <tr key={row.month}>
+                      <td className={cn(VTD_CLASS, 'tabular-nums')}>{row.month.slice(0, 7)}</td>
+                      <td className={cn(VTD_CLASS, 'text-right')}>{cell(row.now)}</td>
+                      <td className={cn(VTD_CLASS, 'pr-0 text-right')}>{cell(row.after)}</td>
                     </tr>
                   ))}
                 </tbody>

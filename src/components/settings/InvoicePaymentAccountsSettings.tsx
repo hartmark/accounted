@@ -2,8 +2,9 @@
 
 import { ACCOUNT_NUMBER_RE } from '@/lib/invariants'
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import Link from 'next/link'
 import { useTranslations } from 'next-intl'
-import { PlusIcon, SpinnerIcon } from '@/components/icons'
+import { PlusIcon } from '@/components/icons'
 import { Button } from '@/components/ui/button'
 import { BankNameCombobox } from '@/components/settings/BankNameCombobox'
 import {
@@ -16,6 +17,8 @@ import {
   SettingsSelect,
 } from '@/components/settings/SettingsRows'
 import { AttnLine } from '@/components/ui/attn-line'
+import { RowFailure, useRowFailure } from '@/components/ui/row-failure'
+import { QUIET_LINK_CLASS } from '@/components/ui/dry-table'
 import { LoadError } from '@/components/ui/empty-state'
 import { useToast } from '@/components/ui/use-toast'
 import { useCompany } from '@/contexts/CompanyContext'
@@ -47,7 +50,9 @@ import {
   type PrintedNumberOfOtherAccount,
 } from '@/lib/cash-accounts/invoice-payee-rules'
 import { ENABLED_EXTENSION_IDS } from '@/lib/extensions/_generated/enabled-extensions'
+import { BANK_ACCOUNTS_HOME_HREF } from '@/lib/cash-accounts/home'
 import { foreignInvoicePayeeCandidates } from '@/lib/cash-accounts/invoice-payee-rules'
+import { SettingsListSkeleton } from '@/components/settings/SettingsLoadingSkeleton'
 import type {
   CashAccount,
   CashAccountPayeeFields,
@@ -136,13 +141,23 @@ function payeeBody(form: PayeeForm): Record<string, string | null> {
   return body
 }
 
+/** RowFailure keys for the places that are not an account's own form. */
+const NEW_FORM = 'new-account'
+const PRINTED_FIX = 'printed-fix'
+const defaultKey = (currency: string) => `default:${currency}`
+
 /**
  * Bank accounts customers pay to. Each of the company's bank accounts can
  * carry its own bankgiro, plusgiro, clearing + account number, IBAN and
  * Swish; per currency one of them is the default an invoice prints, and the
  * invoice editor lets the user pick another. Backed by cash_accounts and
  * invoice_payee_defaults (migration 20260903150000); the legacy per-currency
- * map on company_settings is mirrored from here by a trigger.
+ * map on company_settings is mirrored from here by a trigger. The account
+ * itself (its name, ledger account, primary, on/off, removal) changes under
+ * Pengar → Konton och saldo (BANK_ACCOUNTS_HOME_HREF), linked from here;
+ * this group edits what each account prints, whether it shows on invoices
+ * and the default per currency, and keeps adding an account for invoices
+ * with what it prints.
  */
 export function InvoicePaymentAccountsSettings({
   settings,
@@ -150,6 +165,7 @@ export function InvoicePaymentAccountsSettings({
   onRead,
 }: InvoicePaymentAccountsSettingsProps) {
   const t = useTranslations('settings_invoice_payment_accounts')
+  const tAccounts = useTranslations('accounts_v2')
   const { toast } = useToast()
   const { role, company } = useCompany()
   const hasBankingExtension = ENABLED_EXTENSION_IDS.has('enable-banking')
@@ -165,6 +181,9 @@ export function InvoicePaymentAccountsSettings({
   const [editingId, setEditingId] = useState<string | null>(null)
   const [form, setForm] = useState<PayeeForm>(EMPTY_FORM)
   const [isSaving, setIsSaving] = useState(false)
+  // A failed save says so where it was pressed (RowFailure): beside the form's
+  // Save, under the currency's default, or under the printed-details line.
+  const { failureFor, fail: failRow, clear: clearRowFailure } = useRowFailure()
   const [isAdding, setIsAdding] = useState(false)
   // "Lägg till bankkonto" opened the blank primary instead of a new account.
   const [addingToPrimary, setAddingToPrimary] = useState(false)
@@ -365,17 +384,20 @@ export function InvoicePaymentAccountsSettings({
 
   async function saveEdit() {
     if (!editingAccount) return
+    clearRowFailure()
     const error = validateForm(form, editingAccount.currency, t)
     if (error) {
-      toast({ title: t('validation_title'), description: error, variant: 'destructive' })
+      failRow(editingAccount.id, error)
       return
     }
     setIsSaving(true)
     try {
+      // The name is not sent: it changes in the account's home.
+      const { name: _name, ...payee } = payeeBody(form)
       const res = await fetch(`/api/cash-accounts/${editingAccount.id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...payeeBody(form), invoice_payee: true }),
+        body: JSON.stringify({ ...payee, invoice_payee: true }),
       })
       const json = await res.json().catch(() => null)
       if (!res.ok) throw new Error(getUserErrorMessage(json, { context: 'settings', statusCode: res.status }))
@@ -395,32 +417,33 @@ export function InvoicePaymentAccountsSettings({
         try {
           await setDefault(currency, saved.id, { silent: true })
         } catch (err) {
-          toast({ title: t('save_failed_title'), description: getUserErrorMessage(err), variant: 'destructive' })
+          failRow(defaultKey(currency), `${t('save_failed_title')}: ${getUserErrorMessage(err)}`)
         }
       }
       cancelEdit()
       await afterWrite(t('saved_account', { account: accountLabel(editingAccount) }))
     } catch (err) {
-      toast({ title: t('save_failed_title'), description: getUserErrorMessage(err), variant: 'destructive' })
+      failRow(editingAccount.id, `${t('save_failed_title')}: ${getUserErrorMessage(err)}`)
     } finally {
       setIsSaving(false)
     }
   }
 
   async function saveNew() {
+    clearRowFailure()
     if (!form.name.trim()) {
-      toast({ title: t('validation_title'), description: t('validation_name'), variant: 'destructive' })
+      failRow(NEW_FORM, t('validation_name'))
       return
     }
     const error = validateForm(form, newCurrency, t)
     if (error) {
-      toast({ title: t('validation_title'), description: error, variant: 'destructive' })
+      failRow(NEW_FORM, error)
       return
     }
     const ledger = newLedger.trim()
     // Four digits here; the server owns which accounts a bank account may take.
     if (ledger && !ACCOUNT_NUMBER_RE.test(ledger)) {
-      toast({ title: t('validation_title'), description: t('validation_ledger'), variant: 'destructive' })
+      failRow(NEW_FORM, t('validation_ledger'))
       return
     }
     setIsSaving(true)
@@ -447,14 +470,15 @@ export function InvoicePaymentAccountsSettings({
           await setDefault(newCurrency, created.id, { silent: true })
         } catch (err) {
           // The account exists; only the default failed. Report that alone
-          // so the list still refreshes and the user does not create a twin.
-          toast({ title: t('save_failed_title'), description: getUserErrorMessage(err), variant: 'destructive' })
+          // so the list still refreshes and the user does not create a twin,
+          // under that currency's default row like any failed default.
+          failRow(defaultKey(newCurrency), `${t('save_failed_title')}: ${getUserErrorMessage(err)}`)
         }
       }
       cancelEdit()
       await afterWrite(t('saved_account', { account: accountLabel(created) }))
     } catch (err) {
-      toast({ title: t('save_failed_title'), description: getUserErrorMessage(err), variant: 'destructive' })
+      failRow(NEW_FORM, `${t('save_failed_title')}: ${getUserErrorMessage(err)}`)
     } finally {
       setIsSaving(false)
     }
@@ -485,6 +509,7 @@ export function InvoicePaymentAccountsSettings({
    * (trg_mirror_invoice_payee_defaults), so one PATCH is the whole change.
    */
   async function setVisibleOnInvoices(account: CashAccount, visible: boolean) {
+    clearRowFailure()
     setIsSaving(true)
     try {
       const res = await fetch(`/api/cash-accounts/${account.id}`, {
@@ -501,18 +526,19 @@ export function InvoicePaymentAccountsSettings({
           : t('hidden_account', { account: accountLabel(account) }),
       )
     } catch (err) {
-      toast({ title: t('save_failed_title'), description: getUserErrorMessage(err), variant: 'destructive' })
+      failRow(account.id, `${t('save_failed_title')}: ${getUserErrorMessage(err)}`)
     } finally {
       setIsSaving(false)
     }
   }
 
   async function handleDefaultChange(currency: Currency, value: string) {
+    clearRowFailure()
     setIsSaving(true)
     try {
       await setDefault(currency, value === NONE ? null : value)
     } catch (err) {
-      toast({ title: t('save_failed_title'), description: getUserErrorMessage(err), variant: 'destructive' })
+      failRow(defaultKey(currency), `${t('save_failed_title')}: ${getUserErrorMessage(err)}`)
     } finally {
       setIsSaving(false)
     }
@@ -525,6 +551,7 @@ export function InvoicePaymentAccountsSettings({
    * account's form and picking it here.
    */
   async function chooseBankIbanAsDefault(currency: Currency, cashAccountId: string, bankIban: string) {
+    clearRowFailure()
     setIsSaving(true)
     try {
       const res = await fetch(`/api/cash-accounts/${cashAccountId}`, {
@@ -536,7 +563,7 @@ export function InvoicePaymentAccountsSettings({
       if (!res.ok) throw new Error(getUserErrorMessage(json, { context: 'settings', statusCode: res.status }))
       await setDefault(currency, cashAccountId)
     } catch (err) {
-      toast({ title: t('save_failed_title'), description: getUserErrorMessage(err), variant: 'destructive' })
+      failRow(defaultKey(currency), `${t('save_failed_title')}: ${getUserErrorMessage(err)}`)
     } finally {
       setIsSaving(false)
     }
@@ -550,6 +577,7 @@ export function InvoicePaymentAccountsSettings({
    */
   async function printOwnDetails(account: CashAccount, own: { iban: string } | { account_number: string }) {
     if (isSaving) return
+    clearRowFailure()
     setIsSaving(true)
     try {
       const res = await fetch(`/api/cash-accounts/${account.id}`, {
@@ -562,7 +590,7 @@ export function InvoicePaymentAccountsSettings({
       cancelEdit()
       await afterWrite(t('saved_account', { account: accountLabel(account) }))
     } catch (err) {
-      toast({ title: t('save_failed_title'), description: getUserErrorMessage(err), variant: 'destructive' })
+      failRow(PRINTED_FIX, `${t('save_failed_title')}: ${getUserErrorMessage(err)}`)
     } finally {
       setIsSaving(false)
     }
@@ -572,6 +600,7 @@ export function InvoicePaymentAccountsSettings({
   async function attachUnlinked(currency: Currency, cashAccountId: string) {
     const entry = settings.invoice_payment_accounts?.[currency]
     if (!entry) return
+    clearRowFailure()
     setIsSaving(true)
     try {
       const account = accounts.find((a) => a.id === cashAccountId)
@@ -590,7 +619,7 @@ export function InvoicePaymentAccountsSettings({
       if (!res.ok) throw new Error(getUserErrorMessage(json, { context: 'settings', statusCode: res.status }))
       await setDefault(currency, cashAccountId)
     } catch (err) {
-      toast({ title: t('save_failed_title'), description: getUserErrorMessage(err), variant: 'destructive' })
+      failRow(defaultKey(currency), `${t('save_failed_title')}: ${getUserErrorMessage(err)}`)
     } finally {
       setIsSaving(false)
     }
@@ -608,7 +637,7 @@ export function InvoicePaymentAccountsSettings({
           key={g.number}
           type="button"
           onClick={() => updateField(type, value)}
-          className="text-xs text-muted-foreground underline underline-offset-2 transition-colors duration-150 hover:text-foreground"
+          className="text-xs text-muted-foreground underline underline-offset-[3px] transition-colors duration-150 hover:text-foreground"
         >
           {g.name ? t('giro_registered_pick_named', { value, name: g.name }) : t('giro_registered_pick', { value })}
         </button>
@@ -661,7 +690,7 @@ export function InvoicePaymentAccountsSettings({
             <button
               type="button"
               onClick={() => updateField('bankgiro', formatBankgiroNumber(snapshotBankgiro))}
-              className="text-xs text-muted-foreground underline underline-offset-2 transition-colors duration-150 hover:text-foreground"
+              className="text-xs text-muted-foreground underline underline-offset-[3px] transition-colors duration-150 hover:text-foreground"
             >
               {t('bankgiro_prefill', { value: formatBankgiroNumber(snapshotBankgiro) })}
             </button>
@@ -722,7 +751,7 @@ export function InvoicePaymentAccountsSettings({
             <button
               type="button"
               onClick={() => updateField('iban', bankIban)}
-              className="text-xs text-muted-foreground underline underline-offset-2 transition-colors duration-150 hover:text-foreground"
+              className="text-xs text-muted-foreground underline underline-offset-[3px] transition-colors duration-150 hover:text-foreground"
             >
               {t('iban_prefill', { value: formatIbanGroups(bankIban) })}
             </button>
@@ -760,9 +789,8 @@ export function InvoicePaymentAccountsSettings({
   return (
     <SettingsGroup label={t('heading')} help={t('description')}>
       {isLoading ? (
-        <div className="flex items-center gap-2 px-1 py-3 text-sm text-muted-foreground">
-          <SpinnerIcon className="h-4 w-4 animate-spin" aria-hidden="true" />
-          {t('loading')}
+        <div role="status" aria-label={t('loading')}>
+          <SettingsListSkeleton lineClassName="h-7" />
         </div>
       ) : loadError !== null ? (
         <LoadError title={t('load_failed')} description={loadError} onRetry={() => setLoadAttempt((n) => n + 1)} />
@@ -788,6 +816,9 @@ export function InvoicePaymentAccountsSettings({
               })}
             </AttnLine>
           )}
+          {printedFix && (
+            <RowFailure className="px-1 pb-3">{failureFor(PRINTED_FIX)}</RowFailure>
+          )}
           {accounts.length === 0 && !isAdding && (
             <p className="px-1 py-3 text-sm text-muted-foreground">{t('empty')}</p>
           )}
@@ -811,7 +842,7 @@ export function InvoicePaymentAccountsSettings({
                     <button
                       type="button"
                       onClick={() => (isEditing ? cancelEdit() : startEdit(account))}
-                      className="text-xs text-muted-foreground underline underline-offset-2 transition-colors duration-150 hover:text-foreground"
+                      className="text-xs text-muted-foreground underline underline-offset-[3px] transition-colors duration-150 hover:text-foreground"
                     >
                       {isEditing ? t('cancel') : t('edit')}
                     </button>
@@ -826,40 +857,32 @@ export function InvoicePaymentAccountsSettings({
                           <button
                             type="button"
                             onClick={() => startAdd({ newAccount: true })}
-                            className="underline underline-offset-2 transition-colors duration-150 hover:text-foreground"
+                            className="underline underline-offset-[3px] transition-colors duration-150 hover:text-foreground"
                           >
                             {t('add_other_account')}
                           </button>
                         </div>
                       )}
-                      <SettingsRow label={t('name_label')} htmlFor={`payee-${account.id}-name`} align="baseline">
-                        <SettingsInput
-                          id={`payee-${account.id}-name`}
-                          value={form.name}
-                          onChange={(event) => updateField('name', event.target.value)}
-                          className="max-w-64"
-                        />
-                        <SettingsRowNote>{account.currency} · {account.ledger_account}</SettingsRowNote>
-                      </SettingsRow>
                       {renderPayeeFields(account.currency, `payee-${account.id}`, account.iban ? account.iban.replace(/\s/g, '').toUpperCase() : null)}
                       <div className="flex items-center justify-between gap-2 px-1 py-3">
                         <button
                           type="button"
                           onClick={() => setVisibleOnInvoices(account, !account.invoice_payee)}
                           disabled={isSaving}
-                          className="text-xs text-muted-foreground underline underline-offset-2 transition-colors duration-150 hover:text-foreground disabled:opacity-50"
+                          className="text-xs text-muted-foreground underline underline-offset-[3px] transition-colors duration-150 hover:text-foreground disabled:opacity-50"
                         >
                           {account.invoice_payee ? t('hide_on_invoices') : t('show_on_invoices')}
                         </button>
                         <div className="flex gap-2">
-                          <Button type="button" variant="outline" onClick={cancelEdit} disabled={isSaving}>
+                          <Button type="button" variant="ghost" onClick={cancelEdit} disabled={isSaving}>
                             {t('cancel')}
                           </Button>
-                          <Button type="button" onClick={saveEdit} disabled={isSaving}>
+                          <Button loading={isSaving} type="button" onClick={saveEdit} disabled={isSaving}>
                             {isSaving ? t('saving') : t('save_account')}
                           </Button>
                         </div>
                       </div>
+                      <RowFailure className="px-1 pb-3 text-right">{failureFor(account.id)}</RowFailure>
                     </>
                   )}
                 </SettingsReveal>
@@ -868,7 +891,11 @@ export function InvoicePaymentAccountsSettings({
           })}
 
           {!isAdding ? (
-            <div className="flex justify-end px-1 py-3">
+            <div className="flex items-center justify-between gap-3 px-1 py-3">
+              {/* Name, ledger account, primary and on/off: the account's one home. */}
+              <Link href={BANK_ACCOUNTS_HOME_HREF} className={QUIET_LINK_CLASS}>
+                {tAccounts('manage_link')}
+              </Link>
               <Button type="button" variant="outline" onClick={() => startAdd()} disabled={isSaving}>
                 <PlusIcon className="h-4 w-4" />
                 {t('add_account')}
@@ -911,13 +938,14 @@ export function InvoicePaymentAccountsSettings({
               </SettingsRow>
               {renderPayeeFields(newCurrency, 'payee-new')}
               <div className="flex justify-end gap-2 px-1 py-3">
-                <Button type="button" variant="outline" onClick={cancelEdit} disabled={isSaving}>
+                <Button type="button" variant="ghost" onClick={cancelEdit} disabled={isSaving}>
                   {t('cancel')}
                 </Button>
-                <Button type="button" onClick={saveNew} disabled={isSaving}>
+                <Button loading={isSaving} type="button" onClick={saveNew} disabled={isSaving}>
                   {isSaving ? t('saving') : t('create_account')}
                 </Button>
               </div>
+              <RowFailure className="px-1 pb-3 text-right">{failureFor(NEW_FORM)}</RowFailure>
             </div>
           )}
 
@@ -973,6 +1001,7 @@ export function InvoicePaymentAccountsSettings({
                 {!unlinked && usable.length === 0 && withBankIban.length === 0 && (
                   <SettingsRowNote>{t(currency === 'SEK' ? 'no_usable_sek' : 'no_usable_foreign', { currency })}</SettingsRowNote>
                 )}
+                <RowFailure className="basis-full">{failureFor(defaultKey(currency))}</RowFailure>
               </SettingsRow>
             )
           })}

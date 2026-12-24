@@ -10,9 +10,11 @@ import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFailure,
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  useDialogFailure,
 } from '@/components/ui/dialog'
 import { DetailSection, DefRow } from '@/components/ui/detail-section'
 import { QUIET_LINK_CLASS } from '@/components/ui/dry-table'
@@ -31,6 +33,7 @@ import { parseSalaryPaymentFormat, salaryBankListUrl, type SalaryPaymentFileForm
 import { payingAccountFix } from '@/lib/salary/payment/missing-bank-details'
 import { revalidatePaymentFileAccounts } from '@/lib/hooks/use-payment-file-account'
 import type { PaymentFileAccountView } from '@/lib/salary/payment/payment-account'
+import { BANK_ACCOUNTS_HOME_HREF } from '@/lib/cash-accounts/home'
 import { payingAccountDisplay, payingAccountName } from '@/lib/payments/paying-account-label'
 
 type PaymentFormat = SalaryPaymentFileFormat
@@ -111,6 +114,7 @@ export function PaymentFilePanel({
   // the earlier file was not approved at the bank. No confirmation, no file.
   const [newVersionOpen, setNewVersionOpen] = useState(false)
   const [newVersionConfirmed, setNewVersionConfirmed] = useState(false)
+  const [newVersionFailure, setNewVersionFailure] = useDialogFailure(newVersionOpen)
   const nextVersion = paymentFileVersion + 1
 
   const banks = BANKS_BY_FORMAT[format]
@@ -201,6 +205,7 @@ export function PaymentFilePanel({
   async function handleNewVersion() {
     if (downloading || !newVersionConfirmed) return
     setDownloading(true)
+    setNewVersionFailure(null)
     try {
       const result = await downloadFile({
         url: `/api/salary/runs/${salaryRunId}/payment/pain001`,
@@ -209,14 +214,12 @@ export function PaymentFilePanel({
         postJson: { confirm_previous_not_approved: true },
       })
       if (!result.ok) {
-        toast({
-          title: t('download_failed_title'),
-          description: failureDescription(result, {
+        setNewVersionFailure(
+          `${t('download_failed_title')}: ${failureDescription(result, {
             timeout: t('download_timeout'),
             network: t('download_network'),
-          }),
-          variant: 'destructive',
-        })
+          })}`,
+        )
         return
       }
       setNewVersionOpen(false)
@@ -278,7 +281,7 @@ export function PaymentFilePanel({
 
         {/* The account the pain.001 pays from, by the rule the file runs:
             the one the salary verifikat credits (crm#1483). The primary is
-            changed under Bokföring; a booked run's account is the
+            changed under Pengar → Konton och saldo; a booked run's account is the
             verifikat's, so it offers no change. */}
         {format === 'pain001' && fileAccount && (
           <DefRow label={t('pays_from_label')}>
@@ -288,7 +291,7 @@ export function PaymentFilePanel({
             {fileAccount.basis === 'primary' && !readOnly && (
               <>
                 {' '}
-                <Link href="/settings/bookkeeping" className={QUIET_LINK_CLASS}>
+                <Link href={BANK_ACCOUNTS_HOME_HREF} className={QUIET_LINK_CLASS}>
                   {t('pays_from_change')}
                 </Link>
               </>
@@ -326,7 +329,7 @@ export function PaymentFilePanel({
               {format === 'bg_lb' && (
                 <p className="text-xs text-muted-foreground">
                   {t('sunset_warning')}{' '}
-                  <Link href="/settings/salary" className="underline underline-offset-2 hover:text-foreground">
+                  <Link href="/settings/salary" className="underline underline-offset-[3px] hover:text-foreground">
                     {t('sunset_link')}
                   </Link>
                 </p>
@@ -370,7 +373,7 @@ export function PaymentFilePanel({
               <button
                 type="button"
                 onClick={() => setNewVersionOpen(true)}
-                className="text-xs text-muted-foreground underline-offset-4 transition-colors duration-150 hover:text-foreground hover:underline"
+                className="text-xs text-muted-foreground underline-offset-[3px] transition-colors duration-150 hover:text-foreground hover:underline"
               >
                 {t('new_version_action')}
               </button>
@@ -379,7 +382,7 @@ export function PaymentFilePanel({
 
           {showInstructions && (
             <div className="text-xs">
-              <div className="divide-y divide-border">
+              <div className="divide-y-hairline">
                 {shownBanks.map((bank) => (
                   <p key={bank} className="py-2">
                     <span className="text-foreground">
@@ -394,7 +397,7 @@ export function PaymentFilePanel({
                 <button
                   type="button"
                   onClick={() => setOtherBanks(true)}
-                  className="pt-2 text-muted-foreground underline-offset-4 transition-colors duration-150 hover:text-foreground hover:underline"
+                  className="pt-2 text-muted-foreground underline-offset-[3px] transition-colors duration-150 hover:text-foreground hover:underline"
                 >
                   {t('instructions_other_banks')}
                 </button>
@@ -429,7 +432,8 @@ export function PaymentFilePanel({
           {t('new_version_confirm')}
         </label>
         <DialogFooter>
-          <Button variant="outline" onClick={() => setNewVersionOpen(false)} disabled={downloading}>
+          {newVersionFailure && <DialogFailure>{newVersionFailure}</DialogFailure>}
+          <Button variant="ghost" onClick={() => setNewVersionOpen(false)} disabled={downloading}>
             {t('new_version_cancel')}
           </Button>
           <Button onClick={() => void handleNewVersion()} disabled={!newVersionConfirmed} loading={downloading}>
@@ -466,6 +470,20 @@ export function PaymentFilePanel({
       {newVersionDialog}
     </section>
   )
+
+  // A bank that takes no payment file (Northmill): nothing to offer here,
+  // settled or not; the salary is paid through the bank connection or by
+  // hand. A file made before (another paying account then) is still named,
+  // without a download: that would build a new file from the account of
+  // today, not hand out the earlier one.
+  if (fileAccount?.account.no_payment_files === true) {
+    if (!(generatedFormat && paymentFileGeneratedAt)) return null
+    return (
+      <p className="text-sm text-muted-foreground">
+        {t('settled_label')} · <span className="tabular-nums">{formatDate(paymentFileGeneratedAt)}</span>
+      </p>
+    )
+  }
 
   // Paid or booked with a file made: one line, the date and a download of the
   // same file again (the same version, so the bank's duplicate check holds).

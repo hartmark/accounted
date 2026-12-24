@@ -2,12 +2,12 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useLocale, useTranslations } from 'next-intl'
+import { NorthmillSigningFlow } from './NorthmillSigningFlow'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { AttnLine } from '@/components/ui/attn-line'
-import { DialogFooter } from '@/components/ui/dialog'
-import { useToast } from '@/components/ui/use-toast'
+import { DialogConsequence, DialogFailure, DialogFooter } from '@/components/ui/dialog'
 import { getErrorMessage, type ErrorLocale } from '@/lib/errors/get-error-message'
 import { QUIET_LINK_CLASS } from '@/components/ui/dry-table'
 import { cn, formatCurrency } from '@/lib/utils'
@@ -67,6 +67,10 @@ const noSubscription = () => () => {}
 
 /** What the flow needs to show per order: the rest stays on the server. */
 export interface SigningOrderSummary {
+  execution_date?: string
+  transfer_snapshot?: import('@/lib/payments/northmill/transfer-plan').NorthmillTransferPlan | null
+  status?: string
+  provider?: string | null
   id: string
   payee_name: string
   amount: number
@@ -261,7 +265,12 @@ function resumedView(batchId: string): SigningView {
  * The flow never approves anything: it only signs orders that are already
  * approved (Godkänn and Signera are never one button).
  */
-export function BankIdSigningFlow({
+export function BankIdSigningFlow(props: BankIdSigningFlowProps) {
+  if (props.orders.length > 0 && props.orders.every(o => o.provider === 'northmill')) return <NorthmillSigningFlow {...props} />
+  return <OpenPaymentsSigningFlow {...props} />
+}
+
+function OpenPaymentsSigningFlow({
   orders,
   signerKnown,
   signerRemembered = false,
@@ -281,7 +290,6 @@ export function BankIdSigningFlow({
 }: BankIdSigningFlowProps) {
   const t = useTranslations('bank_payments')
   const locale = useLocale() as ErrorLocale
-  const { toast } = useToast()
 
   const [stage, setStageState] = useState<SigningFlowStage>(resume ? 'signing' : 'method')
   const [method, setMethod] = useState<SigningMethod>(resume ? 'redirect' : 'qr')
@@ -289,6 +297,9 @@ export function BankIdSigningFlow({
   const [psuAuthoriserId, setPsuAuthoriserId] = useState('')
   const [psuAuthoriserIdInvalid, setPsuAuthoriserIdInvalid] = useState(false)
   const [busy, setBusy] = useState(false)
+  // A start, retry or verification that was refused says so in the step's
+  // footer, where it was pressed, never in a toast. Cleared by the next press.
+  const [actionFailure, setActionFailure] = useState<string | null>(null)
   const [signing, setSigning] = useState<SigningView | null>(resume ? resumedView(resume.batchId) : null)
   const [refusal, setRefusal] = useState<'verification' | 'redirect' | null>(null)
   /** A signing refused at the month's cap on bank payments: the numbers it carried. */
@@ -414,9 +425,9 @@ export function BankIdSigningFlow({
   const fail = useCallback(
     (title: string, error: unknown) => {
       const body = error instanceof PaymentsClientError ? error.body : null
-      toast({ title, description: getErrorMessage(body, { locale }), variant: 'destructive' })
+      setActionFailure(`${title}: ${getErrorMessage(body, { locale })}`)
     },
-    [locale, toast],
+    [locale],
   )
 
   /**
@@ -451,6 +462,7 @@ export function BankIdSigningFlow({
     setRefusal(null)
     setAllowance(null)
     setReturned(null)
+    setActionFailure(null)
     resetSteps()
     setBusy(true)
     try {
@@ -482,7 +494,7 @@ export function BankIdSigningFlow({
         if (left.status === 'created') {
           setSigning(left)
           setStage('signing')
-          toast({ title: t('signing_start_failed_title'), description: refusalSentence(error), variant: 'destructive' })
+          setActionFailure(`${t('signing_start_failed_title')}: ${refusalSentence(error)}`)
         } else {
           stopOn(left, error)
         }
@@ -502,7 +514,7 @@ export function BankIdSigningFlow({
         if (client.verification !== false) fetchCompanyVerification({ refresh: true }).then(setVerification, () => setVerification(null))
       }
       else if (code === 'PAYMENT_SIGNING_REDIRECT_UNSUPPORTED') setRefusal('redirect')
-      else toast({ title: t('signing_start_failed_title'), description: refusalSentence(error), variant: 'destructive' })
+      else setActionFailure(`${t('signing_start_failed_title')}: ${refusalSentence(error)}`)
     } finally {
       setBusy(false)
     }
@@ -538,6 +550,7 @@ export function BankIdSigningFlow({
     if (authoriserRefused()) return
     setMethod(chosen)
     setReturned(null)
+    setActionFailure(null)
     resetSteps()
     setBusy(true)
     try {
@@ -591,6 +604,7 @@ export function BankIdSigningFlow({
       window.open(verificationUrl, '_blank', 'noopener,noreferrer')
       return
     }
+    setActionFailure(null)
     setBusy(true)
     try {
       const started = await startCompanyVerification()
@@ -820,6 +834,7 @@ export function BankIdSigningFlow({
         {refusal === 'redirect' && <AttnLine>{t('signing_redirect_unsupported')}</AttnLine>}
         <BankPaymentsAllowanceLine usage={usage} count={orders.length} refusal={allowance} canRequest={Boolean(client.usage)} onIncluded={raiseIncluded} onOpened={chargeOpened} />
         <DialogFooter>
+          {actionFailure ? <DialogFailure>{actionFailure}</DialogFailure> : <DialogConsequence>{t('sign_consequence')}</DialogConsequence>}
           {closeButton}
           <Button variant="outline" onClick={() => begin(other)} loading={busy && method === other} disabled={disabled}>
             {methodLabel(other)}
@@ -956,6 +971,7 @@ export function BankIdSigningFlow({
         )}
         {!waiting && !failure && signing.status !== 'created' && <p className="text-[13px] text-muted-foreground">{redirect ? t('redirect_waiting', { bank: bankLabel }) : t('signing_waiting')}</p>}
         <DialogFooter>
+          {actionFailure && <DialogFailure>{actionFailure}</DialogFailure>}
           {closeButton}
           {waiting && redirect && !redirectWaiting && redirectUrl && <Button onClick={() => continueToBank(redirectUrl)}>{t('redirect_continue', { bank: bankLabel })}</Button>}
         </DialogFooter>

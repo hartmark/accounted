@@ -177,6 +177,11 @@ const DEFINITIONS: readonly ModuleDefinition[] = [
     uses: [],
     libFolders: [
       'bookkeeping',
+      // Ägarskuld: the company's debt to its owner on 2893 and the kontoförd
+      // ränta booked on it. Payroll's AGI reads it (FK492/FK496), so it sits
+      // below payroll; it reads the SLR table (year-end) and the owner loan
+      // balances (capital), recorded in the boundary baseline.
+      'owner-debt',
       // The purchase-category list (what was bought) and its proposal: the
       // jurisdiction-neutral category key every booking carries, read by the
       // inbox, the ledger's analysis and later the posting port.
@@ -495,6 +500,8 @@ const DEFINITIONS: readonly ModuleDefinition[] = [
     uses: ['parties', 'vat'],
     libFolders: [
       'arkiv',
+      // Invoices fetched from a supplier's own site into the inbox (Tele2).
+      'supplier-portals',
       // The new Inkorg page's rollout flag and its pure view logic (views,
       // doors, queue order, the focus view's decision and keyboard map, the
       // field panel's labels, formatting and correction payloads).
@@ -526,7 +533,10 @@ const DEFINITIONS: readonly ModuleDefinition[] = [
     summary: 'Reminders, debt collection and invoice delivery through a provider the company activates itself.',
     dependsOn: ['invoicing', 'transactions'],
     layer: 'process',
-    uses: ['vat'],
+    // bank-feed: whether a sync has read the account an invoice is paid to
+    // (lib/bank-sync/balance-due.ts), asked before a reminder. Code only: a
+    // company without a bank connection confirms by hand.
+    uses: ['bank-feed', 'vat'],
     // reminders: our own email reminders for companies without a provider
     // (accounted#104), on the same owed and bank guards as the handover.
     libFolders: ['collections', 'reminders'],
@@ -632,7 +642,7 @@ const DEFINITIONS: readonly ModuleDefinition[] = [
     // payroll: the employee register import (lib/import/employees) checks and
     // seals personnummer and reads tax columns the way the employee commands do.
     uses: ['bank-feed', 'invoicing', 'parties', 'payroll', 'skatteverket', 'transactions', 'vat'],
-    libFolders: ['import', 'providers', 'onboarding-books'],
+    libFolders: ['import', 'providers', 'onboarding-books', 'bank-browser'],
     operationPrefixes: ['imports'],
     v1Segments: ['imports'],
     jurisdictions: SE,
@@ -725,7 +735,7 @@ const DEFINITIONS: readonly ModuleDefinition[] = [
     kind: 'block',
     name: 'Accounting firm',
     nameSv: 'Byrå',
-    summary: "Tools for accounting firms working across client companies: the client portfolio, cross-company reads and the firm's recurring tasks per client.",
+    summary: "Tools for accounting firms working across client companies: the client portfolio, cross-company reads, the firm's recurring tasks per client, the hours its team works and what the clients are invoiced for them.",
     dependsOn: [],
     layer: 'surface',
     // supplier-invoices: the client list's Väntar på kund and Redo att betala read its attest queues (crm#1569).
@@ -741,8 +751,10 @@ const DEFINITIONS: readonly ModuleDefinition[] = [
     libFolders: ['byra', 'byra-billing', 'clients', 'portfolio'],
     // The firm's recurring tasks for agents (#4166): the writes per client, the week across them.
     // The client connect link for a firm's own portal (lib/clients/connect-link).
-    operationPrefixes: ['byra-tasks', 'client-links'],
-    v1Segments: ['portfolio', 'byra', 'byra-tasks', 'client-links'],
+    // The time register is the firm's own, so its endpoints stand under byra (lib/byra/time); what the clients
+    // pay for the hours stands on the company the firm invoices from.
+    operationPrefixes: ['byra-tasks', 'byra-time', 'byra-invoicing', 'byra-agreements', 'client-links'],
+    v1Segments: ['portfolio', 'byra', 'byra-tasks', 'byra-invoicing', 'byra-agreements', 'client-links'],
     jurisdictions: [],
   },
 ]

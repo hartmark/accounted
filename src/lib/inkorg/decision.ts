@@ -119,8 +119,10 @@ import { prepaidDeduction } from '@/lib/documents/reading/assemble'
 import { normalizeDate } from '@/lib/documents/extract/fields'
 import { roundOre } from '@/lib/money'
 import { isUnderlagDivergent, itemStage, removalCanBePutBack } from '@/lib/documents/inbox-item-state'
-import { itemHeadline, type InkorgItem, type ReadingRetry, type UnderlagStatus } from './items'
+import { doorOf, itemHeadline, type InkorgItem, type ReadingRetry, type UnderlagStatus } from './items'
 import type { SameFileOnEntry } from './same-file'
+import type { SamePurchaseBasis } from '@/lib/documents/same-purchase-reading'
+import { linksToItsDocument, nothingToBook, readsAsNoBusinessDocument } from '@/lib/intake/nothing-to-book'
 import { skatteverketLetter, type SkattekontoPayment } from './skatteverket-letter'
 import { namedPaymentAccount, paymentAccountOfCard, type InkorgPaymentAccount } from './payment-accounts'
 import type { CardPayment, CardPaymentCandidate } from './card-payment'
@@ -173,6 +175,9 @@ export type DecisionQuestion =
   | 'already_booked_with'
   | 'same_file_booked'
   | 'same_invoice_handled'
+  | 'same_purchase_booked'
+  | 'same_purchase_open'
+  | 'nothing_to_book'
   | 'payment_booked'
   | 'final_tax'
   | 'skatteverket_letter'
@@ -199,6 +204,21 @@ export type DecisionEvidence =
     }
   | { kind: 'amount'; amount: number; currency: string; date: string | null }
   | { kind: 'linked_purchase' }
+  | {
+      /** A copy of a purchase booked already, or of an older one still open (./same-purchase.ts), and what made them one. */
+      kind: 'same_purchase'
+      basis: SamePurchaseBasis
+      booked: boolean
+    }
+  | {
+      /** Read, and nothing on it to book: no amount anywhere (none, or 0), no due date, no OCR and no account to pay to. */
+      kind: 'nothing_to_book'
+      zeroTotal: boolean
+      /** The mail only links to its receipt or invoice ("download your receipt here"): the document is behind the link. */
+      behindLink: boolean
+      /** It reads as no business document at all, whatever sums its text names (lib/intake/nothing-to-book.ts readsAsNoBusinessDocument). */
+      noDocument: boolean
+    }
   | { kind: 'underlag_status'; status: Exclude<UnderlagStatus, 'anchored'> }
   | { kind: 'credit_note' }
   /** bookSale: faktureringsmetoden, where the evidence says the sale can be booked against kundfordringar. */
@@ -286,6 +306,12 @@ export interface FocusDecision {
    * null when the person picks one from the list.
    */
   paymentAccount?: InkorgPaymentAccount | null
+  /**
+   * The document is addressed to another company (its buyer's number is not
+   * the company's, markBuyerElsewhere): who, said before anything is booked
+   * from it, with Ta bort ur Inkorgen first. Absent on everything else.
+   */
+  addressedElsewhere?: { name: string | null; orgNumber: string | null }
 }
 
 export const MAX_DECISION_ACTIONS = 3
@@ -528,12 +554,88 @@ export function nothingRead(data: InkorgItem['extracted_data']): boolean {
   )
 }
 
+/**
+ * Read, and nothing on it to book (lib/intake/nothing-to-book.ts): no
+ * amount anywhere, or only a total of 0, no due date, no OCR or payment
+ * reference and no giro or account; or a mail the connected mailbox filed
+ * reads as no business document at all (a conversation, a notification, a
+ * ticket), whatever sums it names (mailReadsAsNoDocument). Never a supplier invoice or a credit
+ * note (a bill whose amount the reading missed is registered by hand), the
+ * company's own invoice, a half of a pair or a document nothing was read off
+ * (that one is read again first: not_read).
+ */
+export function readNothingToBook(item: Pick<InkorgItem, 'extracted_data' | 'kind_hint' | 'pairing' | 'source' | 'channel_context'>): boolean {
+  const data = item.extracted_data
+  if (!data || nothingRead(data) || item.pairing) return false
+  if (isOwnIssuedInvoice(data)) return false
+  // An invoice is a bill whatever was read off it: one whose amount the reading missed is registered by hand.
+  const kind = resolveInboxKind({ kind_hint: item.kind_hint ?? null, extracted_data: data })
+  if (kind === 'credit_note' || kind === 'supplier_invoice') return false
+  return mailReadsAsNoDocument(item) || nothingToBook(data)
+}
+
+/**
+ * A mail the connected mailbox filed (picked by the reader, not by a person)
+ * that reads as no business document: asked nothing about a payment, whatever
+ * sums its text names. What a person uploaded or forwarded keeps its
+ * question: an agency's invoice read as "other" is still registered (crm#1799).
+ */
+function mailReadsAsNoDocument(item: Pick<InkorgItem, 'extracted_data' | 'kind_hint' | 'source' | 'channel_context'>): boolean {
+  if (!item.extracted_data || item.kind_hint) return false
+  return doorOf(item) === 'mailbox' && readsAsNoBusinessDocument(item.extracted_data)
+}
+
 /** An invoice its receipt from the same arrival says is paid (./pairs.ts). */
 export function paidByReceipt(item: Pick<InkorgItem, 'pairing' | 'kind_hint' | 'extracted_data'>): boolean {
   return item.pairing?.role === 'invoice' && resolveInboxKind({ kind_hint: item.kind_hint ?? null, extracted_data: item.extracted_data }) === 'supplier_invoice'
 }
 
-export function focusDecision(
+/** What the company is asked about a document before anything is booked or registered from it. */
+const PURCHASE_QUESTIONS: ReadonlySet<DecisionQuestion> = new Set<DecisionQuestion>([
+  'already_paid',
+  'invoice_paid',
+  'who_paid',
+  'credit_note',
+  'book_purchase',
+  'payment_booked',
+  'which_payment',
+  'company_card',
+  'underlag_off_entry',
+  'already_booked_with',
+])
+
+/**
+ * The buyer a document is addressed to when the reading proved it another
+ * company (buyerIsOtherCompany); null otherwise, and for the company's own
+ * sales document, whose buyer is its customer.
+ */
+export function addressedElsewhere(item: Pick<InkorgItem, 'extracted_data'>): { name: string | null; orgNumber: string | null } | null {
+  const data = item.extracted_data
+  if (!data || data.buyerIsOtherCompany !== true || isOwnIssuedInvoice(data)) return null
+  return { name: data.buyer?.name?.trim() || null, orgNumber: data.buyer?.orgNumber?.trim() || null }
+}
+
+/**
+ * The opened item's one question and its answers (focusDecisionOf). A
+ * purchase addressed to another company (a personal mailbox's private
+ * purchase, another of the owner's companies) keeps its question and its
+ * answers, so a reading that got the buyer wrong is booked as before, but
+ * says who it is addressed to and leads with Ta bort ur Inkorgen.
+ */
+export function focusDecision(item: InkorgItem, context: Parameters<typeof focusDecisionOf>[1] = {}): FocusDecision {
+  const decision = focusDecisionOf(item, context)
+  const elsewhere = PURCHASE_QUESTIONS.has(decision.question) ? addressedElsewhere(item) : null
+  if (!elsewhere) return decision
+  const answers: DecisionAction[] = ['not_underlag', ...decision.actions.filter((action) => action !== 'not_underlag')]
+  return {
+    ...decision,
+    addressedElsewhere: elsewhere,
+    actions: answers.slice(0, 3),
+    quietActions: [...answers.slice(3), ...decision.quietActions.filter((action) => action !== 'not_underlag' && !answers.includes(action))],
+  }
+}
+
+function focusDecisionOf(
   item: InkorgItem,
   context: {
     bankMatch?: BankMatch | null
@@ -717,6 +819,44 @@ export function focusDecision(
   // payment is that invoice's payment, not this copy's.
   if (item.same_invoice?.handled_item_id) {
     return { question: 'same_invoice_handled', evidence: null, actions: ['not_underlag'], quietActions: [], editorEscape: true }
+  }
+
+  // The same receipt or invoice came in twice (./same-purchase.ts): a copy of
+  // one booked already is never paid, booked or matched to a payment again,
+  // and a copy of an older one still open waits for nothing, the older one is
+  // the purchase. Taking the copy out is the one answer; the editor stays
+  // reachable for the rare second purchase at the same price on the same day.
+  if (item.same_purchase) {
+    const { basis, booked } = item.same_purchase
+    return {
+      question: booked ? 'same_purchase_booked' : 'same_purchase_open',
+      evidence: { kind: 'same_purchase', basis, booked },
+      actions: ['not_underlag'],
+      quietActions: [],
+      editorEscape: true,
+    }
+  }
+
+  // Read, and nothing on it a booking or a payment could use: no amount (or a
+  // total of 0), no due date, no OCR and no account to pay to. Nobody paid for
+  // it, so nobody is asked who did: a mail that only talks about a receipt, an
+  // order confirmed at no cost, a page with the amount on another. Taking it
+  // out comes first, a new reading second; the editor stays for a person who
+  // knows what it is the underlag of.
+  if (readNothingToBook(item)) {
+    const total = item.extracted_data?.totals?.total
+    return {
+      question: 'nothing_to_book',
+      evidence: {
+        kind: 'nothing_to_book',
+        zeroTotal: typeof total === 'number' && total === 0,
+        behindLink: linksToItsDocument(item.email_body_text),
+        noDocument: mailReadsAsNoDocument(item),
+      },
+      actions: context.canRead && item.document_id ? ['not_underlag', 'retry_reading'] : ['not_underlag'],
+      quietActions: [],
+      editorEscape: true,
+    }
   }
 
   // Paid and booked already: the bank row that paid it is on a posted verifikat

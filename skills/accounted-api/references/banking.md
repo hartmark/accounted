@@ -20,9 +20,9 @@ Returns every bank connection for the company with its aggregator (enable_bankin
 **Pitfalls:**
 - last_synced_at is null until the first sync completes (about a minute after connecting); it does NOT mean the connection is broken.
 - A connection can hold status=active with a stale last_synced_at (older than ~36 hours): treat the data as suspect, but do NOT assume re-authorisation fixes it. Common causes are a lapsed subscription (this endpoint then answers with a capability error) or every account deselected in settings.
-- status=expired means the PSD2 consent is dead: only the user can fix it, with BankID in a browser. An open_payments row is renewed from the Kopplingar page or from a signatory link (POST /bank-feed/invites with replace_connection_id).
+- status=expired means the PSD2 consent is dead: only the user can fix it, with BankID in a browser. An open_payments row is renewed under Settings → Sources → Bank or from a signatory link (POST /bank-feed/invites with replace_connection_id).
 - error_message is Swedish and user-facing: show it verbatim rather than translating.
-- sunset=true on an enable_banking row means the old provider has ended: the row is kept for its history but fetches nothing, and a sync is refused with 410 ENABLE_BANKING_SUNSET. Do not ask the user to renew it; they switch to the new connection on the Kopplingar page (GET /bank-feed/switch-progress has the state) or import bank statements as files where the new provider does not reach the bank.
+- sunset=true on an enable_banking row means the old provider has ended: the row is kept for its history but fetches nothing, and a sync is refused with 410 ENABLE_BANKING_SUNSET. Do not ask the user to renew it; they switch to the new connection under Settings → Sources → Bank (GET /bank-feed/switch-progress has the state) or import bank statements as files where the new provider does not reach the bank.
 
 | Parameter | In | Type | Required | Notes |
 |---|---|---|---|---|
@@ -89,7 +89,7 @@ Fetches new transactions and balances for one PSD2 bank connection right away. T
 - 409 BANK_SESSION_EXPIRED means the bank reported the consent dead during the sync; the connection is now status=expired. Hand the user the connect link; no API call revives it.
 - imported: 0 is normal on a quiet account. Banks report with up to 48 hours of delay, so today's transactions often arrive tomorrow.
 - Costs one Enable Banking call per enabled account: 403 CAPABILITY_BLOCKED when the company has no bank_sync entitlement.
-- 410 ENABLE_BANKING_SUNSET means the old provider (enable_banking rows) has ended and the connection fetches nothing any more: no retry helps. GET /bank-connections marks these rows with sunset=true; the person switches to the new connection from the Kopplingar page (or imports bank statements as files where the new provider does not reach the bank).
+- 410 ENABLE_BANKING_SUNSET means the old provider (enable_banking rows) has ended and the connection fetches nothing any more: no retry helps. GET /bank-connections marks these rows with sunset=true; the person switches to the new connection under Settings → Sources → Bank (or imports bank statements as files where the new provider does not reach the bank).
 
 | Parameter | In | Type | Required | Notes |
 |---|---|---|---|---|
@@ -162,7 +162,7 @@ Response `200`:
 {
   data: {
     available: boolean,
-    reason: "no_connector" | "not_in_pilot" | "subscription" | null,
+    reason: "no_connector" | "not_in_pilot" | "subscription" | "sandbox" | null,
     connections: { connection_id: string, bank_name: string | null, bic: string | null, provider: string, status: string, consent_expires: string | null, last_synced_at: string | null, initial_sync_completed_at: string | null, error_message: string | null, accounts: { uid: string, name: string | null, iban: string | null, currency: string, enabled: boolean, ledger_account: string | null, usage: string | null }[] }[],
     signer_known: boolean
   },
@@ -548,6 +548,7 @@ Request body:
     bank_code?: string | null | "",
     foreign_account_number?: string | null | ""
   },
+  external_reference?: string,
   kind?: "bank" | "card",
   card_issuer?: "eurocard" | "seb_kort" | "amex" | "handelsbanken" | "first_card" | "danske" | "swedbank" | "qred" | "mynt" | "pleo" | "other",
   card_last4?: string[],
@@ -865,7 +866,7 @@ Example response `200`:
 **Change which ledger account bank accounts book on from now on (19xx, or a company card liability account).**
 `scope:companies:write · risk:medium · idempotent · dry-run · reversible`
 
-Moves one or more accounts that one bank connection syncs (Enable Banking or Open Payments) to other 19xx ledger accounts, as the dashboard does under Inställningar > Kopplingar, or one account no connection holds (a payment service, a currency account, statement files) to another 1920-1999 account, as the dashboard does under Konton. The Stripe balance (the cash account the Stripe feed binds its rows to) may also move between 1686 and 1920-1999, as under Import och flytt > Stripe, and the feed follows it. A synced credit card may move to a company card liability account (2480-2489, 2890, 2894, 2896, 2899): it then books as a company card (purchases credit the card ledger), and moving it back to 19xx makes it a bank account again. Unbooked bank rows follow the account; posted verifikat stay on the old ledger account (move a balance with a voucher if needed). Another account of the connection on a requested ledger account swaps to the mover's old one. Owner/admin only. Dry-run first: the preview lists each move with booked and unbooked row counts.
+Moves one or more accounts that one bank connection syncs (Enable Banking or Open Payments) to other 19xx ledger accounts, as the dashboard does under Inställningar > Källor, or one account no connection holds (a payment service, a currency account, statement files) to another 1920-1999 account, as the dashboard does under Konton. The Stripe balance (the cash account the Stripe feed binds its rows to) may also move between 1686 and 1920-1999, as under Import och flytt > Stripe, and the feed follows it. A synced credit card may move to a company card liability account (2480-2489, 2890, 2894, 2896, 2899): it then books as a company card (purchases credit the card ledger), and moving it back to 19xx makes it a bank account again. Unbooked bank rows follow the account; posted verifikat stay on the old ledger account (move a balance with a voucher if needed). Another account of the connection on a requested ledger account swaps to the mover's old one. Owner/admin only. Dry-run first: the preview lists each move with booked and unbooked row counts.
 
 **Use when:** A company books a bank account, a PayPal balance, a currency account or its Stripe balance on another account than the one it got.
 **Do not use for:** Clearing accounts other than the Stripe balance, tills, company cards added by hand (statement files), or rebooking posted verifikat (accounted_correct_entry).
@@ -1048,7 +1049,7 @@ Accepts a bank statement file (CSV in UTF-8 / UTF-16 / Windows-1252, an Excel wo
 | Parameter | In | Type | Required | Notes |
 |---|---|---|---|---|
 | `companyId` | path | `string` | yes |  |
-| `format` | query | `"nordea" \| "nordea_business" \| "seb" \| "swedbank" \| "handelsbanken" \| "lansforsakringar" \| "ica_banken" \| "skandia" \| "lunar" \| "northmill" \| "avanza" \| "wise" \| "wise_statement" \| "mynt" \| "paypal" \| "pleo" \| "generic_csv" \| "camt053"` | no | Force this bank file format instead of auto-detection. Omit to auto-detect. |
+| `format` | query | `"nordea" \| "nordea_business" \| "seb" \| "swedbank" \| "handelsbanken" \| "lansforsakringar" \| "ica_banken" \| "skandia" \| "lunar" \| "northmill" \| "avanza" \| "wise" \| "wise_statement" \| "mynt" \| "paypal" \| "pleo" \| "generic_csv" \| "camt053" \| "bokio"` | no | Force this bank file format instead of auto-detection. Omit to auto-detect. |
 | `currency_accounts` | query | `string` | no | Each currency's own cash account for a file in several currencies, as CODE:ledger pairs separated by commas, e.g. `USD:1933,EUR:1932,SEK:1935`. Required for a PayPal activity download, for every currency it holds. Each ledger must be an active 19xx account of the company in that currency (a cash account is created on it when it has none). |
 
 Response `200`:
@@ -2593,7 +2594,7 @@ Response `200`:
 ```ts
 {
   data: {
-    accounts: { account_key: string, kind: "bank" | "skattekonto" | "manual", account_number: string, name: string, currency: string, logo_url: string | null, source: { type: "psd2" | "bank_file" | "skatteverket_api" | "skatteverket_file" | "manual", synced_at: string | null, stale: boolean }, status: { state: "reconciled" | "open" | "stale" | "not_configured", as_of: string, unexplained_difference: number | null, open_counts: { proposed: number, unmatched_external: number, unmatched_ledger: number } } | null, superseded_by: string | null, signed_off_through?: string | null, balance?: number | null, balance_at?: string | null }[]
+    accounts: { account_key: string, kind: "bank" | "skattekonto" | "manual", account_number: string, name: string, currency: string, logo_url: string | null, source: { type: "psd2" | "bank_file" | "skatteverket_api" | "skatteverket_file" | "manual", synced_at: string | null, stale: boolean }, status: { state: "reconciled" | "open" | "stale" | "not_configured", as_of: string, unexplained_difference: number | null, open_counts: { proposed: number, unmatched_external: number, unmatched_ledger: number } } | null, superseded_by: string | null, signed_off_through?: string | null, balance?: number | null, balance_at?: string | null, booked_balance?: number | null, balance_with_unbooked?: number | null, reserved?: { read_at: string, total: number, available: number | null, rows: { title: string | null, date: string | null, amount: number, status: string | null }[] } | null }[]
   },
   meta: {
     request_id: string,
@@ -6147,7 +6148,7 @@ Everything GET /webshop-orders returns for the row plus its line items and sugge
 
 **Pitfalls:**
 - customer_country is ISO 3166-1 alpha-2, the country the sale is taxed in. Shopify, WooCommerce and Nyehandel store the shipping (destination) country, or the billing country when nothing on the order ships (Shopify: digital products, services; Nyehandel: digital lines only; WooCommerce: an order without a shipping line). It is null for a local pickup or when a Shopify store withholds addresses. A WooCommerce row synced before the sync read the shipping address holds the billing country until the order is fetched again. A row sent over the API (platform api) holds the taxed_country its sender stated.
-- For a Shopify, WooCommerce or Nyehandel order shipped outside Sweden the suggested lines use the store's accounts for that country and VAT rate when the store has set them (Settings > Connections, the store's panel), e.g. 3106/2670 for OSS; an order shipped to Sweden uses the store's own sales account for Sweden when it has set one. Otherwise they use Swedish accounts (3001-3004, 2611-2631): for an OSS, export or VOEC sale choose the accounts yourself. The account choice is the caller's.
+- For a Shopify, WooCommerce or Nyehandel order shipped outside Sweden the suggested lines use the store's accounts for that country and VAT rate when the store has set them (Settings > Sources, the store's panel), e.g. 3106/2670 for OSS; an order shipped to Sweden uses the store's own sales account for Sweden when it has set one. Otherwise they use Swedish accounts (3001-3004, 2611-2631): for an OSS, export or VOEC sale choose the accounts yourself. The account choice is the caller's.
 - suggestion.lines is null while a non-SEK order has no exchange rate; booking resolves the rate once more and refuses with WEBSHOP_ORDER_FX_UNRESOLVED if it still cannot.
 
 | Parameter | In | Type | Required | Notes |

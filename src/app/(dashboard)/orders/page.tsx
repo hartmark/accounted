@@ -8,6 +8,7 @@ import { EllipsisHorizontalIcon, ShoppingCartIcon } from '@/components/icons'
 import { PageHeader } from '@/components/ui/page-header'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { RowFailure, useRowFailure } from '@/components/ui/row-failure'
 import { BulkSelectionBar } from '@/components/ui/bulk-selection-bar'
 import {
   DropdownMenu,
@@ -140,6 +141,7 @@ function tabQuery(tab: StatusTab): string {
 export default function OrdersPage() {
   const t = useTranslations('webshop_orders')
   const tCommon = useTranslations('common')
+  const tNav = useTranslations('nav')
   const errorLocale = useLocale() as ErrorLocale
   const { canWrite } = useCanWrite()
   const { toast } = useToast()
@@ -209,6 +211,8 @@ export default function OrdersPage() {
   }, [load])
   // The list the page shows now: an action that finishes after a filter
   // change refreshes the new filter, not the one it started under.
+  // An order action that failed says so in a row under the order (RowFailure), never in a toast.
+  const { failureFor, fail: failRow, clear: clearRowFailure } = useRowFailure()
   const loadRef = useRef(load)
   useEffect(() => {
     loadRef.current = load
@@ -242,35 +246,29 @@ export default function OrdersPage() {
   // objects were created, so this simply returns the row to the to-book list.
   const unmarkOrder = useCallback(
     async (order: WebshopOrder) => {
+      clearRowFailure()
       try {
         const res = await fetch(`/api/webshop-orders/${order.id}/mark-booked`, {
           method: 'DELETE',
         })
         const json = await res.json()
         if (!res.ok || json.error) {
-          toast({
-            title: t('unmark_failed'),
-            description: getErrorMessage(json, {
-              context: 'transaction',
-              statusCode: res.status,
-              locale: errorLocale,
-            }),
-            variant: 'destructive',
-          })
+          failRow(order.id, `${t('unmark_failed')}: ${getErrorMessage(json, { context: 'transaction', statusCode: res.status, locale: errorLocale })}`)
           return
         }
         void loadRef.current()
       } catch {
-        toast({ title: t('unmark_failed'), variant: 'destructive' })
+        failRow(order.id, t('unmark_failed'))
       }
     },
-    [t, toast, errorLocale],
+    [t, errorLocale, failRow, clearRowFailure],
   )
 
   // Markera som makulerad: an order the store cancelled leaves Att bokföra
   // without a verifikat. Undone like the booked mark (unmarkOrder).
   const voidOrder = useCallback(
     async (order: WebshopOrder) => {
+      clearRowFailure()
       try {
         const res = await fetch(`/api/webshop-orders/${order.id}/mark-booked`, {
           method: 'POST',
@@ -279,30 +277,23 @@ export default function OrdersPage() {
         })
         const json = await res.json().catch(() => null)
         if (!res.ok || json?.error) {
-          toast({
-            title: t('void_failed'),
-            description: getErrorMessage(json, {
-              context: 'transaction',
-              statusCode: res.status,
-              locale: errorLocale,
-            }),
-            variant: 'destructive',
-          })
+          failRow(order.id, `${t('void_failed')}: ${getErrorMessage(json, { context: 'transaction', statusCode: res.status, locale: errorLocale })}`)
           return
         }
         toast({ title: t('void_done', { number: order.order_number }) })
         void loadRef.current()
       } catch {
-        toast({ title: t('void_failed'), variant: 'destructive' })
+        failRow(order.id, t('void_failed'))
       }
     },
-    [t, toast, errorLocale],
+    [t, toast, errorLocale, failRow, clearRowFailure],
   )
 
   // Dölj and Visa igen: one write, answered false after its failure toast.
   const writeHidden = useCallback(
     async (order: WebshopOrder, hidden: boolean): Promise<boolean> => {
       const failedTitle = hidden ? t('hide_failed') : t('unhide_failed')
+      clearRowFailure()
       try {
         const res = await fetch(`/api/webshop-orders/${order.id}/hidden`, {
           method: 'PUT',
@@ -311,24 +302,16 @@ export default function OrdersPage() {
         })
         const json = await res.json().catch(() => null)
         if (!res.ok || json?.error) {
-          toast({
-            title: failedTitle,
-            description: getErrorMessage(json, {
-              context: 'transaction',
-              statusCode: res.status,
-              locale: errorLocale,
-            }),
-            variant: 'destructive',
-          })
+          failRow(order.id, `${failedTitle}: ${getErrorMessage(json, { context: 'transaction', statusCode: res.status, locale: errorLocale })}`)
           return false
         }
         return true
       } catch {
-        toast({ title: failedTitle, variant: 'destructive' })
+        failRow(order.id, failedTitle)
         return false
       }
     },
-    [t, toast, errorLocale],
+    [t, errorLocale, failRow, clearRowFailure],
   )
 
   // Dölj: an order that is never booked (a test order, one the customer
@@ -365,31 +348,24 @@ export default function OrdersPage() {
   // one answers already_attached and nothing is filed twice.
   const createUnderlag = useCallback(
     async (order: WebshopOrder) => {
+      clearRowFailure()
       try {
         const res = await fetch(`/api/webshop-orders/${order.id}/underlag`, { method: 'POST' })
         const json = (await res.json().catch(() => null)) as {
           data?: { already_attached: boolean }
         } | null
         if (!res.ok || !json?.data) {
-          toast({
-            title: t('underlag_create_failed'),
-            description: getErrorMessage(json, {
-              context: 'transaction',
-              statusCode: res.status,
-              locale: errorLocale,
-            }),
-            variant: 'destructive',
-          })
+          failRow(order.id, `${t('underlag_create_failed')}: ${getErrorMessage(json, { context: 'transaction', statusCode: res.status, locale: errorLocale })}`)
           return
         }
         toast({
           title: json.data.already_attached ? t('underlag_already_attached') : t('underlag_attached'),
         })
       } catch {
-        toast({ title: t('underlag_create_failed'), variant: 'destructive' })
+        failRow(order.id, t('underlag_create_failed'))
       }
     },
-    [t, toast, errorLocale],
+    [t, toast, errorLocale, failRow, clearRowFailure],
   )
 
   // Every row a bulk action takes can be selected, and each action acts on
@@ -416,7 +392,7 @@ export default function OrdersPage() {
 
   return (
     <div className="space-y-8">
-      <PageHeader title={t('title')} />
+      <PageHeader title={tNav('webshop_orders')} />
 
       {/* Toolbar: the status views live behind one filter chip, like the
           invoice lists; the store scope sits far right and only when there
@@ -553,6 +529,7 @@ export default function OrdersPage() {
                   onShow={() => void setOrderHidden(order, false)}
                   onUnmark={() => void unmarkOrder(order)}
                   onCreateUnderlag={() => void createUnderlag(order)}
+                  failure={failureFor(order.id)}
                   t={t}
                 />
               ))}
@@ -669,6 +646,7 @@ function OrderRow({
   onShow,
   onUnmark,
   onCreateUnderlag,
+  failure,
   t,
 }: {
   order: OrderListRow
@@ -686,6 +664,8 @@ function OrderRow({
   onShow: () => void
   onUnmark: () => void
   onCreateUnderlag: () => void
+  /** Why this order's last action failed, said in a row under it (RowFailure). */
+  failure: string | null
   t: ReturnType<typeof useTranslations<'webshop_orders'>>
 }) {
   const locale = useLocale() === 'en' ? 'en' : 'sv'
@@ -737,6 +717,7 @@ function OrderRow({
   const cashInvoiceable = invoiceable && order.is_paid
 
   return (
+    <>
     <tr
       className={cn(
         'group transition-colors duration-150 hover:bg-secondary/35',
@@ -792,7 +773,7 @@ function OrderRow({
         }
       >
         {order.customer_company || order.customer_name || (
-          <span className="text-muted-foreground">{'–'}</span>
+          <span className="text-muted-foreground">{'-'}</span>
         )}
       </td>
       {/* ISO code in the cell, the country name in the native tooltip. For
@@ -909,6 +890,14 @@ function OrderRow({
         </div>
       </td>
     </tr>
+    {failure && (
+      <tr>
+        <td colSpan={multiStore ? 10 : 9} className="px-4 pb-2">
+          <RowFailure>{failure}</RowFailure>
+        </td>
+      </tr>
+    )}
+    </>
   )
 }
 
@@ -939,7 +928,7 @@ function OrderStatus({
       return order.manually_booked_journal_entry_id ? (
         <Link
           href={`/bookkeeping/${order.manually_booked_journal_entry_id}`}
-          className="text-xs text-muted-foreground underline decoration-foreground/25 underline-offset-4 hover:text-foreground"
+          className="text-xs text-muted-foreground underline decoration-foreground/25 underline-offset-[3px] hover:text-foreground"
         >
           {t('status_marked_booked')}
         </Link>
@@ -967,7 +956,7 @@ function OrderStatus({
       return (
         <Link
           href={`/invoices/${order.invoice_id}`}
-          className="text-xs text-muted-foreground underline decoration-foreground/25 underline-offset-4 hover:text-foreground"
+          className="text-xs text-muted-foreground underline decoration-foreground/25 underline-offset-[3px] hover:text-foreground"
         >
           {t('status_invoiced')}
         </Link>

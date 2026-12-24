@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { useLocale, useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
+import { RowFailure } from '@/components/ui/row-failure'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -11,7 +12,7 @@ import { useToast } from '@/components/ui/use-toast'
 import { DestructiveConfirmDialog, useDestructiveConfirm } from '@/components/ui/destructive-confirm-dialog'
 import AccountCombobox from '@/components/bookkeeping/AccountCombobox'
 import {
-  SettingsBackLink,
+  KallorBackLink,
   SettingsGroup,
   SettingsRow,
   SettingsRowEnd,
@@ -28,6 +29,7 @@ import { useCanWrite } from '@/lib/hooks/use-can-write'
 import { useAccounts } from '@/lib/reference-data/hooks'
 import { formatDate } from '@/lib/utils'
 import { ConnectDialogSlot, useConnectDialog, type ConnectStep } from '@/components/connect/use-connect-dialog'
+import { DraftSaveBar } from '@/components/settings/SettingsFormWrapper'
 
 /** A code from the return route's ?spend_error=, never free text from the URL. */
 const RETURN_ERROR_CODE = /^[A-Z][A-Z0-9_]{2,63}$/
@@ -157,19 +159,18 @@ export function SpendSettingsContent() {
         confirmLabel: t('disconnect_confirm'),
       },
       async () => {
-        // The action owns its error feedback: a request that never answers, or answers unreadably, says so too.
+        // A failure stays in the confirm, said in its footer: a request that never answers, or answers unreadably, too.
         let res: Response
         let json: { error?: unknown }
         try {
           res = await fetch(`/api/spend/connections/${connection.id}/disconnect`, { method: 'POST' })
           json = await res.json()
-        } catch (err) {
-          toast({ title: t('disconnect_failed'), variant: 'destructive' })
-          throw err
+        } catch {
+          // Not swallowed: the confirm stays open and says it in its footer.
+          return t('disconnect_failed')
         }
         if (!res.ok || json.error) {
-          toast({ title: t('disconnect_failed'), description: getErrorMessage(json, { statusCode: res.status, locale: errorLocale }), variant: 'destructive' })
-          throw new Error('disconnect failed')
+          return `${t('disconnect_failed')}: ${getErrorMessage(json, { statusCode: res.status, locale: errorLocale })}`
         }
         void load()
       },
@@ -178,7 +179,7 @@ export function SpendSettingsContent() {
 
   return (
     <div>
-      <SettingsBackLink href="/settings/connections" label={tNav('connections')} />
+      <KallorBackLink />
       <SettingsSectionHeader title={tNav('spend')} intro={tIntro('spend')} />
 
       {connections === null ? (
@@ -328,6 +329,9 @@ function ConnectionSettings({
   const [draft, setDraft] = useState<SpendSettingsJson>(connection.resolved_settings)
   const [saving, setSaving] = useState(false)
   const [fetching, setFetching] = useState(false)
+  // A failed fetch says so under the connection's row, a failed save in the save bar (never a toast).
+  const [fetchFailure, setFetchFailure] = useState<string | null>(null)
+  const [saveFailure, setSaveFailure] = useState<string | null>(null)
 
   // The saved settings the form started from. A refresh (Hämta nu, another
   // save) moves an untouched form along and keeps what the person is editing.
@@ -350,6 +354,7 @@ function ConnectionSettings({
           : t('health_state_waiting')
 
   async function fetchNow() {
+    setFetchFailure(null)
     setFetching(true)
     try {
       const res = await fetch('/api/spend/fetch', {
@@ -359,13 +364,13 @@ function ConnectionSettings({
       })
       const json = await res.json()
       if (!res.ok || json.error) {
-        toast({ title: t('fetch_failed'), description: getErrorMessage(json, { statusCode: res.status, locale: errorLocale }), variant: 'destructive' })
+        setFetchFailure(`${t('fetch_failed')}: ${getErrorMessage(json, { statusCode: res.status, locale: errorLocale })}`)
         return
       }
       fetchToast((json.data?.results ?? []) as SpendFetchResultJson[])
       onSaved()
     } catch {
-      toast({ title: t('fetch_failed'), variant: 'destructive' })
+      setFetchFailure(t('fetch_failed'))
     } finally {
       setFetching(false)
     }
@@ -374,8 +379,9 @@ function ConnectionSettings({
   async function save() {
     const wallet = draft.wallet_account
     // The wallet is a 19xx cash ledger, the rule of isWalletAccount (lib/spend/settings.ts).
+    setSaveFailure(null)
     if ((wallet !== null && !isCashLedger(wallet)) || !isAccountNumber(draft.out_of_pocket_account)) {
-      toast({ title: t('save_failed'), description: t('save_invalid_account'), variant: 'destructive' })
+      setSaveFailure(`${t('save_failed')}: ${t('save_invalid_account')}`)
       return
     }
     // Only what this person changed: a parallel save of the other account stands.
@@ -391,7 +397,7 @@ function ConnectionSettings({
       })
       const json = await res.json()
       if (!res.ok || json.error) {
-        toast({ title: t('save_failed'), description: getErrorMessage(json, { statusCode: res.status, locale: errorLocale }), variant: 'destructive' })
+        setSaveFailure(`${t('save_failed')}: ${getErrorMessage(json, { statusCode: res.status, locale: errorLocale })}`)
         return
       }
       toast({ title: t('saved_toast', { count: json.data?.reevaluated_items ?? 0 }) })
@@ -399,7 +405,7 @@ function ConnectionSettings({
       if (json.data?.settings) setDraft(json.data.settings as SpendSettingsJson)
       onSaved()
     } catch {
-      toast({ title: t('save_failed'), variant: 'destructive' })
+      setSaveFailure(t('save_failed'))
     } finally {
       setSaving(false)
     }
@@ -418,6 +424,7 @@ function ConnectionSettings({
               {t('disconnect_button')}
             </Button>
           </SettingsRowEnd>
+          <RowFailure className="basis-full">{fetchFailure}</RowFailure>
         </SettingsRow>
       </SettingsGroup>
 
@@ -445,16 +452,15 @@ function ConnectionSettings({
         </SettingsRow>
       </SettingsGroup>
 
-      {dirty ? (
-        <div className="sticky bottom-0 flex items-center gap-4 border-t border-border bg-background px-1 pb-3 pt-4">
-          <Button loading={saving} disabled={!canWrite} onClick={() => void save()}>
-            {t('save')}
-          </Button>
-          <Button variant="ghost" disabled={saving} onClick={() => setDraft(connection.resolved_settings)}>
-            {t('discard')}
-          </Button>
-        </div>
-      ) : null}
+      <DraftSaveBar
+        dirty={dirty}
+        saving={saving}
+        canWrite={canWrite}
+        failure={saveFailure}
+        onSave={() => void save()}
+        onDiscard={() => setDraft(connection.resolved_settings)}
+        discardLabel={t('discard')}
+      />
     </>
   )
 }

@@ -41,6 +41,7 @@ import { accountWithName } from '@/lib/collections/voucher-text'
 import { getBasLoadedByNumber } from '@/lib/bookkeeping/bas-lazy'
 import { useBasReference } from '@/lib/bookkeeping/use-bas-reference'
 import { cn, formatDate } from '@/lib/utils'
+import { VTD_CLASS, VTH_CLASS } from '@/components/ui/dry-table'
 
 interface SettlementDetailSheetProps {
   settlementId: string | null
@@ -111,26 +112,30 @@ export function SettlementDetailSheet({ settlementId, words, canWrite, onClose, 
     } else if (data.outcome === 'ignored') {
       toast({ title: t('toast_ignored') })
     } else {
+      // Not refused: the settlement waits on a choice, and the sheet now shows which. Said calmly.
       const key = settlementReasonKey(data.reason ?? null) ?? 'reason_default'
-      toast({ title: t('toast_needs_mapping'), description: tw(key), variant: 'destructive' })
+      toast({ title: t('toast_needs_mapping'), description: tw(key) })
     }
   }
 
-  const refusal = (body: unknown) => toast({ title: t('toast_failed'), description: getErrorMessage(body, { locale }), variant: 'destructive' })
+  // A refusal stays in the confirm, said in its footer (ConfirmDialog takes the returned sentence).
+  const refusal = (body: unknown) => `${t('toast_failed')}: ${getErrorMessage(body, { locale })}`
 
-  const book = async () => {
-    if (!detail || !pendingChoices) return
+  const book = async (): Promise<string | null> => {
+    if (!detail || !pendingChoices) return null
     const result = await settlementsCall<BookingAnswer>(`/api/collections/settlements/${detail.id}/book`, 'POST', pendingChoices.length > 0 ? { lines: pendingChoices } : {})
-    if (result.ok) answer(result.data)
-    else refusal(result.body)
+    if (!result.ok) return refusal(result.body)
+    answer(result.data)
+    return null
   }
 
-  const resolve = async (resolution: 'not_duplicate' | 'handled_elsewhere') => {
-    if (!detail) return
+  const resolve = async (resolution: 'not_duplicate' | 'handled_elsewhere'): Promise<string | null> => {
+    if (!detail) return null
     const body = resolution === 'handled_elsewhere' ? { resolution, reason: reason.trim() } : { resolution }
     const result = await settlementsCall<BookingAnswer>(`/api/collections/settlements/${detail.id}/duplicate`, 'POST', body)
-    if (result.ok) answer(result.data)
-    else refusal(result.body)
+    if (!result.ok) return refusal(result.body)
+    answer(result.data)
+    return null
   }
 
   const setChoice = (position: number, patch: LineChoiceState) => setChoices((prev) => ({ ...prev, [position]: { ...prev[position], ...patch } }))
@@ -171,7 +176,7 @@ export function SettlementDetailSheet({ settlementId, words, canWrite, onClose, 
                     <span className="text-xs text-muted-foreground">{t(SETTLEMENT_STATUS_KEYS[detail.status])}</span>
                   )}
                   {detail.journalEntryId && (
-                    <Link href={`/bookkeeping/${detail.journalEntryId}`} className="underline underline-offset-4">
+                    <Link href={`/bookkeeping/${detail.journalEntryId}`} className="underline underline-offset-[3px]">
                       {t('voucher_link', { number: detail.voucher ?? '' })}
                     </Link>
                   )}
@@ -182,7 +187,7 @@ export function SettlementDetailSheet({ settlementId, words, canWrite, onClose, 
                     {detail.duplicateOf?.voucher ? (
                       <>
                         {tw('duplicate_body', { voucher: detail.duplicateOf.voucher })}{' '}
-                        <Link href={`/bookkeeping/${detail.duplicateOf.journalEntryId}`} className="underline underline-offset-4">
+                        <Link href={`/bookkeeping/${detail.duplicateOf.journalEntryId}`} className="underline underline-offset-[3px]">
                           {t('voucher_link', { number: detail.duplicateOf.voucher ?? '' })}
                         </Link>
                       </>
@@ -348,7 +353,7 @@ export function SettlementDetailSheet({ settlementId, words, canWrite, onClose, 
             {voucherRows && (
               <button
                 type="button"
-                className="text-xs underline underline-offset-2"
+                className="text-xs underline underline-offset-[3px]"
                 aria-expanded={showVoucher}
                 onClick={() => setShowVoucher((v) => !v)}
               >
@@ -398,22 +403,22 @@ function VoucherTable({
   return (
     <table className="w-full border-collapse text-[13px]" aria-label={t('confirm_voucher_heading')}>
       <thead>
-        <tr className="text-xs text-muted-foreground">
-          <th className="py-1 text-left font-normal">{t('col_account')}</th>
-          <th className="py-1 text-right font-normal">{t('col_debit')}</th>
-          <th className="py-1 text-right font-normal">{t('col_credit')}</th>
+        <tr>
+          <th className={VTH_CLASS}>{t('col_account')}</th>
+          <th className={cn(VTH_CLASS, 'text-right')}>{t('col_debit')}</th>
+          <th className={cn(VTH_CLASS, 'pr-0 text-right')}>{t('col_credit')}</th>
         </tr>
       </thead>
       <tbody>
         {rows.map((row, index) => (
-          <tr key={`${row.accountNumber ?? 'waiting'}-${index}`} className="border-t-hairline">
-            <td className={cn('py-1 pr-3', row.waiting && 'text-attn')}>
+          <tr key={`${row.accountNumber ?? 'waiting'}-${index}`}>
+            <td className={cn(VTD_CLASS, row.waiting && 'text-attn')}>
               {row.accountNumber
                 ? accountWithName(row.accountNumber, accounts, getBasLoadedByNumber(row.accountNumber)?.account_name)
                 : t('voucher_waiting')}
             </td>
-            <td className="py-1 text-right tabular-nums">{row.debit ? formatSettlementAmount(row.debit) : ''}</td>
-            <td className="py-1 text-right tabular-nums">{row.credit ? formatSettlementAmount(row.credit) : ''}</td>
+            <td className={cn(VTD_CLASS, 'text-right tabular-nums')}>{row.debit ? formatSettlementAmount(row.debit) : ''}</td>
+            <td className={cn(VTD_CLASS, 'pr-0 text-right tabular-nums')}>{row.credit ? formatSettlementAmount(row.credit) : ''}</td>
           </tr>
         ))}
       </tbody>

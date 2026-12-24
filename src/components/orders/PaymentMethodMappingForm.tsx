@@ -3,6 +3,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslations } from 'next-intl'
 import { Button } from '@/components/ui/button'
+import { LoadError } from '@/components/ui/empty-state'
+import { RowFailure } from '@/components/ui/row-failure'
 import { useToast } from '@/components/ui/use-toast'
 import { useViewerLock } from '@/components/ui/viewer-lock'
 import {
@@ -17,6 +19,8 @@ import { ACCOUNT_NUMBER_RE } from '@/lib/invariants/account-number'
 import { buildVoucherSeriesOptions } from '@/lib/bookkeeping/voucher-series-resolver'
 import { DEFAULT_PAYMENT_ACCOUNT } from '@/lib/webshop-orders/booking-lines'
 import { savePaymentMethodMap, withChangedMethods } from '@/lib/webshop-orders/payment-method-map'
+import { FIELD_CLASS, FIELD_LINE_CLASS } from '@/components/ui/field-classes'
+import { cn } from '@/lib/utils'
 import type {
   WebshopPaymentMethodPolicy,
   WebshopPlatform,
@@ -67,7 +71,11 @@ export function PaymentMethodMappingForm({
   // A failed read of the stored mapping is not "nothing mapped": no rows and
   // no save until a read succeeds, so a save never overwrites what is stored.
   const [loadFailed, setLoadFailed] = useState(false)
+  // Bumped by Försök igen: the read runs again.
+  const [loadAttempt, setLoadAttempt] = useState(0)
   const [saving, setSaving] = useState(false)
+  // A save that failed says so under the control (RowFailure), never in a toast.
+  const [failure, setFailure] = useState<string | null>(null)
   // Every payment method the store's orders carry, hidden orders included.
   const [methods, setMethods] = useState<StorePaymentMethod[]>([])
 
@@ -93,7 +101,7 @@ export function PaymentMethodMappingForm({
     return () => {
       cancelled = true
     }
-  }, [platform, storeScope])
+  }, [platform, storeScope, loadAttempt])
 
   // Methods seen on orders plus any mapped-but-no-longer-seen leftovers.
   const rows = useMemo(() => {
@@ -147,6 +155,7 @@ export function PaymentMethodMappingForm({
   )
 
   async function save() {
+    setFailure(null)
     setSaving(true)
     try {
       const stored = await savePaymentMethodMap({ platform, store_scope: storeScope }, (map) =>
@@ -158,7 +167,7 @@ export function PaymentMethodMappingForm({
       }
       toast({ title: t('mapping_saved') })
     } catch {
-      toast({ title: t('mapping_save_failed'), variant: 'destructive' })
+      setFailure(t('mapping_save_failed'))
     } finally {
       setSaving(false)
     }
@@ -169,7 +178,14 @@ export function PaymentMethodMappingForm({
   if (loadFailed) {
     return (
       <SettingsGroup label={t('mapping_title')}>
-        <p className="px-1 py-3 text-sm text-destructive" role="alert">{t('mapping_load_failed')}</p>
+        <LoadError
+          title={t('mapping_load_failed')}
+          onRetry={() => {
+            setLoadFailed(false)
+            setLoading(true)
+            setLoadAttempt((n) => n + 1)
+          }}
+        />
       </SettingsGroup>
     )
   }
@@ -203,7 +219,7 @@ export function PaymentMethodMappingForm({
                     setMode(method, e.target.value as WebshopPaymentMethodPolicy['mode'])
                   }
                 }}
-                className="rounded-md border border-border bg-transparent px-3 py-[5px] text-[13px]"
+                className={cn(FIELD_CLASS, FIELD_LINE_CLASS, 'w-auto')}
                 aria-label={t('mapping_mode_aria', { method: title || method })}
               >
                 <option value="unmapped">{t('mapping_mode_unmapped')}</option>
@@ -225,7 +241,7 @@ export function PaymentMethodMappingForm({
                 <select
                   value={policy.voucher_series ?? COMPANY_SERIES}
                   onChange={(e) => setSeries(method, e.target.value === COMPANY_SERIES ? null : e.target.value)}
-                  className="rounded-md border border-border bg-transparent px-3 py-[5px] text-[13px]"
+                  className={cn(FIELD_CLASS, FIELD_LINE_CLASS, 'w-auto')}
                   aria-label={t('mapping_series_aria', { method: title || method })}
                 >
                   <option value={COMPANY_SERIES}>{t('mapping_series_company')}</option>
@@ -246,11 +262,12 @@ export function PaymentMethodMappingForm({
       <div className="flex items-center justify-between px-1 pt-3">
         <SettingsRowNote>{t('mapping_note')}</SettingsRowNote>
         {dirty && (
-          <Button onClick={save} disabled={!canWrite || saving || invalid} title={lockedTitle}>
+          <Button loading={saving} onClick={save} disabled={!canWrite || saving || invalid} title={lockedTitle}>
             {saving ? t('mapping_saving') : t('mapping_save')}
           </Button>
         )}
       </div>
+      <RowFailure className="px-1 pt-1 text-right">{failure}</RowFailure>
     </SettingsGroup>
   )
 }

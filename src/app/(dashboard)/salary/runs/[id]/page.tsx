@@ -37,6 +37,8 @@ import { getErrorMessage, type ErrorLocale } from '@/lib/errors/get-error-messag
 import { downloadFile, saveBlobToDisk } from '@/lib/browser/download-file'
 import { failureDescription } from '@/lib/browser/action-failure'
 import { AGIPanel } from '@/components/salary/AGIPanel'
+import { MarkAgiFiled, MARK_AGI_FILED_ID } from '@/components/salary/run/MarkAgiFiled'
+import { OwnerInterestRunStep } from '@/components/owner-debt/OwnerInterestRunStep'
 import { AgiWorkplaceNotice } from '@/components/salary/AgiWorkplaceNotice'
 import { PaymentFilePanel } from '@/components/salary/PaymentFilePanel'
 import {
@@ -85,6 +87,7 @@ import {
 } from '@/lib/salary/payslips/channel-options'
 import { payslipsComeFirst } from '@/lib/salary/payslips/send-first'
 import { payslipSendSummary } from '@/lib/salary/payslips/send-summary'
+import { SALARY_BANK_PAYMENT_LIVE_STATUSES } from '@/lib/salary/payment/in-bank-payment'
 import type { SalaryRunEmployee } from '@/types'
 
 /** Anchor of the AGI section, the target of a booked run's header action. */
@@ -111,6 +114,7 @@ export default function SalaryRunPage({ params }: { params: Promise<{ id: string
   const { toast } = useToast()
   const { canWrite } = useCanWrite()
   const t = useTranslations('salary_run')
+  const [markFiledOpen, setMarkFiledOpen] = useState(false)
   const tBank = useTranslations('salary_bank_payment')
   const tCommon = useTranslations('common')
   const tImport = useTranslations('pay_import')
@@ -161,6 +165,11 @@ export default function SalaryRunPage({ params }: { params: Promise<{ id: string
   // is live, keep the payment file away (it would pay the month twice).
   const bankPayments = useSalaryBankPayments(id, !!run && ['approved', 'paid', 'booked'].includes(run.status))
   const inBankPayment = bankPayments.live.length > 0
+  // A payment the server counts as paying the run (a draft does not): Ångra
+  // betald is not offered while one exists, as the server refuses it then.
+  const paidThroughBank = (bankPayments.orders ?? []).some((order) =>
+    (SALARY_BANK_PAYMENT_LIVE_STATUSES as readonly string[]).includes(order.status),
+  )
   const [payDialogOpen, setPayDialogOpen] = useState(false)
   // Skicka lönebesked's channel dialog, opened from the ⋯ menu or the step bar.
   const [payslipDialogOpen, setPayslipDialogOpen] = useState(false)
@@ -506,6 +515,20 @@ export default function SalaryRunPage({ params }: { params: Promise<{ id: string
     })
     if (!ok) return
     handleAction('unapprove')
+  }
+
+  // Take back Markera som betald (paid → approved). Marking paid posts and pays
+  // nothing, so only the person knows whether the money left: the confirm asks
+  // for that. The API refuses a run with a verifikat or a bank payment.
+  async function handleUnmarkPaid() {
+    const ok = await confirmAction({
+      title: t('confirm_unmark_paid_title'),
+      description: t('confirm_unmark_paid'),
+      confirmLabel: t('action_unmark_paid'),
+      variant: 'warning',
+    })
+    if (!ok) return
+    handleAction('unmark-paid')
   }
 
   async function handleDelete() {
@@ -1168,6 +1191,16 @@ export default function SalaryRunPage({ params }: { params: Promise<{ id: string
 
   // A booked run's next step is the AGI, filed in the section further down:
   // the header button takes the user there instead of the rail describing it.
+  function openMarkFiled() {
+    setMarkFiledOpen(true)
+    requestAnimationFrame(() => {
+      const el = document.getElementById(MARK_AGI_FILED_ID)
+      if (!el) return
+      const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      el.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'center' })
+    })
+  }
+
   function scrollToAgi() {
     const section = document.getElementById(AGI_SECTION_ID)
     if (!section) return
@@ -1275,8 +1308,12 @@ export default function SalaryRunPage({ params }: { params: Promise<{ id: string
           ? sendPayslipsStep ?? payStep
           : run.status === 'paid'
             ? { key: 'book', label: t('action_book'), onClick: handleBook }
-            : run.status === 'booked' && agiState !== 'signed'
-              ? { key: 'agi', label: t('action_submit_agi'), onClick: scrollToAgi }
+            : run.status === 'booked' && agiState !== 'signed' && !run.agi_period_mark?.marked
+              ? // The underlag is at Skatteverket: what is left happens there
+                // (signing), or it was filed some other way.
+                run.agi_period_mark && (agiState === 'awaiting_signing' || agiState === 'underlag_submitted')
+                ? { key: 'agi', label: t('action_mark_agi_filed'), onClick: openMarkFiled }
+                : { key: 'agi', label: t('action_submit_agi'), onClick: scrollToAgi }
               : null
   // Beside Skicka lönebesked, the pay as the bar's second button: it is open
   // from approval and never waits for the payslips.
@@ -1371,6 +1408,11 @@ export default function SalaryRunPage({ params }: { params: Promise<{ id: string
           readOnly={!canWrite}
           onChange={loadRun}
         />
+        {canWrite && run.agi_period_mark && (
+          <div className="mt-3">
+            <MarkAgiFiled mark={run.agi_period_mark} open={markFiledOpen} onOpenChange={setMarkFiledOpen} onDone={loadRun} />
+          </div>
+        )}
       </div>
       {run.agi_generated_at && (
         taxPaymentLoading ? (
@@ -1424,6 +1466,17 @@ export default function SalaryRunPage({ params }: { params: Promise<{ id: string
         onPreview={handlePreview}
         onRevert={() => handleAction('revert')}
         onUnapprove={handleUnapprove}
+        onUnmarkPaid={
+          run.status === 'paid' &&
+          !run.agi_submitted_at &&
+          !run.salary_entry_id &&
+          !run.avgifter_entry_id &&
+          !run.vacation_entry_id &&
+          bankPayments.orders !== null &&
+          !paidThroughBank
+            ? handleUnmarkPaid
+            : null
+        }
         payslipChannels={payslipChannels}
         onSendPayslips={(channel) => void handleSendPayslips(channel)}
         onStartPayslipSend={startPayslipSend}
@@ -1457,6 +1510,12 @@ export default function SalaryRunPage({ params }: { params: Promise<{ id: string
           approved run, the AGI and the tax payment of a booked one. Paid, the
           payment keeps its place further down as the run's record. */}
       {payIsCurrent && payPanels}
+      {/* With Ägarskuld on: the owner's kontoförd ränta credited on the
+          payment date, booked once the run is approved and before its AGI,
+          which declares the interest's skatteavdrag with the pay. */}
+      {(run.status === 'approved' || run.status === 'paid' || run.status === 'booked') && (
+        <OwnerInterestRunStep paymentDate={run.payment_date} readOnly={!canWrite} onBooked={loadRun} />
+      )}
       {filingPanels}
 
       <RunEmployeesTable
@@ -1574,7 +1633,7 @@ export default function SalaryRunPage({ params }: { params: Promise<{ id: string
             </div>
           )}
           <DialogFooter>
-            <Button variant="outline" onClick={() => setApproveOverride(null)} disabled={actionLoading === 'approve'}>
+            <Button variant="ghost" onClick={() => setApproveOverride(null)} disabled={actionLoading === 'approve'}>
               {t('approve_override_cancel')}
             </Button>
             <Button onClick={() => doApprove(true)} loading={actionLoading === 'approve'}>

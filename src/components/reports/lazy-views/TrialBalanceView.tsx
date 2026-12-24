@@ -1,6 +1,7 @@
 'use client'
 
 import React, { useState } from 'react'
+import { useTranslations } from 'next-intl'
 import dynamic from 'next/dynamic'
 import Link from 'next/link'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -8,6 +9,7 @@ import { Badge } from '@/components/ui/badge'
 import { ChartCardSkeleton } from '@/components/reports/ChartCardSkeleton'
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { AccountNumber } from '@/components/ui/account-number'
+import { TOTAL_TD_CLASS, VTD_CLASS, VTH_CLASS } from '@/components/ui/dry-table'
 import { ReportExportMenu } from '@/components/reports/ReportExportMenu'
 import { KPIFreshness } from '@/components/kpi/KPIFreshness'
 import { accountDrilldownClick, type AccountDrilldown } from '@/components/reports/drilldown-click'
@@ -20,7 +22,7 @@ import {
 } from '@/components/reports/report-view-shared'
 import type { DateRangeValue } from '@/components/common/ReportDateRange'
 import { useReportData } from '@/lib/hooks/use-report-data'
-import { formatAmount } from '@/lib/utils'
+import { cn, formatAmount } from '@/lib/utils'
 import { roundOre } from '@/lib/money'
 import type { ReportSourceLine, ReportSourceFetcher } from '@/lib/reports/source-lines'
 import type { TrialBalanceRow } from '@/types'
@@ -45,13 +47,14 @@ export default function TrialBalanceView({
   // The date range inside the räkenskapsår, as every other ranged report:
   // IB is the balance the day before fromDate, Förändring the activity in
   // the range, UB the balance at toDate.
+  const t = useTranslations('reports')
   const reportQs = reportQuery(periodId, dateRange)
   const { data, dataStatus, loading, error, refetch } = useReportData<{
     rows: TrialBalanceRow[]
     totalDebit: number
     totalCredit: number
     isBalanced: boolean
-  }>(`/api/reports/trial-balance?${reportQs}`, 'Kunde inte hämta saldobalans')
+  }>(`/api/reports/trial-balance?${reportQs}`, t('tb_load_failed'))
   const [viewMode, setViewMode] = useState<'simplified' | 'detailed'>('simplified')
 
   if (loading) {
@@ -65,8 +68,8 @@ export default function TrialBalanceView({
   if (!data || data.rows.length === 0) {
     return (
       <ReportEmptyState
-        title="Inga verifikationer i perioden"
-        description="Välj ett annat räkenskapsår eller datumintervall."
+        title={t('tb_empty_title')}
+        description={t('tb_empty_description')}
       />
     )
   }
@@ -102,20 +105,20 @@ export default function TrialBalanceView({
       <Card>
         <CardHeader>
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <CardTitle>Saldobalans</CardTitle>
+            <CardTitle>{t('name_trial_balance')}</CardTitle>
             <div className="flex items-center gap-3">
               <SegmentedControl
                 value={viewMode}
                 onChange={setViewMode}
                 options={[
-                  { value: 'simplified', label: 'Förenklad' },
-                  { value: 'detailed', label: 'Detaljerad' },
+                  { value: 'simplified', label: t('tb_view_simplified') },
+                  { value: 'detailed', label: t('tb_view_detailed') },
                 ]}
               />
               {data.isBalanced ? (
-                <span className="text-sm text-muted-foreground">Balanserad</span>
+                <span className="text-sm text-muted-foreground">{t('tb_balanced')}</span>
               ) : (
-                <Badge variant="destructive">Ej balanserad</Badge>
+                <Badge variant="destructive">{t('tb_unbalanced')}</Badge>
               )}
             </div>
           </div>
@@ -124,14 +127,14 @@ export default function TrialBalanceView({
           <div className="overflow-x-auto -mx-2 px-2">
             {viewMode === 'simplified' ? (
               <table className="w-full text-sm tabular-nums min-w-[500px]">
-                <thead className="[&_th]:font-medium [&_th]:text-xs [&_th]:tracking-wider [&_th]:text-muted-foreground">
-                  <tr className="border-b text-left">
-                    <th className="py-2 w-8"></th>
-                    <th className="py-2 w-20">Konto</th>
-                    <th className="py-2">Namn</th>
-                    <th className="py-2 w-32 text-right">Ingående saldo</th>
-                    <th className="py-2 w-32 text-right">Förändring</th>
-                    <th className="py-2 w-32 text-right">Utgående saldo</th>
+                <thead>
+                  <tr>
+                    <th className={cn(VTH_CLASS, 'w-8')}></th>
+                    <th className={cn(VTH_CLASS, 'w-20')}>{t('tb_col_account')}</th>
+                    <th className={VTH_CLASS}>{t('tb_col_name')}</th>
+                    <th className={cn(VTH_CLASS, 'w-32 text-right')}>{t('tb_col_opening')}</th>
+                    <th className={cn(VTH_CLASS, 'w-32 text-right')}>{t('tb_col_change')}</th>
+                    <th className={cn(VTH_CLASS, 'w-32 pr-0 text-right')}>{t('tb_col_closing')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -150,15 +153,15 @@ export default function TrialBalanceView({
               </table>
             ) : (
               <table className="w-full text-sm tabular-nums min-w-[600px]">
-                <thead className="[&_th]:font-medium [&_th]:text-xs [&_th]:tracking-wider [&_th]:text-muted-foreground">
-                  <tr className="border-b text-left">
-                    <th className="py-2 w-8"></th>
-                    <th className="py-2 w-20">Konto</th>
-                    <th className="py-2">Namn</th>
-                    <th className="py-2 w-28 text-right">Period debet</th>
-                    <th className="py-2 w-28 text-right">Period kredit</th>
-                    <th className="py-2 w-28 text-right">Saldo debet</th>
-                    <th className="py-2 w-28 text-right">Saldo kredit</th>
+                <thead>
+                  <tr>
+                    <th className={cn(VTH_CLASS, 'w-8')}></th>
+                    <th className={cn(VTH_CLASS, 'w-20')}>{t('tb_col_account')}</th>
+                    <th className={VTH_CLASS}>{t('tb_col_name')}</th>
+                    <th className={cn(VTH_CLASS, 'w-28 text-right')}>{t('tb_col_period_debit')}</th>
+                    <th className={cn(VTH_CLASS, 'w-28 text-right')}>{t('tb_col_period_credit')}</th>
+                    <th className={cn(VTH_CLASS, 'w-28 text-right')}>{t('tb_col_balance_debit')}</th>
+                    <th className={cn(VTH_CLASS, 'w-28 pr-0 text-right')}>{t('tb_col_balance_credit')}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -173,19 +176,19 @@ export default function TrialBalanceView({
                   ))}
                 </tbody>
                 <tfoot>
-                  <tr className="font-semibold border-t-2">
-                    <td className="py-2"></td>
-                    <td colSpan={2} className="py-2">Summa</td>
-                    <td className="py-2 text-right">
+                  <tr>
+                    <td className={TOTAL_TD_CLASS}></td>
+                    <td colSpan={2} className={TOTAL_TD_CLASS}>{t('tb_total')}</td>
+                    <td className={cn(TOTAL_TD_CLASS, 'text-right')}>
                       {formatAmount(data.rows.reduce((s, r) => s + r.period_debit, 0))}
                     </td>
-                    <td className="py-2 text-right">
+                    <td className={cn(TOTAL_TD_CLASS, 'text-right')}>
                       {formatAmount(data.rows.reduce((s, r) => s + r.period_credit, 0))}
                     </td>
-                    <td className={`py-2 text-right ${data.isBalanced ? 'text-success' : 'text-destructive'}`}>
+                    <td className={cn(TOTAL_TD_CLASS, 'text-right', data.isBalanced ? 'text-success' : 'text-destructive')}>
                       {formatAmount(data.totalDebit)}
                     </td>
-                    <td className={`py-2 text-right ${data.isBalanced ? 'text-success' : 'text-destructive'}`}>
+                    <td className={cn(TOTAL_TD_CLASS, 'pr-0 text-right', data.isBalanced ? 'text-success' : 'text-destructive')}>
                       {formatAmount(data.totalCredit)}
                     </td>
                   </tr>
@@ -202,7 +205,12 @@ export default function TrialBalanceView({
 // Lazy fetcher for a TB account's source lines. Memoised at the row level so
 // repeated toggling never refetches. The lines are the row's Förändring: the
 // same date range as the report, so an expanded row adds up to its own cell.
-function makeTrialBalanceFetcher(accountNumber: string, periodId: string, dateRange: DateRangeValue): ReportSourceFetcher {
+function makeTrialBalanceFetcher(
+  accountNumber: string,
+  periodId: string,
+  dateRange: DateRangeValue,
+  failedText: string,
+): ReportSourceFetcher {
   const params = new URLSearchParams({ fiscal_period_id: periodId })
   if (dateRange.fromDate) params.set('from_date', dateRange.fromDate)
   if (dateRange.toDate) params.set('to_date', dateRange.toDate)
@@ -211,7 +219,7 @@ function makeTrialBalanceFetcher(accountNumber: string, periodId: string, dateRa
       `/api/reports/trial-balance/account/${encodeURIComponent(accountNumber)}/sources?${params.toString()}`
     )
     const json = await res.json()
-    if (!res.ok) throw new Error(getErrorMessage(json, { fallback: 'Kunde inte hämta verifikat' }))
+    if (!res.ok) throw new Error(getErrorMessage(json, { fallback: failedText }))
     const lines: ReportSourceLine[] = json.data?.lines || []
     return { lines, next_cursor: json.data?.next_cursor ?? null }
   }
@@ -232,10 +240,12 @@ function TrialBalanceSimplifiedRow({
   getNetBalance: (row: TrialBalanceRow, type: 'opening' | 'period' | 'closing') => number
   formatSigned: (amount: number) => string
 }) {
+  const t = useTranslations('reports')
   const { fromDate, toDate } = dateRange
+  const failedText = t('tb_lines_failed')
   const fetcher = React.useMemo(
-    () => makeTrialBalanceFetcher(row.account_number, periodId, { fromDate, toDate }),
-    [row.account_number, periodId, fromDate, toDate]
+    () => makeTrialBalanceFetcher(row.account_number, periodId, { fromDate, toDate }, failedText),
+    [row.account_number, periodId, fromDate, toDate, failedText]
   )
   const { toggle, panel } = useReportRowExpansion(fetcher, `tb-${row.account_number}`)
 
@@ -245,29 +255,29 @@ function TrialBalanceSimplifiedRow({
 
   return (
     <>
-      <tr className="border-b last:border-0 hover:bg-secondary/35 transition-colors">
-        <td className="py-2" onClick={(e) => e.stopPropagation()}>
+      <tr className="hover:bg-secondary/35 transition-colors">
+        <td className={VTD_CLASS} onClick={(e) => e.stopPropagation()}>
           {toggle}
         </td>
         <td
-          className="py-2 cursor-pointer"
+          className={cn(VTD_CLASS, 'cursor-pointer')}
           onClick={accountDrilldownClick(drilldown, row.account_number)}
         >
           <AccountNumber number={row.account_number} name={row.account_name} />
         </td>
         <td
-          className="py-2 cursor-pointer"
+          className={cn(VTD_CLASS, 'cursor-pointer')}
           onClick={accountDrilldownClick(drilldown, row.account_number)}
         >
           <Link href={drilldown.href(row.account_number)} className="block">{row.account_name}</Link>
         </td>
-        <td className={`py-2 text-right tabular-nums ${ob < 0 ? 'text-destructive' : ''}`}>
+        <td className={cn(VTD_CLASS, 'text-right tabular-nums', ob < 0 ? 'text-destructive' : '')}>
           {formatSigned(ob)}
         </td>
-        <td className={`py-2 text-right tabular-nums ${ch < 0 ? 'text-destructive' : ''}`}>
+        <td className={cn(VTD_CLASS, 'text-right tabular-nums', ch < 0 ? 'text-destructive' : '')}>
           {formatSigned(ch)}
         </td>
-        <td className={`py-2 text-right tabular-nums font-medium ${cb < 0 ? 'text-destructive' : ''}`}>
+        <td className={cn(VTD_CLASS, 'pr-0 text-right tabular-nums font-medium', cb < 0 ? 'text-destructive' : '')}>
           {formatSigned(cb)}
         </td>
       </tr>
@@ -287,41 +297,43 @@ function TrialBalanceDetailedRow({
   dateRange: DateRangeValue
   drilldown: AccountDrilldown
 }) {
+  const t = useTranslations('reports')
   const { fromDate, toDate } = dateRange
+  const failedText = t('tb_lines_failed')
   const fetcher = React.useMemo(
-    () => makeTrialBalanceFetcher(row.account_number, periodId, { fromDate, toDate }),
-    [row.account_number, periodId, fromDate, toDate]
+    () => makeTrialBalanceFetcher(row.account_number, periodId, { fromDate, toDate }, failedText),
+    [row.account_number, periodId, fromDate, toDate, failedText]
   )
   const { toggle, panel } = useReportRowExpansion(fetcher, `tb-det-${row.account_number}`)
 
   return (
     <>
-      <tr className="border-b last:border-0 hover:bg-secondary/35 transition-colors">
-        <td className="py-2" onClick={(e) => e.stopPropagation()}>
+      <tr className="hover:bg-secondary/35 transition-colors">
+        <td className={VTD_CLASS} onClick={(e) => e.stopPropagation()}>
           {toggle}
         </td>
         <td
-          className="py-2 cursor-pointer"
+          className={cn(VTD_CLASS, 'cursor-pointer')}
           onClick={accountDrilldownClick(drilldown, row.account_number)}
         >
           <AccountNumber number={row.account_number} name={row.account_name} />
         </td>
         <td
-          className="py-2 cursor-pointer"
+          className={cn(VTD_CLASS, 'cursor-pointer')}
           onClick={accountDrilldownClick(drilldown, row.account_number)}
         >
           <Link href={drilldown.href(row.account_number)} className="block">{row.account_name}</Link>
         </td>
-        <td className="py-2 text-right">
+        <td className={cn(VTD_CLASS, 'text-right')}>
           {row.period_debit > 0 ? formatAmount(row.period_debit) : ''}
         </td>
-        <td className="py-2 text-right">
+        <td className={cn(VTD_CLASS, 'text-right')}>
           {row.period_credit > 0 ? formatAmount(row.period_credit) : ''}
         </td>
-        <td className="py-2 text-right">
+        <td className={cn(VTD_CLASS, 'text-right')}>
           {row.closing_debit > 0 ? formatAmount(row.closing_debit) : ''}
         </td>
-        <td className="py-2 text-right">
+        <td className={cn(VTD_CLASS, 'pr-0 text-right')}>
           {row.closing_credit > 0 ? formatAmount(row.closing_credit) : ''}
         </td>
       </tr>

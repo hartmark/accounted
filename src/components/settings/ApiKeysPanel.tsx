@@ -7,20 +7,12 @@ import { useViewerLock } from '@/components/ui/viewer-lock'
 import { QUIET_LINK_CLASS } from '@/components/ui/dry-table'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+import { DialogFailure, useDialogFailure } from '@/components/ui/dialog'
 import { SlideOver, SlideOverBody, SlideOverContent, SlideOverFooter, SlideOverHeader } from '@/components/ui/slide-over'
 import { Checkbox } from '@/components/ui/checkbox'
 import { DestructiveConfirmDialog, useDestructiveConfirm } from '@/components/ui/destructive-confirm-dialog'
-import { useToast } from '@/components/ui/use-toast'
 import { SettingsRow, SettingsRowEnd } from '@/components/settings/SettingsRows'
-import { CopyBlock } from '@/components/settings/CopyBlock'
+import { NewApiKeyDialog } from '@/components/settings/NewApiKeyDialog'
 import {
   CompanyPickerList,
   orderedSelection,
@@ -137,13 +129,12 @@ export function ApiKeysPanel({
 }) {
   const t = useTranslations('settings_api_keys')
   const errorLocale = useLocale() as ErrorLocale
-  const { toast } = useToast()
   const { canWrite, lockedTitle } = useViewerLock()
   const { dialogProps: sodDialogProps, confirm: confirmSod } = useDestructiveConfirm()
 
   const [isCreating, setIsCreating] = useState(false)
   const [showCreateDialog, setShowCreateDialog] = useState(false)
-  const [showKeyDialog, setShowKeyDialog] = useState(false)
+  const [createFailure, setCreateFailure] = useDialogFailure(showCreateDialog)
   const [newKeyName, setNewKeyName] = useState('')
   // 'live' by default: this is the general MCP-key surface and the dominant case
   // is a key for the user's real company. 'test' is an explicit opt-in: a
@@ -196,6 +187,7 @@ export function ApiKeysPanel({
   const PRESETS: ScopePreset[] = ['all', 'read_only', 'none']
 
   async function handleCreate() {
+    setCreateFailure(null)
     // SoD: require an explicit, auditable acknowledgement before minting a key
     // that can both stage and approve postings.
     if (hasSodConflict) {
@@ -237,19 +229,18 @@ export function ApiKeysPanel({
         // envelope: render the message string, never the object (a React child
         // must be a string, not { code, message, ... }).
         const message = getErrorMessage(json, { locale: errorLocale, fallback: t('toast_create_failed') })
-        toast({ title: message, variant: 'destructive' })
+        setCreateFailure(message)
         return
       }
 
       setNewKeyValue(json.data.key)
       setShowCreateDialog(false)
-      setShowKeyDialog(true)
       setNewKeyName('')
       setNewKeyMode('live')
       setNewKeyScopes(new Set(ALL_SCOPES))
       onCreated()
     } catch {
-      toast({ title: t('toast_create_failed'), variant: 'destructive' })
+      setCreateFailure(t('toast_create_failed'))
     } finally {
       setIsCreating(false)
     }
@@ -272,7 +263,7 @@ export function ApiKeysPanel({
             disabled={!canWrite || keyCount >= MAX_KEYS}
             title={lockedTitle}
           >
-            <PlusIcon className="h-3.5 w-3.5" />
+            <PlusIcon className="h-4 w-4" />
             {t('create_key')}
           </Button>
         </SettingsRowEnd>
@@ -400,6 +391,7 @@ export function ApiKeysPanel({
           </div>
           </SlideOverBody>
           <SlideOverFooter>
+            {createFailure && <DialogFailure>{createFailure}</DialogFailure>}
             <Button variant="ghost" onClick={() => setShowCreateDialog(false)}>
               {t('cancel')}
             </Button>
@@ -416,31 +408,7 @@ export function ApiKeysPanel({
 
       <DestructiveConfirmDialog {...sodDialogProps} />
 
-      {/* Show key once dialog */}
-      <Dialog open={showKeyDialog} onOpenChange={(open) => {
-        if (!open) {
-          setNewKeyValue('')
-        }
-        setShowKeyDialog(open)
-      }}>
-        <DialogContent>
-          <DialogHeader>
-            <DialogTitle>{t('new_key_dialog_title')}</DialogTitle>
-            <DialogDescription>
-              {t('new_key_dialog_description')}
-            </DialogDescription>
-          </DialogHeader>
-          <CopyBlock text={newKeyValue} copyAriaLabel={t('copy_aria')} />
-          <DialogFooter>
-            <Button onClick={() => {
-              setShowKeyDialog(false)
-              setNewKeyValue('')
-            }}>
-              {t('done')}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <NewApiKeyDialog value={newKeyValue} onClose={() => setNewKeyValue('')} />
     </>
   )
 }

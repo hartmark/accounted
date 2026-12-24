@@ -68,6 +68,10 @@ const REFUSED_ON_PURPOSE: Record<string, string> = {
     'Bank payments are refused for sandbox companies (isSandboxCompany in lib/salary/payment/pay-via-bank.ts, and create_salary_payment_orders itself); a row means a bank saw the instruction',
   'payment_orders.supplier_invoice_id':
     'Bank payments are refused for sandbox companies (isSandboxCompany in lib/payments/orders/prepare.ts, and create_payment_orders itself); a row means a bank saw the instruction',
+  'payment_orders.matched_credit_transaction_id':
+    'Northmill payments are refused for sandbox companies (create_payment_orders, and create_northmill_transfer_order in 20261212110000); a row means a bank saw the instruction',
+  'payment_order_native_bindings.company_id':
+    'binds a Northmill payment order to its bank session; Northmill payments are refused for sandbox companies (20261212110000), so a row means a bank saw the instruction',
   'payment_orders.supplier_invoice_payment_id':
     'Bank payments are refused for sandbox companies (isSandboxCompany in lib/payments/orders/prepare.ts, and create_payment_orders itself); a row means a bank saw the instruction',
   'peppol_deliveries.company_id':
@@ -124,6 +128,8 @@ const CONDITIONAL_DELETE_GUARDS: Record<string, string> = {
   guard_bank_provider_session_claim: 'takes the bank session lock; raises only on a started revocation for INSERT/UPDATE',
   expense_claim_bank_payment_hold:
     'refuses only a claim a live expense_payout payment order holds; a sandbox company holds no payment order (the service refuses it)',
+  unmatch_native_transfer_bank_leg:
+    'never refuses: it clears the match of a Northmill transfer whose bank row goes and returns OLD; a sandbox company holds no Northmill order (create_northmill_transfer_order refuses it)',
   unsettle_payment_order_on_supplier_payment_delete:
     'never refuses: it clears the settlement of the order the deleted row settled and returns OLD; a sandbox company holds no payment order',
   block_document_deletion:
@@ -131,6 +137,8 @@ const CONDITIONAL_DELETE_GUARDS: Record<string, string> = {
   block_sent_invoice_document_deletion:
     'only while a sent invoice_deliveries row points at the PDF; the teardown deletes deliveries first',
   remove_team_member_from_companies: 'never raises',
+  byra_time_entries_guard:
+    'refuses only hours in a locked week of a byrå team that exists; a client company that goes leaves them by ON DELETE SET NULL (an update the guard lets through), and a team takes its own along (both in byra-time-register.pg.test.ts)',
   salary_run_employees_while_open:
     'only for a request naming an x-accounted-salary-run-open or x-accounted-salary-save hold (a salary door, a calculation); the teardown names none',
   salary_line_items_while_open:

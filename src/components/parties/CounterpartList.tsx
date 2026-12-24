@@ -7,6 +7,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu'
 import { HOVER_REVEAL_CLASS, TD_CLASS, TH_CLASS } from '@/components/ui/dry-table'
+import { RowFailure } from '@/components/ui/row-failure'
 import type { CounterpartRow } from '@/lib/parties/list'
 import type { PartyRole } from '@/lib/parties/register'
 import { cn, formatCurrency, formatDate } from '@/lib/utils'
@@ -46,6 +47,7 @@ export function CounterpartList({
   onMerge,
   onPromote,
   onDismiss,
+  failureFor,
 }: {
   rows: CounterpartRow[]
   locale: string
@@ -56,6 +58,8 @@ export function CounterpartList({
   onMerge: (row: CounterpartRow) => void
   onPromote: (row: CounterpartRow, roles: PartyRole[]) => void
   onDismiss: (row: CounterpartRow) => void
+  /** Why the last action from this row's menu failed: one red line under the row. */
+  failureFor?: (rowId: string) => string | null
 }) {
   const t = useTranslations('parties')
   const confirmedCount = rows.filter((r) => r.status === 'confirmed').length
@@ -120,7 +124,7 @@ export function CounterpartList({
                   <div className="flex min-w-0 items-center gap-2">
                     <BrandMark name={row.name} className="shrink-0" />
                     {row.partyId ? (
-                      <button type="button" className="min-w-0 truncate text-left text-foreground hover:underline underline-offset-4" onClick={() => onOpen(row)}>
+                      <button type="button" className="min-w-0 truncate text-left text-foreground hover:underline underline-offset-[3px]" onClick={() => onOpen(row)}>
                         {row.name}
                       </button>
                     ) : (
@@ -173,6 +177,13 @@ export function CounterpartList({
                   ) : null}
                 </td>
               </tr>
+              {failureFor?.(row.id) && (
+                <tr>
+                  <td colSpan={7} className="px-2 pb-2">
+                    <RowFailure>{failureFor(row.id)}</RowFailure>
+                  </td>
+                </tr>
+              )}
               </Fragment>
             )
           })}

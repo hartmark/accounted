@@ -267,6 +267,8 @@ export interface UserUiState {
   tx_columns?: { hidden?: string[] }
   // Leverantörsfakturor's extra columns switched on (lib/supplier-invoices/list-columns).
   si_columns?: { shown?: string[] }
+  // Kundfakturor's extra columns switched on: 'invoice_date' (app/(dashboard)/invoices/page).
+  ci_columns?: { shown?: string[] }
   // Kom igång steps this user chose to skip, keyed per company
   // (companyId -> step ids, lib/onboarding/checklist SKIPPABLE_SETUP_STEPS).
   setup_skipped?: Record<string, string[]>
@@ -284,6 +286,10 @@ export interface UserUiState {
   // keyed per company (companyId -> ISO timestamp, lib/questions/consent).
   // Hides the ask for this person only; the company's answer is not touched.
   agent_questions_not_now?: Record<string, string>
+  // The move whose receipt this user closed on Hem, keyed per company
+  // (companyId -> ISO timestamp of that move, lib/providers/move-receipt.ts):
+  // it is shown again only when something newer has been moved.
+  move_receipt_closed?: Record<string, string>
   // When this user answered Hem's offer of a weekly run, scheduled or not now,
   // keyed per company (companyId -> ISO timestamp, lib/worklist/hem-step).
   weekly_run_answered?: Record<string, string>
@@ -303,6 +309,10 @@ export interface UserUiState {
   // per company (companyId -> ISO timestamp, lib/kallor/sources.ts
   // kallorSuggestion).
   kallor_hint_closed?: Record<string, string>
+  // When this user put off Hitta's line that offers to connect the mail
+  // ("Inte nu"), keyed per company (companyId -> ISO timestamp,
+  // components/decision-inbox/HittaMailLine.tsx).
+  hitta_mail_hint_closed?: Record<string, string>
   // When this user closed the Inkorg's line about the pages it took in (Att
   // bokföra, Att godkänna, Frågor; lib/worklist/inkorg-moved.ts): ISO
   // timestamp. Per user, not per company: it is the menu that changed.
@@ -888,6 +898,10 @@ export interface CompanySettings {
   // PDF (default false). Optional in TS: absent on a row read before the
   // column's migration, which sends the full email.
   invoice_email_simple?: boolean
+  // The company logo (logo_url) under the invoice email's sign-off (default
+  // false). Optional in TS: absent on a row read before the column's
+  // migration, which shows no logo.
+  invoice_email_show_logo?: boolean
   // Fixed invoice-email recipients. null and [] both mean no fixed copies
   // (the company-email fallback ended with migration 20260914110000).
   invoice_email_cc_addresses?: string[] | null
@@ -3908,7 +3922,11 @@ export interface InboxChannelContext {
   /** Set by lib/stripe/billing-invoice-inbox.ts: Accounted's own paid subscription invoice, by Stripe's id and number. */
   stripe_invoice_id?: string | null
   stripe_invoice_number?: string | null
-  /** Set by lib/receipt-hunt/ingest.ts: which mailbox the receipt came out of. */
+  /**
+   * Which connected mailbox the document came out of, by its address: set by
+   * lib/receipt-hunt/ingest.ts and by the mailbox reader's door
+   * (lib/intake/received-mail.ts ReceivedMailDoor.mailbox).
+   */
   mail_mailbox?: string | null
   mail_provider?: 'gmail' | 'microsoft' | null
   mail_subject?: string | null
@@ -5672,6 +5690,14 @@ export interface InvoiceExtractionResult {
   // (lib/documents/inbox-kind.ts), which stops counting it once a person
   // names a seller or types the document.
   sellerIsOwnCompany?: boolean
+  // The party the document is addressed to (Kund, Fakturamottagare, Bill to),
+  // as read; null or absent when it names none or was read before this.
+  buyer?: { name: string | null; orgNumber: string | null; vatNumber: string | null } | null
+  // Set by the reader (never the model) when that buyer is provably another
+  // company: its organisationsnummer or VAT number is not the receiving
+  // company's (markBuyerElsewhere). Read through addressedElsewhere
+  // (lib/inkorg/decision.ts), which asks before anything is booked from it.
+  buyerIsOtherCompany?: boolean
   // On such a reading: whether it was read as a credit note before it became
   // the company's own (ownSalesReading), which documentKind 'other' no longer
   // says. Read through ownInvoiceIsCredit and ownInvoiceIsSale. Absent on

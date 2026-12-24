@@ -9,6 +9,7 @@ import { LoadError } from '@/components/ui/empty-state'
 import { AttnLine } from '@/components/ui/attn-line'
 import { useToast } from '@/components/ui/use-toast'
 import { DestructiveConfirmDialog } from '@/components/ui/destructive-confirm-dialog'
+import { useDialogFailure } from '@/components/ui/dialog'
 import { MigrationRestartOffer } from '@/components/import/MigrationRestartOffer'
 import { TH_CLASS, TD_CLASS } from '@/components/ui/dry-table'
 import { getErrorMessage } from '@/lib/errors/get-error-message'
@@ -75,6 +76,7 @@ export default function SIEImportHistory() {
   const [rows, setRows] = useState<SIEImportListRow[] | null>(null)
   const [loadFailed, setLoadFailed] = useState(false)
   const [pendingUndo, setPendingUndo] = useState<SIEImportListRow | null>(null)
+  const [undoFailure, setUndoFailure] = useDialogFailure(pendingUndo !== null)
   const [reviewImport, setReviewImport] = useState<SIEImportListRow | null>(null)
   const [offset, setOffset] = useState(0)
   const [total, setTotal] = useState(0)
@@ -119,19 +121,17 @@ export default function SIEImportHistory() {
   }, [fetchImports])
 
   // The route acknowledges the durable undo job; history polls its progress.
-  const handleUndoConfirm = useCallback(async () => {
+  // Answers false when the undo failed: the confirm stays open and says why (failure).
+  const handleUndoConfirm = useCallback(async (): Promise<boolean | void> => {
     if (!pendingUndo) return
+    setUndoFailure(null)
     try {
       const res = await fetch(`/api/import/sie/${pendingUndo.id}/undo`, { method: 'DELETE' })
       const data = await res.json()
 
       if (!res.ok) {
-        toast({
-          title: t('sie_history_undo_failed'),
-          description: getErrorMessage(data),
-          variant: 'destructive',
-        })
-        return
+        setUndoFailure(`${t('sie_history_undo_failed')}: ${getErrorMessage(data)}`)
+        return false
       }
       announceSIEHoldsChanged()
 
@@ -141,13 +141,10 @@ export default function SIEImportHistory() {
       })
       await fetchImports()
     } catch (err) {
-      toast({
-        title: t('sie_history_undo_failed'),
-        description: getErrorMessage(err),
-        variant: 'destructive',
-      })
+      setUndoFailure(`${t('sie_history_undo_failed')}: ${getErrorMessage(err)}`)
+      return false
     }
-  }, [pendingUndo, fetchImports, t, toast])
+  }, [pendingUndo, fetchImports, setUndoFailure, t, toast])
 
   const fiscalYearLabel = (row: SIEImportListRow): string => {
     if (row.fiscal_year_start && row.fiscal_year_end) {
@@ -215,7 +212,7 @@ export default function SIEImportHistory() {
                 <td className={TD_CLASS}>{row.repair_outcome === 'stopped' ? t('sie_job.repairStopped') : row.removed_at ? t('sie_job.removed') : row.job_state ? t(`sie_job.states.${row.job_state}`) : statusCell(row.status)}</td>
                 <td className={cn(TD_CLASS, 'text-right')}>
                   {row.job_state && !['completed','undone','failed'].includes(row.job_state) && (
-                    <Link className="text-primary underline underline-offset-4" href={`/import?mode=sie&job=${row.id}`}>{t('sie_job.open')}</Link>
+                    <Link className="text-primary underline underline-offset-[3px]" href={`/import?mode=sie&job=${row.id}`}>{t('sie_job.open')}</Link>
                   )}
                   {row.job_state === 'completed' && row.job_kind !== 'duplicate_repair' && (
                     <Button
@@ -272,6 +269,7 @@ export default function SIEImportHistory() {
         description={confirmDescription}
         confirmLabel={t('sie_history_undo_confirm_label')}
         onConfirm={handleUndoConfirm}
+        failure={undoFailure}
       >
         <MigrationRestartOffer />
       </DestructiveConfirmDialog>

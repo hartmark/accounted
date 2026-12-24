@@ -42,7 +42,7 @@ import {
   SettingsRowNote,
   SettingsSectionHeader,
 } from '@/components/settings/SettingsRows'
-import { useCompany } from '@/contexts/CompanyContext'
+import { useCompany, useDecisionInboxEnabled } from '@/contexts/CompanyContext'
 import { ENABLED_EXTENSION_IDS } from '@/lib/extensions/_generated/enabled-extensions'
 import { createClient } from '@/lib/supabase/client'
 import { fetchPaymentsAvailability } from '@/components/payments/payments-client'
@@ -51,6 +51,7 @@ import { isSelfHosted } from '@/lib/env/public-flags'
 import { skvConnectionState, type SkvStatusLike } from '@/lib/notices/predicates'
 import { WAYS_IN_HREF } from '@/lib/navigation/settings-sections'
 import { firstSentence } from '@/lib/settings/first-sentence'
+import { paymentFeedLabel } from '@/lib/webshop-orders/payment-feeds/provider-label'
 
 /**
  * A provider's square mark filling the tile: the collections provider's from
@@ -119,6 +120,10 @@ export function ConnectionsSettingsContent() {
   const tNav = useTranslations('settings_nav')
   const tIntro = useTranslations('settings_intro')
   const { company, isSandbox, role, entitlementState } = useCompany()
+  // Where the decision inbox is on, Källor holds every source, the payment providers and shops included:
+  // those are named there once, and here only as its row. The row opens Källor here, under Inställningar:
+  // opened from Att göra it is the page there, opened from here it stays here.
+  const kallorHoldsAll = useDecisionInboxEnabled()
   const companyId = company?.id ?? null
   // A switch starts on the account type the Enable Banking row read under (a sole trader's private one).
   const soleTrader = company ? usesPersonnummerAsOrgNumber(company.entity_type) : false
@@ -168,7 +173,9 @@ export function ConnectionsSettingsContent() {
   // A nudge arrives with ?bank_connect_switch=<id> (the Att göra row, the
   // notice line, the campaign mails): once the rows and the campaign have
   // loaded, open Koppla banken in switch mode for that Enable Banking row,
-  // once, and drop the param. An id no live row carries opens nothing.
+  // once, and drop the param. An id no live row carries opens nothing and
+  // stays (several banks wait, or this one is switched already): without a
+  // query the address opens Källor, also when this page is reloaded.
   const searchParams = useSearchParams()
   const openBankFlow = bankFlow.open
   const switchId = searchParams.get(SWITCH_DEEP_LINK_PARAM)
@@ -179,9 +186,10 @@ export function ConnectionsSettingsContent() {
   useEffect(() => {
     if (!opAvailable || !switchId || switchHandled.current || !rowsLoaded || !campaignLoaded) return
     const row = enableBankingRows.find((r) => r.id === switchId)
+    if (!row) return
     const timer = setTimeout(() => {
       switchHandled.current = true
-      if (row) openBankFlow('switch', { bank: { bic: '', name: row.bank_name ?? '' }, replaceConnectionId: row.id, context: replacedAccountContext(row, soleTrader), deadline: switchDeadline })
+      openBankFlow('switch', { bank: { bic: '', name: row.bank_name ?? '' }, replaceConnectionId: row.id, context: replacedAccountContext(row, soleTrader), deadline: switchDeadline })
       const url = new URL(window.location.href)
       url.searchParams.delete(SWITCH_DEEP_LINK_PARAM)
       window.history.replaceState(window.history.state, '', url.pathname + url.search)
@@ -631,20 +639,21 @@ export function ConnectionsSettingsContent() {
       ) : null}
 
       {/* Every way underlag comes in is a tile on Källor (components/kallor/KallorGallery): named once, here as one row. */}
-      <SettingsGroup label={t('group_documents')}>
+      <SettingsGroup label={t(kallorHoldsAll ? 'group_sources' : 'group_documents')}>
         {row({
           logo: <InboxArrowDownIcon className="h-4 w-4 text-foreground" aria-hidden="true" />,
           name: t('sources'),
-          help: t('sources_help'),
+          help: t(kallorHoldsAll ? 'sources_help_all' : 'sources_help'),
           href: WAYS_IN_HREF,
           connected: null,
         })}
       </SettingsGroup>
 
-      {!isSandbox || hasStripe || hasShopify || hasWooCommerce || nyehandel.configured || hasZettle || showCollections ? (
-        <SettingsGroup label={t('group_payments_shop')}>
+      {(kallorHoldsAll ? showCollections : !isSandbox || hasStripe || hasShopify || hasWooCommerce || nyehandel.configured || hasZettle || showCollections) ? (
+        <SettingsGroup label={t(kallorHoldsAll ? 'group_payments' : 'group_payments_shop')}>
           {/* Kassasystem: core, not an extension (provider code runs in the Connect service). */}
           {!isSandbox &&
+            !kallorHoldsAll &&
             row({
               logo: <BuildingStorefrontIcon className="h-4 w-4 text-muted-foreground" aria-hidden="true" />,
               name: t('pos'),
@@ -656,6 +665,7 @@ export function ConnectionsSettingsContent() {
             })}
           {/* Kortköp: core, not an extension (provider code lives in Accounted Connect). */}
           {!isSandbox &&
+            !kallorHoldsAll &&
             (spendOffered || (status?.spend && status.spend !== 'unknown')) &&
             row({
               logo: <CreditCardIcon className="h-4 w-4 text-muted-foreground" aria-hidden="true" />,
@@ -674,13 +684,14 @@ export function ConnectionsSettingsContent() {
             })}
           {/* Betaltjänster: core, not an extension (provider code lives in Accounted Connect). */}
           {!isSandbox &&
+            !kallorHoldsAll &&
             (paymentFeedsOffered.length > 0 || (status?.paymentFeeds && status.paymentFeeds !== 'unknown')) &&
             row({
               logo: <PaymentProviderMark name={paymentFeedsMarkName} />,
               name: t('payment_feeds'),
               help:
                 paymentFeedsOffered.length > 0
-                  ? t('payment_feeds_help_named', { providers: new Intl.ListFormat(locale, { type: 'conjunction' }).format(paymentFeedsOffered) })
+                  ? t('payment_feeds_help_named', { providers: new Intl.ListFormat(locale, { type: 'conjunction' }).format(paymentFeedsOffered.map(paymentFeedLabel)) })
                   : t('payment_feeds_help'),
               state:
                 status?.paymentFeeds && status.paymentFeeds !== 'unknown'
@@ -718,6 +729,7 @@ export function ConnectionsSettingsContent() {
                 collections?.connection?.health === 'action_required',
             })}
           {hasStripe &&
+            !kallorHoldsAll &&
             row({
               logo: <ImgLogo src="/logos/banks/stripe.png" />,
               name: t('stripe'),
@@ -726,6 +738,7 @@ export function ConnectionsSettingsContent() {
               connected: null,
             })}
           {hasShopify &&
+            !kallorHoldsAll &&
             row({
               logo: <ImgLogo src="/logos/shopify.svg" />,
               name: t('shopify'),
@@ -734,6 +747,7 @@ export function ConnectionsSettingsContent() {
               connected: null,
             })}
           {hasWooCommerce &&
+            !kallorHoldsAll &&
             row({
               logo: <ImgLogo src="/logos/woocommerce.svg" />,
               name: t('woocommerce'),
@@ -742,6 +756,7 @@ export function ConnectionsSettingsContent() {
               connected: null,
             })}
           {nyehandel.configured &&
+            !kallorHoldsAll &&
             row({
               logo: <ImgLogo src="/logos/nyehandel.png" />,
               name: t('nyehandel'),
@@ -750,6 +765,7 @@ export function ConnectionsSettingsContent() {
               connected: nyehandel.connected,
             })}
           {hasZettle &&
+            !kallorHoldsAll &&
             row({
               logo: <ImgLogo src="/logos/zettle.svg" />,
               name: t('zettle'),
