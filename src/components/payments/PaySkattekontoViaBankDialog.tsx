@@ -14,6 +14,7 @@ import { formatCurrency, formatDate } from '@/lib/utils'
 import { skattekontoBankAppQr, skattekontoPaymentQrDay } from '@/lib/payments/bank-app-qr'
 import { BankAppQrDisclosure } from './BankAppQr'
 import { BankIdSigningFlow, type SigningFlowStage } from './BankIdSigningFlow'
+import { approvedOrders } from './approved-orders'
 import { BankPaymentsAllowanceLine } from './BankPaymentsAllowance'
 import { BankPaymentDialogFrame, useBankPaymentDialog } from './bank-payment-dialog'
 import { SkattekontoDuplicateLines } from './SkattekontoDuplicateLines'
@@ -239,7 +240,9 @@ export default function PaySkattekontoViaBankDialog({ open, onOpenChange, onDone
       changed.current = true
       setOrder(prepared.order)
       // Skatteverket's bankgiro needs no confirmation of the payee: the signature is the approval.
-      await approvePaymentOrders({ orderIds: [prepared.order.id], confirmedPayeeInvoiceIds: [] })
+      const { approved } = await approvePaymentOrders({ orderIds: [prepared.order.id], confirmedPayeeInvoiceIds: [] })
+      // A Northmill signing starts only on an approved order: the flow is given the status the approval left.
+      setOrder(approvedOrders([prepared.order], approved)[0] ?? prepared.order)
       setPhase('sign')
     } catch (error) {
       const code = inlineRefusalOf(error)
@@ -276,7 +279,8 @@ export default function PaySkattekontoViaBankDialog({ open, onOpenChange, onDone
         availability &&
         order && (
           <BankIdSigningFlow
-            orders={[{ id: order.id, payee_name: order.payee_name, amount: Number(order.amount), currency: order.currency }]}
+            // provider decides the flow: a Northmill order signs at Northmill (BankIdSigningFlow), never through Open Payments.
+            orders={[{ id: order.id, provider: order.provider, status: order.status, execution_date: order.requested_execution_date, transfer_snapshot: order.transfer_snapshot, payee_name: order.payee_name, amount: Number(order.amount), currency: order.currency }]}
             signerKnown={signerKnownFor(availability, accountId)}
             signerRemembered={availability.signer_remembered}
             ownerMustSign={ownerMustSignFor(availability, accountId)}
@@ -336,7 +340,7 @@ export default function PaySkattekontoViaBankDialog({ open, onOpenChange, onDone
             <Input
               id="skattekonto-payment-date"
               type="date"
-              min={earliestExecutionDateIso(todayIsoStockholm())}
+              min={preview?.earliest_execution_date ?? earliestExecutionDateIso(todayIsoStockholm())}
               max={latestExecutionDateIso(todayIsoStockholm())}
               value={executionDate || preview?.requested_execution_date || ''}
               onChange={(e) => setExecutionDate(e.target.value)}

@@ -422,7 +422,12 @@ const KNOWN_STALE_ON_CONFLICT: Record<string, string> = {}
 // create.ts) insert what buildInvoiceWriteData() returns, header and rows, as
 // every other door that makes an invoice does. The rows it writes reach the
 // real tables in tests/tool-pg/byra-invoicing.tool.test.ts.
-const UNRESOLVED_CEILING = 482
+// 485 (2026-12-22, BankID reference): +2 for the payout recipients route
+// (app/api/payments/northmill/recipients/route.ts): one account object both
+// looks the recipient up and is stored with it, so the two cannot differ; +1
+// for the Northmill sync (lib/payments/northmill/sync.ts), which stores the
+// bank payment as the instruction it read.
+const UNRESOLVED_CEILING = 485
 
 /**
  * Floor on statically resolved column references. Guards the guard: if a change
